@@ -47,6 +47,13 @@ static CUSTOM_MONITOR: AtomicBool = AtomicBool::new(false);
 static MEMORY_WAKE: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
 static MEMORY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static MEMORY_WATCHER: AtomicBool = AtomicBool::new(false);
+/// 内存监视线程的停止事件句柄（仅 Windows），用于让阻塞中的等待立即返回。
+#[cfg(windows)]
+static MEMORY_STOP_EVENT: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+/// 内存监视线程句柄，卸载时 join 确保线程真正退出。
+#[cfg(windows)]
+static MEMORY_WATCHER_THREAD: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 /// 显示/隐藏快捷键的规范化字符串（`Shortcut::to_string`）。
 static HOTKEY_TOGGLE: Mutex<Option<String>> = Mutex::new(None);
 /// 应用快捷键：规范化字符串 → 应用 id。
@@ -507,7 +514,8 @@ fn save_settings(
         apply_hotkeys(&app, &settings);
     }
     if previous.double_ctrl_enabled != settings.double_ctrl_enabled {
-        if settings.double_ctrl_enabled {
+        // 只有启动插件已安装时才真正启动钩子，避免未安装也常驻低级键盘钩子。
+        if settings.double_ctrl_enabled && modules::is_installed(&state.paths.base, "boot") {
             hotkeys::install(&app)?;
         } else {
             hotkeys::uninstall();
@@ -611,6 +619,9 @@ fn set_memory_level(_window: &tauri::WebviewWindow, _enabled: bool) -> Result<()
 
 #[tauri::command]
 fn set_memory_saver(window: tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
+    if !modules::is_installed(&module_base(window.app_handle()), "memory") {
+        return Err("插件未安装".to_string());
+    }
     if !MEMORY_ACTIVE.load(Ordering::SeqCst) {
         return Ok(());
     }
@@ -682,7 +693,9 @@ fn set_startup_enabled(
 }
 
 #[tauri::command]
-async fn list_processes() -> Result<Vec<ProcessItem>, String> {
+async fn list_processes(state: State<'_, AppState>) -> Result<Vec<ProcessItem>, String> {
+    // 进程列表同时被「后台管理」和「内存管理」使用，任一安装即可。
+    require_any_module(&state, &["background", "memory"])?;
     tauri::async_runtime::spawn_blocking(processes::list_processes)
         .await
         .map_err(|_| "进程列表读取失败".to_string())?
@@ -742,6 +755,16 @@ fn uninstall_module(
     modules::uninstall(&app, &state.paths.base, &id)
 }
 
+/// 用内置最新清单更新已安装插件；保留 installedAt，记录 updatedAt 并重跑安装钩子。
+#[tauri::command]
+fn update_module(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<ModuleStatus>, String> {
+    modules::update(&app, &state.paths.base, &id)
+}
+
 #[tauri::command]
 async fn cleanup_scan(state: State<'_, AppState>) -> Result<CleanupScan, String> {
     let base = state.paths.base.clone();
@@ -787,7 +810,11 @@ fn cleanup_open(state: State<'_, AppState>, path: String) -> Result<(), String> 
 
 /// 查询哪些进程正占用给定路径（Restart Manager），供删除失败时提示用户先关闭。
 #[tauri::command]
-fn check_path_locks(paths: Vec<String>) -> Result<Vec<cleanup::LockedProcess>, String> {
+fn check_path_locks(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<Vec<cleanup::LockedProcess>, String> {
+    require_module(&state, "cleanup")?;
     let paths: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
     Ok(cleanup::file_locks(&paths))
 }
@@ -1024,6 +1051,7 @@ fn elevated_status() -> bool {
 async fn optimize_dns_status(
     state: State<'_, AppState>,
 ) -> Result<network::DnsStatus, String> {
+    require_module(&state, "optimize")?;
     let base = state.paths.base.clone();
     tauri::async_runtime::spawn_blocking(move || network::dns_status(&base))
         .await
@@ -1071,18 +1099,21 @@ async fn optimize_network_diag(
 }
 
 #[tauri::command]
-fn autostart_status() -> bool {
-    autostart::is_enabled()
+fn autostart_status(state: State<'_, AppState>) -> Result<bool, String> {
+    require_module(&state, "boot")?;
+    Ok(autostart::is_enabled())
 }
 
 #[tauri::command]
-fn set_autostart(enabled: bool) -> Result<bool, String> {
+fn set_autostart(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    require_module(&state, "boot")?;
     autostart::set_enabled(enabled)
 }
 
 #[tauri::command]
-fn hotkey_status() -> Vec<hotkeys::HotkeyStatus> {
-    hotkeys::status()
+fn hotkey_status(state: State<'_, AppState>) -> Result<Vec<hotkeys::HotkeyStatus>, String> {
+    require_module(&state, "boot")?;
+    Ok(hotkeys::status())
 }
 
 /// 把显示/隐藏与应用快捷键恢复为默认值，并立即重新注册。
@@ -1091,6 +1122,7 @@ fn hotkey_restore_defaults(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    require_module(&state, "boot")?;
     let snapshot = {
         let mut settings = state
             .settings
@@ -1113,6 +1145,7 @@ fn set_double_ctrl(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
+    require_module(&state, "boot")?;
     if enabled {
         hotkeys::install(&app)?;
     } else {
@@ -1217,7 +1250,20 @@ fn require_module(state: &AppState, id: &str) -> Result<(), String> {
     if modules::is_installed(&state.paths.base, id) {
         Ok(())
     } else {
-        Err(format!("插件「{}」尚未安装", modules::name(id)))
+        Err("插件未安装".to_string())
+    }
+}
+
+/// 共享命令由多个插件复用（如进程列表同时服务「后台管理」与「内存管理」），
+/// 任意一个已安装即可执行。
+fn require_any_module(state: &AppState, ids: &[&str]) -> Result<(), String> {
+    if ids
+        .iter()
+        .any(|id| modules::is_installed(&state.paths.base, id))
+    {
+        Ok(())
+    } else {
+        Err("插件未安装".to_string())
     }
 }
 
@@ -1279,23 +1325,35 @@ fn wake_memory_monitor() {
 
 #[cfg(windows)]
 fn spawn_memory_watcher(app: tauri::AppHandle) {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::Memory::{
         CreateMemoryResourceNotification, HighMemoryResourceNotification,
         LowMemoryResourceNotification,
     };
-    use windows::Win32::System::Threading::WaitForMultipleObjects;
+    use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects};
 
     if MEMORY_WATCHER.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(move || {
+    // 手动复位的停止事件：卸载时 SetEvent，让阻塞中的 WaitForMultipleObjects 立即返回。
+    let Ok(stop) = (unsafe { CreateEventW(None, true, false, None) }) else {
+        MEMORY_WATCHER.store(false, Ordering::SeqCst);
+        return;
+    };
+    MEMORY_STOP_EVENT.store(stop.0 as isize, Ordering::SeqCst);
+    // HANDLE 不是 Send，线程内用整数句柄重建。
+    let stop_raw = stop.0 as isize;
+    let thread = std::thread::spawn(move || {
+        let stop = HANDLE(stop_raw as *mut std::ffi::c_void);
         let low = unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) };
         let high = unsafe { CreateMemoryResourceNotification(HighMemoryResourceNotification) };
         let (Ok(low), Ok(high)) = (low, high) else {
+            let _ = unsafe { CloseHandle(stop) };
+            MEMORY_STOP_EVENT.store(0, Ordering::SeqCst);
             MEMORY_WATCHER.store(false, Ordering::SeqCst);
             return;
         };
-        let handles = [low, high];
+        let handles = [low, high, stop];
         let mut last: Option<bool> = None;
         loop {
             if !MEMORY_ACTIVE.load(Ordering::SeqCst) {
@@ -1307,7 +1365,11 @@ fn spawn_memory_watcher(app: tauri::AppHandle) {
             let wait_ms = if idle_trim { 30_000 } else { 300_000 };
             let result = unsafe { WaitForMultipleObjects(&handles, false, wait_ms) };
             let index = result.0;
-            if index > 1 {
+            // 停止事件被触发：立即退出，不再空转。
+            if index == 2 {
+                break;
+            }
+            if index > 2 {
                 // 超时也做一次空闲检查，不依赖内存通知；无操作时才会实际执行。
                 let settings = settings_snapshot(&app);
                 if idle_trim
@@ -1334,12 +1396,41 @@ fn spawn_memory_watcher(app: tauri::AppHandle) {
                 }
             });
         }
+        let _ = unsafe { CloseHandle(low) };
+        let _ = unsafe { CloseHandle(high) };
+        let _ = unsafe { CloseHandle(stop) };
+        MEMORY_STOP_EVENT.store(0, Ordering::SeqCst);
         MEMORY_WATCHER.store(false, Ordering::SeqCst);
     });
+    if let Ok(mut slot) = MEMORY_WATCHER_THREAD.lock() {
+        *slot = Some(thread);
+    }
+}
+
+#[cfg(windows)]
+fn stop_memory_watcher() {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Threading::SetEvent;
+
+    let event = MEMORY_STOP_EVENT.swap(0, Ordering::SeqCst);
+    if event != 0 {
+        let _ = unsafe { SetEvent(HANDLE(event as *mut std::ffi::c_void)) };
+    }
+    let thread = MEMORY_WATCHER_THREAD
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if let Some(thread) = thread {
+        let _ = thread.join();
+    }
+    MEMORY_WATCHER.store(false, Ordering::SeqCst);
 }
 
 #[cfg(not(windows))]
 fn spawn_memory_watcher(_app: tauri::AppHandle) {}
+
+#[cfg(not(windows))]
+fn stop_memory_watcher() {}
 
 fn show_main(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -1691,11 +1782,32 @@ fn module_install_hook(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
     }
 }
 
+/// 停掉「双击 Ctrl」低级键盘钩子并把设置复位为关闭；不经过命令层，供卸载钩子复用。
+fn stop_double_ctrl(app: &tauri::AppHandle) {
+    hotkeys::uninstall();
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let snapshot = {
+        let Ok(mut settings) = state.settings.lock() else {
+            return;
+        };
+        if !settings.double_ctrl_enabled {
+            return;
+        }
+        settings.double_ctrl_enabled = false;
+        settings.clone()
+    };
+    let _ = store::save_settings(&state.paths, &snapshot);
+}
+
 fn module_uninstall_hook(app: &tauri::AppHandle, id: &str) {
     match id {
         "memory" => {
             MEMORY_ACTIVE.store(false, Ordering::SeqCst);
             wake_memory_monitor();
+            // 唤醒并 join 内存监视线程，确保卸载后线程真正退出，重新安装时可再次启动。
+            stop_memory_watcher();
             if let Some(window) = app.get_webview_window("main") {
                 let _ = set_memory_level(&window, false);
                 let _ = set_webview_suspended(&window, false);
@@ -1715,6 +1827,8 @@ fn module_uninstall_hook(app: &tauri::AppHandle, id: &str) {
             }
             hotkeys::set_status(Vec::new());
             let _ = autostart::set_enabled(false);
+            // 卸载启动插件时停掉双击 Ctrl 钩子，并把开关落盘为关闭，避免幽灵钩子。
+            stop_double_ctrl(app);
         }
         _ => {}
     }
@@ -1931,7 +2045,6 @@ pub fn run() {
                 apps: Mutex::new(apps),
                 cache_at: Mutex::new(cache_at),
             });
-            memory::init(&base);
 
             // 显式设置窗口图标：避免系统图标缓存或旧实例导致任务栏继续显示旧版图标。
             if let Some(window) = app.get_webview_window("main") {
@@ -1955,13 +2068,16 @@ pub fn run() {
             }
             if modules::is_installed(&base, "memory") {
                 MEMORY_ACTIVE.store(true, Ordering::SeqCst);
+                memory::init(&base);
                 apply_memory_policy(app.handle(), "启动检查");
                 ensure_memory_monitor(app.handle());
                 spawn_memory_watcher(app.handle().clone());
             }
 
-            // 上次开启过「双击 Ctrl」时恢复钩子；失败只记日志，不阻塞启动。
-            if settings_snapshot(app.handle()).double_ctrl_enabled {
+            // 双击 Ctrl 钩子只在「启动插件已安装」且设置开启时恢复；失败只记日志，不阻塞启动。
+            if modules::is_installed(&base, "boot")
+                && settings_snapshot(app.handle()).double_ctrl_enabled
+            {
                 if let Err(error) = hotkeys::install(app.handle()) {
                     eprintln!("双击 Ctrl 钩子启动失败: {error}");
                 }
@@ -2013,6 +2129,7 @@ pub fn run() {
             list_modules,
             install_module,
             uninstall_module,
+            update_module,
             cleanup_legacy_ai,
             cleanup_scan,
             cleanup_delete,
@@ -2032,6 +2149,10 @@ pub fn run() {
             optimize_list,
             optimize_apply,
             optimize_restore,
+            optimize::optimize_presets,
+            optimize::optimize_sessions,
+            optimize::undo_session,
+            optimize::create_restore_point,
             optimize_power_status,
             optimize_dns_status,
             optimize_dns_set,

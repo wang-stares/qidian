@@ -4530,6 +4530,323 @@
   margin-top: 12px;
 }
 
+/* ── 优化项：风险徽章 / 影响说明 / 筛选 / 预设 / 结果与历史 ── */
+.perf-risk-badge {
+  padding: 1px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 8px;
+  font-weight: 550;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.perf-risk-badge.is-medium {
+  background: color-mix(in srgb, var(--warning) 15%, transparent);
+  color: var(--warning);
+}
+
+.perf-risk-badge.is-high {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+  color: var(--danger);
+}
+
+.perf-restart-tag {
+  padding: 1px 6px;
+  border: 1px solid var(--stroke-2);
+  border-radius: 999px;
+  color: var(--text-3);
+  font-size: 8px;
+  line-height: 1.6;
+}
+
+.perf-opt-impact {
+  margin-top: 4px;
+  padding: 5px 8px;
+  border-left: 2px solid color-mix(in srgb, var(--warning) 55%, var(--stroke));
+  border-radius: 0 6px 6px 0;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 9px;
+  line-height: 1.55;
+}
+
+.perf-opt-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.perf-risk-chip.is-medium.is-active {
+  border-color: color-mix(in srgb, var(--warning) 55%, var(--stroke));
+  color: var(--warning);
+}
+
+.perf-risk-chip.is-high.is-active {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--stroke));
+  color: var(--danger);
+}
+
+.perf-opt-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.perf-opt-search {
+  flex: 1;
+  min-width: 0;
+  height: 27px;
+  padding: 0 10px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 10px;
+  outline: none;
+}
+
+.perf-opt-search:focus {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+}
+
+.perf-opt-search-hint {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: 9px;
+}
+
+.perf-preset-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px dashed var(--stroke-2);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.perf-preset-title {
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.perf-preset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.perf-preset {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--stroke);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.perf-preset small {
+  color: var(--text-3);
+  font-size: 8.5px;
+}
+
+.perf-preset.is-medium {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--stroke));
+}
+
+.perf-preset.is-high {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--stroke));
+  color: var(--danger);
+}
+
+.perf-preset:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.perf-preset:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.perf-preset-hint {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 9px;
+}
+
+.perf-opt-result {
+  flex-wrap: wrap;
+}
+
+.perf-outcome-detail {
+  display: flex;
+  flex: 1 0 100%;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+
+.perf-outcome-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.perf-outcome-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 9px;
+  color: var(--text-2);
+}
+
+.perf-outcome-row.is-failed {
+  color: var(--danger);
+}
+
+.perf-outcome-name {
+  flex: 0 1 auto;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perf-outcome-reason {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--danger);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perf-outcome-ms {
+  margin-left: auto;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.perf-outcome-more {
+  align-self: flex-start;
+  padding: 2px 8px;
+  font-size: 9px;
+}
+
+.perf-opt-result .perf-outcome-head span {
+  color: var(--text-2);
+  font-size: 9.5px;
+}
+
+.perf-opt-result .perf-outcome-name {
+  color: var(--text-2);
+  font-size: 9px;
+}
+
+.perf-opt-result .perf-outcome-reason {
+  color: var(--danger);
+  font-size: 9px;
+}
+
+.perf-opt-result .perf-outcome-ms {
+  color: var(--text-3);
+  font-size: 9px;
+}
+
+.perf-opt-result .perf-outcome-row.is-failed .perf-outcome-name {
+  color: var(--danger);
+}
+
+.perf-history-card {
+  padding: 0;
+}
+
+.perf-history-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 13px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.perf-history-count {
+  flex: 0 0 auto;
+  padding-top: 2px;
+  color: var(--text-3);
+  font-size: 9px;
+}
+
+.perf-history-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 14px 13px;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
+}
+
+.perf-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.perf-history-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.perf-history-main strong {
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.perf-history-main span {
+  color: var(--text-3);
+  font-size: 9px;
+}
+
+.perf-history-state {
+  color: var(--success);
+  font-size: 9px;
+}
+
+.preset-dialog .locked-actions {
+  flex-wrap: wrap;
+}
+
 .chips-count {
   margin-left: 5px;
   opacity: 0.6;
@@ -5840,6 +6157,74 @@ mark {
   color: var(--text-3);
   font-size: 9px;
   white-space: nowrap;
+}
+
+/* 插件卡片的版本、常驻、依赖与权限区块 */
+.plugin-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+  font-size: 8.5px;
+  font-weight: 550;
+  line-height: 1.6;
+}
+
+.plugin-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+  margin-top: 8px;
+  color: var(--text-3);
+  font-size: 9px;
+}
+
+.plugin-update {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 8.5px;
+  line-height: 1.6;
+}
+
+.plugin-update.is-broken {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.plugin-dep-label {
+  color: var(--text-3);
+  opacity: 0.85;
+}
+
+.plugin-chip.is-dependency {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.plugin-perms {
+  margin-top: 8px;
+}
+
+.plugin-perms-title {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--text-2);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.plugin-chip.is-perm {
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--text-2);
+}
+
+.plugin-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .plugin-foot {

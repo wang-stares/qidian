@@ -451,6 +451,18 @@ export interface ModuleStatus {
   installedAt: number | null;
   sizeBytes: number;
   runtime: string;
+  /** 已安装版本；未安装为 null。 */
+  installedVersion: string | null;
+  /** 已安装且已安装版本与内置最新版本不一致。 */
+  updatable: boolean;
+  /** install.json 缺失或损坏，需要重新安装。 */
+  needsReinstall: boolean;
+  /** 依赖的插件 id，可能为空。 */
+  dependencies: string[];
+  /** 中文权限短句，如「修改注册表」。 */
+  permissions: string[];
+  /** 是否常驻线程/钩子/托盘。 */
+  resident: boolean;
 }
 
 export interface PerfModuleStatus {
@@ -621,7 +633,12 @@ export interface OptimizeItem {
   category: "privacy" | "performance" | "services" | "updates" | string;
   name: string;
   description: string;
-  risk: "safe" | "caution" | string;
+  /** 风险等级：低 / 中 / 高。 */
+  risk: "low" | "medium" | "high" | string;
+  /** 一句话影响说明。 */
+  impact: string;
+  /** 是否需重启（或重新登录/开机）才能生效。 */
+  requiresRestart: boolean;
   requiresAdmin: boolean;
   state: OptimizeState | string;
   backedUp: boolean;
@@ -636,12 +653,45 @@ export interface OptimizeSkip {
   reason: string;
 }
 
+/** 单项执行结果：durationMs 供结果区展示耗时排行。 */
+export interface OptimizeOutcomeItem {
+  id: string;
+  ok: boolean;
+  durationMs: number;
+  reason?: string;
+}
+
 export interface OptimizeOutcome {
   changed: string[];
   skipped: OptimizeSkip[];
   message: string;
   elevated: boolean;
   cancelled: boolean;
+  /** 逐项执行结果，仅 optimize_apply / undo_session 返回。 */
+  items?: OptimizeOutcomeItem[];
+  /** 总耗时（毫秒）。 */
+  totalMs?: number;
+  /** 本次批次 id，可用于撤销。 */
+  sessionId?: string;
+}
+
+/** 系统优化预设方案：保守 / 推荐 / 激进。 */
+export interface OptimizePreset {
+  id: string;
+  name: string;
+  description: string;
+  itemIds: string[];
+  riskMax: "low" | "medium" | "high" | string;
+}
+
+/** 一次优化批次记录。 */
+export interface OptimizeSession {
+  sessionId: string;
+  at: number;
+  itemCount: number;
+  itemIds: string[];
+  /** 是否已全部还原。 */
+  restored: boolean;
 }
 
 /** 单个网络接口的 DNS 配置。 */

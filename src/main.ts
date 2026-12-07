@@ -68,6 +68,9 @@ import type {
   ModuleStatus,
   NavKey,
   OptimizeItem,
+  OptimizeOutcome,
+  OptimizePreset,
+  OptimizeSession,
   PerfCleanResult,
   PerfDiskInfo,
   PerfHog,
@@ -272,6 +275,28 @@ interface UiState {
   perfDnsBusy: boolean;
   /** 优化项类别筛选：all/privacy/performance/services/updates。 */
   perfOptCategory: OptimizeCategory;
+  /** 风险筛选：全部 / 低 / 中 / 高。 */
+  perfOptRisk: OptimizeRiskFilter;
+  /** 优化项搜索词，匹配名称、描述与影响说明。 */
+  perfOptQuery: string;
+  /** 当前展开影响说明的优化项 id。 */
+  perfOptImpactOpen: string | null;
+  /** 最近一次应用的逐项耗时结果。 */
+  perfOptOutcome: OptimizeOutcome | null;
+  /** 结果区「其余耗时项」是否展开。 */
+  perfOptOutcomeExpanded: boolean;
+  /** 预设方案与激进预设的确认流程。 */
+  optPresets: OptimizePreset[] | null;
+  optPresetsLoading: boolean;
+  optPresetPending: { id: string; stage: "confirm" | "restoreFailed"; error: string | null } | null;
+  optPresetBusy: boolean;
+  /** 优化批次历史与撤销。 */
+  optSessions: OptimizeSession[] | null;
+  optSessionsLoading: boolean;
+  optSessionsError: string | null;
+  optSessionsOpen: boolean;
+  optSessionBusy: string | null;
+  optSessionPendingUndo: string | null;
   /** 最近一次一键优化的结果摘要（含各生效时机数量）。 */
   perfOptimizeSummary: OptimizeSummary | null;
   /** 网络优化：DNS 状态、切换忙碌态与诊断结果。 */
@@ -466,6 +491,21 @@ const state: UiState = {
   optPower: null,
   perfDnsBusy: false,
   perfOptCategory: "all",
+  perfOptRisk: "all",
+  perfOptQuery: "",
+  perfOptImpactOpen: null,
+  perfOptOutcome: null,
+  perfOptOutcomeExpanded: false,
+  optPresets: null,
+  optPresetsLoading: false,
+  optPresetPending: null,
+  optPresetBusy: false,
+  optSessions: null,
+  optSessionsLoading: false,
+  optSessionsError: null,
+  optSessionsOpen: false,
+  optSessionBusy: null,
+  optSessionPendingUndo: null,
   perfOptimizeSummary: null,
   optDns: null,
   optDnsLoading: false,
@@ -3122,6 +3162,11 @@ function moduleStatus(id: ModuleId): ModuleStatus | null {
   return state.modules.find((module) => module.id === id) ?? null;
 }
 
+/** 按 id 查找任意插件的展示名，供依赖列表使用。 */
+function moduleName(id: string): string {
+  return state.modules.find((module) => module.id === id)?.name ?? id;
+}
+
 function moduleReady(id: ModuleId): boolean {
   return moduleStatus(id)?.installed ?? false;
 }
@@ -3131,6 +3176,87 @@ function backgroundAction(cls: string, label: string): string {
     return `<button class="${cls}" data-surface="background">${label}</button>`;
   }
   return `<span class="surface-missing">安装后台管理后可处理</span>`;
+}
+
+function pluginCard(module: ModuleStatus): string {
+  const busy = state.moduleBusy === module.id;
+  const pending = state.modulePendingUninstall === module.id;
+  const broken = module.installed && module.needsReinstall;
+  const updatable = module.installed && module.updatable && !broken;
+  const size = module.sizeBytes > 0 ? formatBytes(module.sizeBytes) : "—";
+  const installedVersion = module.installedVersion ?? "未知";
+  const dependencies = module.dependencies
+    .map((id) => `<span class="plugin-chip is-dependency">${escapeHtml(moduleName(id))}</span>`)
+    .join("");
+  const perms =
+    module.permissions.length > 0
+      ? `<div class="plugin-perms">
+          <span class="plugin-perms-title">会做什么</span>
+          <div class="plugin-chips">${module.permissions
+            .map((permission) => `<span class="plugin-chip is-perm">${escapeHtml(permission)}</span>`)
+            .join("")}</div>
+        </div>`
+      : "";
+  const mainButton = broken
+    ? `<button class="primary-btn" data-settings-action="module-reinstall" data-value="${module.id}"${
+        busy ? " disabled" : ""
+      }>${busy ? "重新安装中…" : "重新安装"}</button>`
+    : module.installed
+      ? updatable
+        ? `<button class="primary-btn" data-settings-action="module-update" data-value="${module.id}"${
+            busy ? " disabled" : ""
+          }>${busy ? "更新中…" : "更新"}</button>`
+        : ""
+      : `<button class="primary-btn" data-settings-action="module-install" data-value="${module.id}"${
+          busy ? " disabled" : ""
+        }>${busy ? "安装中…" : "安装"}</button>`;
+  const uninstallButton =
+    module.installed && !broken
+      ? `<button class="ghost-btn${pending ? " is-danger" : ""}" data-settings-action="module-uninstall" data-value="${
+          module.id
+        }"${busy ? " disabled" : ""}>${pending ? "确认卸载" : "卸载"}</button>`
+      : "";
+  return `<article class="plugin-card${module.installed ? " is-installed" : ""}">
+    <div class="plugin-head">
+      <span class="plugin-icon">${icon(MODULE_GLYPH[module.id])}</span>
+      <div class="plugin-copy">
+        <div class="plugin-title">${escapeHtml(module.name)}<span class="plugin-version">内置最新 v${escapeHtml(
+          module.version,
+        )}</span>${module.resident ? `<span class="plugin-badge">常驻</span>` : ""}</div>
+        <p class="plugin-desc">${escapeHtml(module.description)}</p>
+      </div>
+      <span class="plugin-state">${broken ? "状态损坏" : module.installed ? "已安装" : "未安装"}</span>
+    </div>
+    <div class="plugin-meta">
+      ${
+        broken
+          ? `<span class="plugin-update is-broken">状态损坏，需要重新安装</span>`
+          : updatable
+            ? `<span class="plugin-update">可更新 v${escapeHtml(
+                installedVersion,
+              )} → v${escapeHtml(module.version)}</span>`
+            : ""
+      }
+      <span>${module.installed ? `已安装 v${escapeHtml(installedVersion)}` : "未安装"}</span>
+      <span>体积 ${size}</span>
+      ${
+        module.dependencies.length > 0
+          ? `<span class="plugin-dep-label">依赖</span>${dependencies}`
+          : ""
+      }
+    </div>
+    <div class="plugin-chips">${module.features
+      .map((feature) => `<span class="plugin-chip">${escapeHtml(feature)}</span>`)
+      .join("")}</div>
+    ${perms}
+    <div class="plugin-foot">
+      <span class="plugin-size">${
+        module.installed ? `插件数据 ${size}` : "安装后才生效"
+      }</span>
+      <span class="plugin-actions">${uninstallButton}${mainButton}</span>
+    </div>
+    ${pending ? `<p class="plugin-warn">${escapeHtml(MODULE_UNINSTALL_NOTE[module.id])}</p>` : ""}
+  </article>`;
 }
 
 function pluginsPanel(): string {
@@ -3151,49 +3277,15 @@ function pluginsPanel(): string {
   }
   const installed = state.modules.filter((module) => module.installed);
   const totalBytes = installed.reduce((sum, module) => sum + module.sizeBytes, 0);
-  const cards = state.modules
-    .map((module) => {
-      const busy = state.moduleBusy === module.id;
-      const pending = state.modulePendingUninstall === module.id;
-      return `<article class="plugin-card${module.installed ? " is-installed" : ""}">
-        <div class="plugin-head">
-          <span class="plugin-icon">${icon(MODULE_GLYPH[module.id])}</span>
-          <div class="plugin-copy">
-            <div class="plugin-title">${escapeHtml(module.name)}<span class="plugin-version">v${escapeHtml(
-              module.version,
-            )}</span></div>
-            <p class="plugin-desc">${escapeHtml(module.description)}</p>
-          </div>
-          <span class="plugin-state">${module.installed ? "已安装" : "未安装"}</span>
-        </div>
-        <div class="plugin-chips">${module.features
-          .map((feature) => `<span class="plugin-chip">${escapeHtml(feature)}</span>`)
-          .join("")}</div>
-        <div class="plugin-foot">
-          <span class="plugin-size">${
-            module.installed ? `插件数据 ${formatMemory(module.sizeBytes)}` : "安装后才生效"
-          }</span>
-          ${
-            module.installed
-              ? `<button class="ghost-btn${pending ? " is-danger" : ""}" data-settings-action="module-uninstall" data-value="${
-                  module.id
-                }"${busy ? " disabled" : ""}>${pending ? "确认卸载" : "卸载"}</button>`
-              : `<button class="primary-btn" data-settings-action="module-install" data-value="${
-                  module.id
-                }"${busy ? " disabled" : ""}>${busy ? "安装中…" : "安装"}</button>`
-          }
-        </div>
-        ${pending ? `<p class="plugin-warn">${escapeHtml(MODULE_UNINSTALL_NOTE[module.id])}</p>` : ""}
-      </article>`;
-    })
-    .join("");
+  const outdated = installed.filter((module) => module.updatable && !module.needsReinstall).length;
+  const cards = state.modules.map(pluginCard).join("");
 
   return `<section class="settings-section">
     <h3 class="settings-section-title">插件</h3>
     <p class="settings-section-desc">启动应用内置；后台、性能、内存、应用管理安装后出现在主界面顶部标签，启动与托盘安装后在设置 › 启动中配置。卸载后立即停用并释放常驻内存。</p>
-    <div class="plugin-summary">${icon("box")}已安装 ${installed.length}/${state.modules.length} · 插件数据 ${formatMemory(
+    <div class="plugin-summary">${icon("box")}已安装 ${installed.length}/${state.modules.length} · 插件数据 ${formatBytes(
       totalBytes,
-    )}</div>
+    )}${outdated > 0 ? ` · ${outdated} 个可更新` : ""}</div>
     <div class="plugin-list">${cards}</div>
   </section>`;
 }
@@ -3301,6 +3393,63 @@ async function uninstallModule(id: ModuleId): Promise<void> {
   } finally {
     state.moduleBusy = null;
     if (state.workspace === id) state.workspace = "launcher";
+    refreshActive();
+  }
+}
+
+/** 更新安装数据后重新拉取对应插件的运行数据，不切换当前页面。 */
+function reloadModuleRuntime(id: ModuleId): void {
+  if (id === "background") loadBackground();
+  if (id === "performance") void loadPerformanceStatus();
+  if (id === "optimize") {
+    void loadPerformanceOptimize();
+    void loadOptimizePower();
+    void loadOptimizeNetwork();
+  }
+  if (id === "memory") void loadMemoryStatus();
+  if (id === "boot") loadBootState();
+}
+
+async function updateModule(id: ModuleId): Promise<void> {
+  if (state.moduleBusy) return;
+  state.moduleBusy = id;
+  state.modulePendingUninstall = null;
+  refreshActive();
+  try {
+    state.modules = await api.updateModule(id);
+    state.modulesLoaded = true;
+    state.modulesError = null;
+    showToast("插件已更新", "success");
+    reloadModuleRuntime(id);
+  } catch (error) {
+    showToast(`插件更新失败：${String(error)}`, "error");
+  } finally {
+    state.moduleBusy = null;
+    refreshActive();
+  }
+}
+
+/** 状态损坏时先卸载残留清单再安装；不把当前页面踢回启动台。 */
+async function reinstallModule(id: ModuleId): Promise<void> {
+  if (state.moduleBusy) return;
+  state.moduleBusy = id;
+  state.modulePendingUninstall = null;
+  refreshActive();
+  try {
+    try {
+      await api.uninstallModule(id);
+    } catch {
+      // 清单已损坏时卸载可能失败，直接重装覆盖即可。
+    }
+    state.modules = await api.installModule(id);
+    state.modulesLoaded = true;
+    state.modulesError = null;
+    showToast("插件已重新安装", "success");
+    reloadModuleRuntime(id);
+  } catch (error) {
+    showToast(`插件重新安装失败：${String(error)}`, "error");
+  } finally {
+    state.moduleBusy = null;
     refreshActive();
   }
 }
@@ -3426,7 +3575,7 @@ function lockedDialogHtml(): string {
 
 /** 全局覆盖层：卸载确认面板在下，占用进程确认框在上（后渲染者优先）。 */
 function renderOverlays(): void {
-  const html = `${uninstallDialogHtml()}${lockedDialogHtml()}`;
+  const html = `${uninstallDialogHtml()}${lockedDialogHtml()}${optimizePresetDialogHtml()}`;
   overlayLayer.hidden = html.length === 0;
   overlayLayer.innerHTML = html;
   if (!overlayLayer.hidden && state.uninstallFlow && !state.lockedPrompt) {
@@ -5223,6 +5372,7 @@ const OPTIMIZE_STATE_LABEL: Record<string, { label: string; tone: string }> = {
 
 /** 优化项类别筛选与 DNS 预设档位。 */
 type OptimizeCategory = "all" | "privacy" | "performance" | "services" | "updates";
+type OptimizeRiskFilter = "all" | "low" | "medium" | "high";
 type DnsPresetId = "auto" | "ali" | "tencent" | "google" | "cloudflare";
 
 interface OptimizeSummary {
@@ -5240,6 +5390,20 @@ const OPT_CATEGORIES: { id: OptimizeCategory; label: string }[] = [
   { id: "services", label: "服务" },
   { id: "updates", label: "更新" },
 ];
+
+const OPT_RISK_OPTIONS: { id: OptimizeRiskFilter; label: string }[] = [
+  { id: "all", label: "全部" },
+  { id: "low", label: "低风险" },
+  { id: "medium", label: "中风险" },
+  { id: "high", label: "高风险" },
+];
+
+/** 风险徽章的文案与色调。 */
+function optimizeRiskMeta(risk: string): { label: string; tone: "low" | "medium" | "high" } {
+  if (risk === "high") return { label: "高风险", tone: "high" };
+  if (risk === "medium") return { label: "中风险", tone: "medium" };
+  return { label: "低风险", tone: "low" };
+}
 
 /** 网络优化 DNS 预设，与 Rust 端 network.rs 保持一致。 */
 const OPT_DNS_PRESETS: { id: DnsPresetId; label: string; primary?: string; secondary?: string }[] = [
@@ -5271,6 +5435,9 @@ function optimizeRow(item: OptimizeItem): string {
     ? optimizeValueLine(item)
     : (item.unavailableReason ?? "当前系统不适用");
   const selectable = item.available && item.state !== "unknown" && item.state !== "applied";
+  const risk = optimizeRiskMeta(item.risk);
+  const impactOpen = state.perfOptImpactOpen === item.id;
+  const impact = item.impact || item.description;
   return `<div class="perf-opt-row${selected ? " is-selected" : ""}${
     item.available ? "" : " is-unavailable"
   }">
@@ -5282,9 +5449,16 @@ function optimizeRow(item: OptimizeItem): string {
     <div class="perf-opt-copy">
       <div class="perf-opt-name">
         <strong>${escapeHtml(item.name)}</strong>
+        <button class="perf-risk-badge is-${risk.tone}" title="影响：${escapeHtml(
+          impact,
+        )}" aria-expanded="${impactOpen}" data-settings-action="perf-opt-impact" data-id="${escapeHtml(
+          item.id,
+        )}">${risk.label}</button>
         <span class="perf-opt-tag is-${status.tone}">${status.label}</span>
+        ${item.requiresRestart ? `<span class="perf-restart-tag">需重启生效</span>` : ""}
       </div>
       <div class="perf-opt-desc">${escapeHtml(item.description)}</div>
+      ${impactOpen ? `<div class="perf-opt-impact">影响：${escapeHtml(impact)}</div>` : ""}
       <div class="perf-opt-meta">
         ${item.available ? `<span>${escapeHtml(item.applies)}</span>` : ""}
         ${item.requiresAdmin ? `<span>需管理员</span>` : ""}
@@ -5299,6 +5473,130 @@ function optimizeRow(item: OptimizeItem): string {
           )}"${state.perfOptimizeBusy ? " disabled" : ""} data-focus-key="perf-opt-restore-${escapeHtml(
             item.id,
           )}">还原</button>`
+        : ""
+    }
+  </div>`;
+}
+
+function optimizeHistoryCard(): string {
+  const sessions = state.optSessions;
+  const open = state.optSessionsOpen;
+  const rows = (sessions ?? [])
+    .map((session) => {
+      const busy = state.optSessionBusy === session.sessionId;
+      const pending = state.optSessionPendingUndo === session.sessionId;
+      return `<div class="perf-history-row">
+        <div class="perf-history-main">
+          <strong>${new Date(session.at).toLocaleString("zh-CN")}</strong>
+          <span>${session.itemCount} 项 · ${
+            session.restored ? "已还原" : "未全部还原"
+          }</span>
+        </div>
+        ${
+          session.restored
+            ? `<span class="perf-history-state is-restored">已还原</span>`
+            : `<button class="ghost-btn${pending ? " is-confirming" : ""}" data-settings-action="opt-session-undo" data-id="${escapeHtml(
+                session.sessionId,
+              )}"${busy ? " disabled" : ""}>${
+                busy ? "撤销中…" : pending ? "确认撤销本批次" : "撤销本批次"
+              }</button>`
+        }
+      </div>`;
+    })
+    .join("");
+  return `<div class="perf-card perf-history-card">
+    <button class="perf-history-head" data-settings-action="opt-sessions-toggle" data-focus-key="opt-sessions-toggle" aria-expanded="${open}">
+      <div class="perf-card-title">${icon("doc")}<div><strong>优化记录</strong><p>每次应用都会记录批次，可按批次撤销；默认折叠。</p></div></div>
+      <span class="perf-history-count">${sessions ? `${sessions.length} 批` : "—"} · ${open ? "收起" : "展开"}</span>
+    </button>
+    ${
+      open
+        ? `<div class="perf-history-body">
+            ${
+              state.optSessionsError
+                ? `<div class="perf-empty-inline">${icon("info")}<span>读取优化记录失败：${escapeHtml(
+                    state.optSessionsError,
+                  )}</span></div>`
+                : state.optSessionsLoading && !sessions
+                  ? `<div class="perf-empty-inline">${icon("info")}<span>正在读取优化记录…</span></div>`
+                  : rows
+                    ? rows
+                    : `<div class="perf-empty-inline">${icon("info")}<span>还没有优化记录。</span></div>`
+            }
+          </div>`
+        : ""
+    }
+  </div>`;
+}
+
+/** 激进预设的确认框：创建还原点失败后保留原因，让用户决定是否继续。 */
+function optimizePresetDialogHtml(): string {
+  const pending = state.optPresetPending;
+  if (!pending) return "";
+  const preset = state.optPresets?.find((item) => item.id === pending.id);
+  const name = preset?.name ?? "激进";
+  const failed = pending.stage === "restoreFailed";
+  return `<div class="locked-dialog-layer">
+      <button class="locked-backdrop" data-settings-action="opt-preset-cancel" aria-label="取消"></button>
+      <div class="locked-dialog preset-dialog" role="alertdialog" aria-modal="true" aria-labelledby="preset-title">
+        <h3 id="preset-title">应用「${escapeHtml(name)}」预设？</h3>
+        <p class="locked-desc">该预设包含高风险项，建议先创建系统还原点。创建还原点可能需要几秒。</p>
+        ${
+          failed
+            ? `<p class="plugin-warn">创建还原点失败：${escapeHtml(pending.error ?? "未知原因")}</p>`
+            : ""
+        }
+        <div class="locked-actions">
+          <button class="ghost-btn" data-settings-action="opt-preset-cancel"${
+            state.optPresetBusy ? " disabled" : ""
+          }>取消</button>
+          <button class="ghost-btn" data-settings-action="opt-preset-skip"${
+            state.optPresetBusy ? " disabled" : ""
+          }>直接继续</button>
+          <button class="primary-btn" data-settings-action="opt-preset-restore-point"${
+            state.optPresetBusy ? " disabled" : ""
+          }>${state.optPresetBusy ? "正在创建还原点…" : failed ? "重试创建还原点" : "创建还原点并继续"}</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function optimizeDuration(ms: number): string {
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)} s`;
+  return `${Math.max(0, Math.round(ms))} ms`;
+}
+
+/** 结果区的总耗时与逐项耗时：失败项全列，成功项只列最慢 3 项，其余可展开。 */
+function optimizeOutcomeDetail(outcome: OptimizeOutcome): string {
+  const items = outcome.items ?? [];
+  if (items.length === 0) return "";
+  const nameOf = (id: string) =>
+    state.perfOptimize.find((item) => item.id === id)?.name ?? id;
+  const failed = items.filter((item) => !item.ok);
+  const slowest = items
+    .filter((item) => item.ok)
+    .sort((a, b) => b.durationMs - a.durationMs)
+    .slice(0, 3);
+  const shownIds = new Set([...failed, ...slowest].map((item) => item.id));
+  const rest = items.filter((item) => !shownIds.has(item.id));
+  const row = (item: NonNullable<OptimizeOutcome["items"]>[number]) => `<div class="perf-outcome-row${item.ok ? "" : " is-failed"}">
+    <span class="perf-outcome-name">${escapeHtml(nameOf(item.id))}</span>
+    ${item.ok ? "" : `<span class="perf-outcome-reason">${escapeHtml(item.reason ?? "执行失败")}</span>`}
+    <span class="perf-outcome-ms">${optimizeDuration(item.durationMs)}</span>
+  </div>`;
+  return `<div class="perf-outcome-detail">
+    <div class="perf-outcome-head">
+      <span>总耗时 ${optimizeDuration(outcome.totalMs ?? 0)}</span>
+      <span>${items.length} 项${failed.length > 0 ? ` · ${failed.length} 项失败` : ""}</span>
+    </div>
+    ${failed.map(row).join("")}
+    ${slowest.map(row).join("")}
+    ${
+      rest.length > 0
+        ? state.perfOptOutcomeExpanded
+          ? rest.map(row).join("") +
+            `<button class="ghost-btn perf-outcome-more" data-settings-action="perf-opt-outcome-toggle" data-focus-key="perf-opt-outcome-toggle">收起耗时明细</button>`
+          : `<button class="ghost-btn perf-outcome-more" data-settings-action="perf-opt-outcome-toggle" data-focus-key="perf-opt-outcome-toggle">展开其余 ${rest.length} 项耗时</button>`
         : ""
     }
   </div>`;
@@ -5325,6 +5623,87 @@ function optimizeSummaryHtml(): string {
       }</span>
     </div>
     <button class="ghost-btn is-quiet" data-settings-action="perf-opt-summary-dismiss" data-focus-key="perf-opt-summary-dismiss" aria-label="关闭提示">${icon("close")}</button>
+    ${state.perfOptOutcome ? optimizeOutcomeDetail(state.perfOptOutcome) : ""}
+  </div>`;
+}
+
+const OPT_GROUPS: { id: string; title: string; note: string }[] = [
+  { id: "safe", title: "安全项", note: "不改变系统功能，随时可还原" },
+  { id: "advanced", title: "进阶项", note: "会关闭部分系统功能，按需选择" },
+];
+
+/** 类别 / 风险 / 搜索三重筛选；只影响渲染，不改动勾选状态。 */
+function optimizeVisibleItems(): OptimizeItem[] {
+  const query = state.perfOptQuery.trim().toLowerCase();
+  return state.perfOptimize.filter((item) => {
+    if (state.perfOptCategory !== "all" && item.category !== state.perfOptCategory) return false;
+    if (state.perfOptRisk !== "all" && optimizeRiskMeta(item.risk).tone !== state.perfOptRisk) {
+      return false;
+    }
+    if (query) {
+      const haystack = `${item.name}\n${item.description}\n${item.impact}`.toLowerCase();
+      if (!haystack.includes(query)) return false;
+    }
+    return true;
+  });
+}
+
+/** 筛选条与列表区域；搜索输入时不重建输入框本身，避免丢失焦点。 */
+function optimizeListRegionHtml(): string {
+  const items = state.perfOptimize;
+  const visible = optimizeVisibleItems();
+  const categoryChips = `<div class="chips perf-opt-cats">${OPT_CATEGORIES.map((option) => {
+    const count =
+      option.id === "all"
+        ? items.length
+        : items.filter((item) => item.category === option.id).length;
+    return `<button class="chip${state.perfOptCategory === option.id ? " is-active" : ""}" data-settings-action="perf-opt-category" data-value="${option.id}" data-focus-key="perf-opt-cat-${option.id}">${option.label}<span class="chips-count">${count}</span></button>`;
+  }).join("")}</div>`;
+  const riskChips = `<div class="chips perf-risk-cats">${OPT_RISK_OPTIONS.map((option) => {
+    const count =
+      option.id === "all"
+        ? items.length
+        : items.filter((item) => optimizeRiskMeta(item.risk).tone === option.id).length;
+    return `<button class="chip perf-risk-chip is-${option.id}${
+      state.perfOptRisk === option.id ? " is-active" : ""
+    }" data-settings-action="perf-opt-risk" data-value="${option.id}" data-focus-key="perf-opt-risk-${option.id}">${option.label}<span class="chips-count">${count}</span></button>`;
+  }).join("")}</div>`;
+  const groups = OPT_GROUPS.map((group) => {
+    const list = visible.filter((item) => item.group === group.id);
+    if (list.length === 0) return "";
+    return `<div class="perf-opt-group">
+      <div class="perf-opt-group-head"><strong>${group.title}</strong><span>${group.note}</span></div>
+      <div class="perf-opt-list">${list.map(optimizeRow).join("")}</div>
+    </div>`;
+  }).join("");
+  return `<div class="perf-opt-filters">${categoryChips}${riskChips}</div>
+    ${groups}
+    ${
+      visible.length === 0
+        ? `<div class="perf-empty-inline">${icon("info")}<span>没有符合当前筛选的优化项目，试试调整类别、风险或搜索词。</span></div>`
+        : ""
+    }`;
+}
+
+function optimizePresetBar(): string {
+  if (!state.optPresets && state.optPresetsLoading) {
+    return `<div class="perf-preset-bar"><span class="perf-preset-title">预设方案</span><span class="perf-preset-hint">正在读取…</span></div>`;
+  }
+  const presets = state.optPresets ?? [];
+  if (presets.length === 0) return "";
+  return `<div class="perf-preset-bar">
+    <span class="perf-preset-title">预设方案</span>
+    <div class="perf-preset-actions">${presets
+      .map((preset) => {
+        const riskMax = optimizeRiskMeta(preset.riskMax).tone;
+        return `<button class="perf-preset is-${riskMax}" data-settings-action="opt-preset" data-value="${escapeHtml(
+          preset.id,
+        )}" title="${escapeHtml(preset.description)}"${
+          state.optPresetBusy || state.perfOptimizeBusy ? " disabled" : ""
+        }>${escapeHtml(preset.name)}<small>${preset.itemIds.length} 项</small></button>`;
+      })
+      .join("")}</div>
+    <span class="perf-preset-hint">一键勾选，不会立即执行</span>
   </div>`;
 }
 
@@ -5349,21 +5728,7 @@ function performanceOptimizeCard(): string {
       item.state !== "unknown" &&
       (item.group === "safe" || SMART_EXTRA_IDS.has(item.id)),
   ).length;
-  const groups = [
-    { id: "safe", title: "安全项", note: "不改变系统功能，随时可还原" },
-    { id: "advanced", title: "进阶项", note: "会关闭部分系统功能，按需选择" },
-  ];
-  const category = state.perfOptCategory;
-  // 类别筛选只影响列表显示，勾选、计数与智能优化始终按全部项目计算。
-  const visible = category === "all" ? items : items.filter((item) => item.category === category);
   const summary = optimizeSummaryHtml();
-  const categoryChips = `<div class="chips perf-opt-cats">${OPT_CATEGORIES.map((option) => {
-    const count =
-      option.id === "all"
-        ? items.length
-        : items.filter((item) => item.category === option.id).length;
-    return `<button class="chip${state.perfOptCategory === option.id ? " is-active" : ""}" data-settings-action="perf-opt-category" data-value="${option.id}" data-focus-key="perf-opt-cat-${option.id}">${option.label}<span class="chips-count">${count}</span></button>`;
-  }).join("")}</div>`;
   return `<div class="perf-card perf-opt-card">
     <div class="perf-card-head">
       <div class="perf-card-title">${icon("zap")}<div><strong>一键优化（可撤销）</strong><p>每项写入前先备份原值，写入后回读校验，可单项或全部还原。系统级项目需要管理员权限。</p></div></div>
@@ -5379,6 +5744,7 @@ function performanceOptimizeCard(): string {
         }</button>
       </div>
     </div>
+    ${optimizePresetBar()}
     <div class="perf-opt-toolbar">
       <span>勾选下面的项目后手动应用，或直接使用上方的「智能优化」。</span>
       <div>
@@ -5396,23 +5762,14 @@ function performanceOptimizeCard(): string {
         }</button>
       </div>
     </div>
+    <div class="perf-opt-search-row">
+      <input class="perf-opt-search" type="search" data-opt-search data-focus-key="opt-search" placeholder="搜索名称、描述或影响说明" value="${escapeHtml(
+        state.perfOptQuery,
+      )}" aria-label="搜索优化项">
+      <span class="perf-opt-search-hint">筛选不影响已勾选项</span>
+    </div>
     ${summary}
-    ${categoryChips}
-    ${groups
-      .map((group) => {
-        const list = visible.filter((item) => item.group === group.id);
-        if (list.length === 0) return "";
-        return `<div class="perf-opt-group">
-          <div class="perf-opt-group-head"><strong>${group.title}</strong><span>${group.note}</span></div>
-          <div class="perf-opt-list">${list.map(optimizeRow).join("")}</div>
-        </div>`;
-      })
-      .join("")}
-    ${
-      visible.length === 0
-        ? `<div class="perf-empty-inline">${icon("info")}<span>该类别下没有优化项目，请切换到其它类别。</span></div>`
-        : ""
-    }
+    <div id="opt-list-region">${optimizeListRegionHtml()}</div>
     <div class="perf-opt-foot">
       <span>${
         backed.length > 0 ? `已记录 ${backed.length} 项的原始值，可随时还原` : "还没有应用任何优化项"
@@ -5777,6 +6134,7 @@ function optimizeDashboard(): string {
       </div>
     </div>
     ${performanceOptimizeCard()}
+    ${optimizeHistoryCard()}
     ${performanceSafeClean()}
     ${performanceTempCard()}
     ${performanceUsageCard()}
@@ -6116,6 +6474,154 @@ async function loadPerformanceOptimize(): Promise<void> {
   } finally {
     state.perfOptimizeLoading = false;
     refreshActive();
+    void loadOptimizePresets();
+    if (state.optSessions === null) void loadOptimizeSessions();
+  }
+}
+
+async function loadOptimizePresets(): Promise<void> {
+  if (!moduleReady("optimize") || state.optPresetsLoading || state.optPresets !== null) return;
+  state.optPresetsLoading = true;
+  refreshActive();
+  try {
+    state.optPresets = await api.optimizePresets();
+  } catch {
+    state.optPresets = [];
+  } finally {
+    state.optPresetsLoading = false;
+    refreshActive();
+  }
+}
+
+async function loadOptimizeSessions(force = false): Promise<void> {
+  if (!moduleReady("optimize") || state.optSessionsLoading) return;
+  if (state.optSessions !== null && !force) return;
+  state.optSessionsLoading = true;
+  state.optSessionsError = null;
+  refreshActive();
+  try {
+    state.optSessions = await api.optimizeSessions();
+  } catch (error) {
+    state.optSessionsError = String(error);
+  } finally {
+    state.optSessionsLoading = false;
+    refreshActive();
+  }
+}
+
+/** 用预设替换当前勾选（只保留可执行的项），不会立即应用。 */
+function applyOptimizePreset(preset: OptimizePreset): void {
+  const next = new Set<string>();
+  for (const id of preset.itemIds) {
+    const item = state.perfOptimize.find((entry) => entry.id === id);
+    if (!item || !item.available || item.state === "applied" || item.state === "unknown") continue;
+    next.add(id);
+  }
+  state.perfOptimizeSelected = next;
+  clearOptimizeConfirm();
+  state.perfOptimizePending = null;
+  state.optPresetPending = null;
+  refreshActive();
+}
+
+function requestOptimizePreset(id: string): void {
+  if (state.perfOptimizeBusy || state.optPresetBusy) return;
+  const preset = state.optPresets?.find((item) => item.id === id);
+  if (!preset) return;
+  if (preset.riskMax === "high") {
+    state.optPresetPending = { id, stage: "confirm", error: null };
+    refreshActive();
+    return;
+  }
+  applyOptimizePreset(preset);
+  showToast(`已按「${preset.name}」勾选 ${state.perfOptimizeSelected.size} 项`, "info");
+}
+
+async function createRestorePointAndContinue(): Promise<void> {
+  const pending = state.optPresetPending;
+  if (!pending || state.optPresetBusy) return;
+  const preset = state.optPresets?.find((item) => item.id === pending.id);
+  if (!preset) {
+    state.optPresetPending = null;
+    refreshActive();
+    return;
+  }
+  state.optPresetBusy = true;
+  refreshActive();
+  try {
+    const message = await api.createRestorePoint();
+    state.optPresetBusy = false;
+    applyOptimizePreset(preset);
+    showToast(message, "success");
+  } catch (error) {
+    state.optPresetBusy = false;
+    state.optPresetPending = {
+      id: pending.id,
+      stage: "restoreFailed",
+      error: String(error),
+    };
+    refreshActive();
+  }
+}
+
+function skipRestorePointAndApply(): void {
+  const pending = state.optPresetPending;
+  if (!pending) return;
+  const preset = state.optPresets?.find((item) => item.id === pending.id);
+  state.optPresetPending = null;
+  if (preset) applyOptimizePreset(preset);
+  else refreshActive();
+}
+
+function cancelOptimizePreset(): void {
+  if (state.optPresetBusy) return;
+  state.optPresetPending = null;
+  refreshActive();
+}
+
+let optSessionConfirmTimer: number | null = null;
+
+function clearOptSessionConfirm(): void {
+  if (optSessionConfirmTimer !== null) {
+    window.clearTimeout(optSessionConfirmTimer);
+    optSessionConfirmTimer = null;
+  }
+}
+
+async function requestUndoSession(sessionId: string): Promise<void> {
+  if (state.optSessionBusy) return;
+  if (state.optSessionPendingUndo !== sessionId) {
+    clearOptSessionConfirm();
+    state.optSessionPendingUndo = sessionId;
+    refreshActive();
+    optSessionConfirmTimer = window.setTimeout(() => {
+      if (state.optSessionPendingUndo === sessionId) {
+        state.optSessionPendingUndo = null;
+        optSessionConfirmTimer = null;
+        refreshActive();
+      }
+    }, 4000);
+    return;
+  }
+  clearOptSessionConfirm();
+  state.optSessionPendingUndo = null;
+  state.optSessionBusy = sessionId;
+  refreshActive();
+  try {
+    const outcome = await api.undoSession(sessionId);
+    showToast(
+      outcome.message,
+      outcome.cancelled ? "info" : outcome.changed.length > 0 ? "success" : "info",
+    );
+    if (!outcome.cancelled) {
+      await loadPerformanceOptimize();
+      void loadOptimizeSessions(true);
+    }
+  } catch (error) {
+    showToast(`撤销批次失败：${String(error)}`, "error");
+  } finally {
+    state.optSessionBusy = null;
+    refreshActive();
   }
 }
 
@@ -6238,12 +6744,15 @@ async function runOptimize(mode: "apply" | "restoreAll"): Promise<void> {
       if (outcome.changed.length > 0 || outcome.message !== "") {
         state.perfOptimizeSummary = buildOptimizeSummary(outcome.changed);
       }
+      state.perfOptOutcome = outcome.items && outcome.items.length > 0 ? outcome : null;
+      state.perfOptOutcomeExpanded = false;
       const changed = new Set(outcome.changed);
       state.perfOptimizeSelected = new Set(
         [...state.perfOptimizeSelected].filter((id) => !changed.has(id)),
       );
     } else {
       state.perfOptimizeSummary = null;
+      state.perfOptOutcome = null;
     }
     showToast(
       outcome.message,
@@ -6251,6 +6760,7 @@ async function runOptimize(mode: "apply" | "restoreAll"): Promise<void> {
     );
     if (!outcome.cancelled) {
       await loadPerformanceOptimize();
+      if (mode === "apply") void loadOptimizeSessions(true);
     }
   } catch (error) {
     showToast(`${mode === "apply" ? "应用优化项失败" : "还原失败"}：${String(error)}`, "error");
@@ -6339,6 +6849,24 @@ function setOptimizeCategory(category: string): void {
   const valid: OptimizeCategory[] = ["all", "privacy", "performance", "services", "updates"];
   if (!valid.includes(category as OptimizeCategory)) return;
   state.perfOptCategory = category as OptimizeCategory;
+  refreshActive();
+}
+
+function setOptimizeRisk(risk: string): void {
+  const valid: OptimizeRiskFilter[] = ["all", "low", "medium", "high"];
+  if (!valid.includes(risk as OptimizeRiskFilter)) return;
+  state.perfOptRisk = risk as OptimizeRiskFilter;
+  refreshActive();
+}
+
+/** 搜索时只替换列表区域，保持输入框焦点与光标位置。 */
+function refreshOptimizeListRegion(): void {
+  const region = els.contentBody.querySelector<HTMLElement>("#opt-list-region");
+  if (region) region.innerHTML = optimizeListRegionHtml();
+}
+
+function toggleOptimizeImpact(id: string): void {
+  state.perfOptImpactOpen = state.perfOptImpactOpen === id ? null : id;
   refreshActive();
 }
 
@@ -9065,6 +9593,16 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       if (id) void uninstallModule(id);
       return;
     }
+    case "module-update": {
+      const id = actionEl.dataset.value as ModuleId | undefined;
+      if (id) void updateModule(id);
+      return;
+    }
+    case "module-reinstall": {
+      const id = actionEl.dataset.value as ModuleId | undefined;
+      if (id) void reinstallModule(id);
+      return;
+    }
     case "cleanup-apps-refresh":
       void loadCleanupApps();
       return;
@@ -9329,8 +9867,11 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       state.optDns = null;
       state.optDnsError = null;
       state.optDiag = null;
+      state.optPresets = null;
       clearOptimizeConfirm();
       void loadPerformanceOptimize();
+      void loadOptimizePresets();
+      void loadOptimizeSessions(true);
       void loadOptimizePower();
       void loadOptimizeNetwork();
       return;
@@ -9394,6 +9935,44 @@ async function onModalClick(event: MouseEvent): Promise<void> {
     case "perf-opt-category": {
       const category = actionEl.dataset.value;
       if (category) setOptimizeCategory(category);
+      return;
+    }
+    case "perf-opt-risk": {
+      const risk = actionEl.dataset.value;
+      if (risk) setOptimizeRisk(risk);
+      return;
+    }
+    case "perf-opt-impact": {
+      const id = actionEl.dataset.id;
+      if (id) toggleOptimizeImpact(id);
+      return;
+    }
+    case "perf-opt-outcome-toggle":
+      state.perfOptOutcomeExpanded = !state.perfOptOutcomeExpanded;
+      refreshActive();
+      return;
+    case "opt-preset": {
+      const id = actionEl.dataset.value;
+      if (id) requestOptimizePreset(id);
+      return;
+    }
+    case "opt-preset-cancel":
+      cancelOptimizePreset();
+      return;
+    case "opt-preset-skip":
+      skipRestorePointAndApply();
+      return;
+    case "opt-preset-restore-point":
+      void createRestorePointAndContinue();
+      return;
+    case "opt-sessions-toggle":
+      state.optSessionsOpen = !state.optSessionsOpen;
+      if (state.optSessionsOpen) void loadOptimizeSessions();
+      refreshActive();
+      return;
+    case "opt-session-undo": {
+      const id = actionEl.dataset.id;
+      if (id) void requestUndoSession(id);
       return;
     }
     case "perf-opt-summary-dismiss":
@@ -10770,9 +11349,16 @@ els.contentBody.addEventListener("input", (event) => {
     return;
   }
   const input = target.closest<HTMLInputElement>("[data-app-search]");
-  if (!input) return;
-  state.cleanupAppQuery = input.value;
-  refreshCleanupAppList();
+  if (input) {
+    state.cleanupAppQuery = input.value;
+    refreshCleanupAppList();
+    return;
+  }
+  const optSearch = target.closest<HTMLInputElement>("[data-opt-search]");
+  if (optSearch) {
+    state.perfOptQuery = optSearch.value;
+    refreshOptimizeListRegion();
+  }
 });
 els.contentBody.addEventListener("keydown", (event) => {
   if (!state.relocatePrompt) return;

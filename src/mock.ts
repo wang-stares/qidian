@@ -10,6 +10,9 @@ import type {
   ModuleStatus,
   OptimizeItem,
   OptimizeOutcome,
+  OptimizeOutcomeItem,
+  OptimizePreset,
+  OptimizeSession,
   PerfCleanResult,
   PerfCleanRecord,
   PerfModuleStatus,
@@ -754,6 +757,9 @@ interface ModuleSeed {
   description: string;
   features: string[];
   sizeBytes: number;
+  dependencies: ModuleId[];
+  permissions: string[];
+  resident: boolean;
 }
 
 const MODULE_SEEDS: ModuleSeed[] = [
@@ -764,6 +770,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
     description: "管理注册表、启动文件夹、计划任务与自动服务里的自启动，并说明每个进程的用途。",
     features: ["全量自启动扫描", "来源与只读标识", "进程分组与结束", "进程用途说明", "关键进程保护"],
     sizeBytes: 1480,
+    dependencies: [],
+    permissions: ["读取启动项注册表", "结束进程", "部分操作需要管理员权限"],
+    resident: false,
   },
   {
     id: "performance",
@@ -772,6 +781,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
     description: "只做体检不插手优化：系统健康评分、CPU 与多磁盘状态、物理磁盘健康、资源占用排行与评分趋势。",
     features: ["体检评分", "CPU 采样", "多磁盘状态", "磁盘健康", "资源排行", "评分趋势", "清理记录"],
     sizeBytes: 1680,
+    dependencies: [],
+    permissions: ["读取系统与磁盘信息", "需要管理员权限读取磁盘健康"],
+    resident: false,
   },
   {
     id: "optimize",
@@ -780,6 +792,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
     description: "集中所有主动优化动作：可撤销的一键优化（13 项）、临时文件与更新缓存清理、电源计划（含卓越性能）、刷新 DNS、深层内存清理。",
     features: ["一键优化", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理"],
     sizeBytes: 1460,
+    dependencies: ["performance"],
+    permissions: ["修改注册表", "需要管理员权限", "重启资源管理器", "切换电源计划", "修改网络 DNS"],
+    resident: false,
   },
   {
     id: "memory",
@@ -788,6 +803,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
     description: "自动识别物理内存与提交内存，按压力调节 WebView2 档位；支持工作集释放与管理员级的系统缓存、待机列表清理，空闲自动释放，隐藏时挂起并释放工作集。",
     features: ["自动识别内存", "智能阈值", "动态档位", "工作集释放", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "提交内存", "提交压力", "趋势采样", "隐藏挂起", "调节记录"],
     sizeBytes: 1024,
+    dependencies: [],
+    permissions: ["调整本进程内存", "常驻后台线程", "读取系统内存状态"],
+    resident: true,
   },
   {
     id: "cleanup",
@@ -796,6 +814,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
     description: "卸载应用并可完全清除；同时扫描安装目录与应用数据文件夹，标注是否仍被引用，按大小与疑似残留筛选清理。",
     features: ["已安装应用列表", "调用自带卸载程序", "完全清除安装文件夹", "残留注册表清理", "安装目录两级扫描", "应用数据目录扫描", "空间占用排行", "疑似残留标记", "引用保护", "确认后删除"],
     sizeBytes: 1180,
+    dependencies: [],
+    permissions: ["调用卸载程序", "删除安装目录", "需要管理员权限"],
+    resident: false,
   },
   {
     id: "boot",
@@ -804,11 +825,16 @@ const MODULE_SEEDS: ModuleSeed[] = [
     description: "自定义显示/隐藏快捷键，为常用应用设置全局启动快捷键；托盘右键可直接启动常用应用，关闭窗口可隐藏或退出。",
     features: ["系统托盘", "自定义全局快捷键", "应用快捷键", "托盘快捷启动", "关闭行为可选", "开机自启动", "单实例"],
     sizeBytes: 760,
+    dependencies: [],
+    permissions: ["注册全局热键", "创建系统托盘", "写入开机自启项"],
+    resident: true,
   },
 ];
 
 const MOCK_MODULES_KEY = "qidian.mock.modules";
+const MOCK_MODULE_VERSIONS_KEY = "qidian.mock.module.versions";
 type MockModuleInstalls = Partial<Record<ModuleId, number>>;
+type MockModuleVersions = Partial<Record<ModuleId, string>>;
 
 function loadMockModuleInstalls(): MockModuleInstalls {
   try {
@@ -826,7 +852,33 @@ function loadMockModuleInstalls(): MockModuleInstalls {
   }
 }
 
+function loadMockModuleVersions(): MockModuleVersions {
+  try {
+    const raw = localStorage.getItem(MOCK_MODULE_VERSIONS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const versions: MockModuleVersions = {};
+    for (const seed of MODULE_SEEDS) {
+      if (typeof parsed[seed.id] === "string") versions[seed.id] = parsed[seed.id] as string;
+    }
+    return versions;
+  } catch {
+    return {};
+  }
+}
+
+/** 旧版本预览数据没有记录安装版本，用一组偏旧的版本号演示「可更新」状态。 */
+const MOCK_LEGACY_VERSIONS: Partial<Record<ModuleId, string>> = {
+  background: "1.0.0",
+  performance: "1.3.0",
+  optimize: "1.0.0",
+  memory: "1.2.0",
+  cleanup: "1.1.0",
+  boot: "1.0.0",
+};
+
 const mockModuleInstalls = loadMockModuleInstalls();
+const mockModuleVersions = loadMockModuleVersions();
 let mockPerfInstalled = Boolean(mockModuleInstalls.performance);
 let mockPerfInstalledAt: number | null = mockModuleInstalls.performance ?? null;
 let mockOptimizeInstalled = Boolean(mockModuleInstalls.optimize);
@@ -842,6 +894,7 @@ let mockPerfCleanRecords: PerfCleanRecord[] = [
 function saveMockModuleInstalls(): void {
   try {
     localStorage.setItem(MOCK_MODULES_KEY, JSON.stringify(mockModuleInstalls));
+    localStorage.setItem(MOCK_MODULE_VERSIONS_KEY, JSON.stringify(mockModuleVersions));
   } catch {
     // 存储不可用时保持内存态
   }
@@ -849,6 +902,11 @@ function saveMockModuleInstalls(): void {
 
 function toModuleStatus(seed: ModuleSeed): ModuleStatus {
   const installedAt = mockModuleInstalls[seed.id] ?? null;
+  const recorded = mockModuleVersions[seed.id];
+  const installedVersion =
+    installedAt === null ? null : (recorded ?? MOCK_LEGACY_VERSIONS[seed.id] ?? seed.version);
+  // 预览环境把「旧数据里没有版本记录」的清理插件标记为状态损坏，方便检查重新安装流程。
+  const needsReinstall = installedAt !== null && recorded === undefined && seed.id === "cleanup";
   return {
     id: seed.id,
     name: seed.name,
@@ -859,6 +917,12 @@ function toModuleStatus(seed: ModuleSeed): ModuleStatus {
     installedAt,
     sizeBytes: installedAt !== null ? seed.sizeBytes : 0,
     runtime: "in-app",
+    installedVersion,
+    updatable: installedVersion !== null && installedVersion !== seed.version,
+    needsReinstall,
+    dependencies: [...seed.dependencies],
+    permissions: [...seed.permissions],
+    resident: seed.resident,
   };
 }
 
@@ -875,6 +939,7 @@ export function mockInstallModule(id: ModuleId): ModuleStatus[] {
   const seed = MODULE_SEEDS.find((item) => item.id === id);
   if (!seed) throw new Error("未知插件");
   if (!mockModuleInstalls[id]) mockModuleInstalls[id] = Date.now();
+  mockModuleVersions[id] = seed.version;
   if (id === "performance") {
     mockPerfInstalled = true;
     mockPerfInstalledAt = mockModuleInstalls[id] ?? Date.now();
@@ -887,11 +952,22 @@ export function mockInstallModule(id: ModuleId): ModuleStatus[] {
 export function mockUninstallModule(id: ModuleId): ModuleStatus[] {
   if (!MODULE_SEEDS.some((item) => item.id === id)) throw new Error("未知插件");
   delete mockModuleInstalls[id];
+  delete mockModuleVersions[id];
   if (id === "performance") {
     mockPerfInstalled = false;
     mockPerfInstalledAt = null;
   }
   if (id === "optimize") mockOptimizeInstalled = false;
+  saveMockModuleInstalls();
+  return mockModules();
+}
+
+/** 更新插件：把已安装版本写成内置最新版本，并返回新的模块列表。 */
+export function mockUpdateModule(id: ModuleId): ModuleStatus[] {
+  const seed = MODULE_SEEDS.find((item) => item.id === id);
+  if (!seed) throw new Error("未知插件");
+  if (!mockModuleInstalls[id]) throw new Error("插件尚未安装");
+  mockModuleVersions[id] = seed.version;
   saveMockModuleInstalls();
   return mockModules();
 }
@@ -1625,6 +1701,140 @@ function saveOptimizeRecords(records: Record<string, MockOptimizeRecord>): void 
   }
 }
 
+/* ── 优化批次与预设（预览数据） ───────────────────────── */
+const OPTIMIZE_SESSIONS_KEY = "qidian.mock.optimize.sessions.v1";
+
+/** 固定的演示批次，时间在模块加载时确定，避免每次读取都漂移。 */
+const MOCK_DEMO_SESSIONS: OptimizeSession[] = [
+  {
+    sessionId: "s-demo-2",
+    at: Date.now() - 2 * 3600_000,
+    itemCount: 6,
+    itemIds: ["telemetry", "advertising-id", "notif-sound", "content-delivery", "notif-tips"],
+    restored: false,
+  },
+  {
+    sessionId: "s-demo-1",
+    at: Date.now() - 3 * 86_400_000,
+    itemCount: 4,
+    itemIds: ["visual-effects", "transparency", "system-responsiveness", "power-throttling"],
+    restored: true,
+  },
+];
+
+function defaultOptimizeSessions(): OptimizeSession[] {
+  return MOCK_DEMO_SESSIONS.map((session) => ({ ...session, itemIds: [...session.itemIds] }));
+}
+
+function loadOptimizeSessions(): OptimizeSession[] {
+  try {
+    const raw = localStorage.getItem(OPTIMIZE_SESSIONS_KEY);
+    if (!raw) return defaultOptimizeSessions();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return defaultOptimizeSessions();
+    return parsed
+      .filter(
+        (entry): entry is OptimizeSession =>
+          Boolean(entry) &&
+          typeof entry === "object" &&
+          typeof (entry as OptimizeSession).sessionId === "string",
+      )
+      .map((entry) => ({
+        ...entry,
+        itemIds: Array.isArray(entry.itemIds) ? [...entry.itemIds] : [],
+      }));
+  } catch {
+    return defaultOptimizeSessions();
+  }
+}
+
+function saveOptimizeSessions(sessions: OptimizeSession[]): void {
+  try {
+    localStorage.setItem(OPTIMIZE_SESSIONS_KEY, JSON.stringify(sessions));
+  } catch {
+    // 存储不可用时只在本次会话生效
+  }
+}
+
+/** 预设方案：保守只含低风险项，推荐排除高风险，激进包含全部可用项。 */
+export function mockOptimizePresets(): OptimizePreset[] {
+  const available = MOCK_OPTIMIZE_DEFS.filter((def) => MOCK_WINDOWS_BUILD >= def.minBuild);
+  const low = available.filter((def) => mockOptimizeRisk(def) === "low");
+  const medium = available.filter((def) => mockOptimizeRisk(def) !== "high");
+  return [
+    {
+      id: "safe",
+      name: "保守",
+      description: "只勾选不改系统功能的低风险项，随时可还原。",
+      itemIds: low.map((def) => def.id),
+      riskMax: "low",
+    },
+    {
+      id: "standard",
+      name: "推荐",
+      description: "低风险项加少量中等风险项，兼顾隐私与性能。",
+      itemIds: medium.map((def) => def.id),
+      riskMax: "medium",
+    },
+    {
+      id: "aggressive",
+      name: "激进",
+      description: "包含关闭系统服务等高风险项，建议先创建系统还原点。",
+      itemIds: available.map((def) => def.id),
+      riskMax: "high",
+    },
+  ];
+}
+
+export function mockOptimizeSessions(): OptimizeSession[] {
+  return loadOptimizeSessions()
+    .slice()
+    .sort((a, b) => b.at - a.at)
+    .map((session) => ({ ...session, itemIds: [...session.itemIds] }));
+}
+
+/** 撤销某一批次：还原该批次仍处于已备份状态的项目。 */
+export function mockUndoSession(sessionId: string): OptimizeOutcome {
+  if (!mockOptReady()) throw new Error("系统优化模块尚未安装");
+  const sessions = loadOptimizeSessions();
+  const session = sessions.find((entry) => entry.sessionId === sessionId);
+  if (!session) throw new Error("找不到该优化批次");
+  const records = loadOptimizeRecords();
+  const changed = session.itemIds.filter((id) => records[id]?.backedUp);
+  for (const id of changed) delete records[id];
+  saveOptimizeRecords(records);
+  session.restored = true;
+  saveOptimizeSessions(sessions);
+  const items: OptimizeOutcomeItem[] = session.itemIds.map((id) => {
+    const ok = changed.includes(id);
+    return {
+      id,
+      ok,
+      durationMs: 18 + Math.round(Math.random() * 140),
+      reason: ok ? undefined : "该项已还原或没有可还原的备份",
+    };
+  });
+  return {
+    changed,
+    skipped: [],
+    message:
+      changed.length > 0
+        ? `已撤销该批次的 ${changed.length} 项改动`
+        : "该批次没有需要撤销的项目",
+    elevated: false,
+    cancelled: changed.length === 0,
+    items,
+    totalMs: items.reduce((sum, entry) => sum + entry.durationMs, 0),
+    sessionId,
+  };
+}
+
+/** 预览环境模拟创建系统还原点。 */
+export function mockCreateRestorePoint(): string {
+  if (!mockOptReady()) throw new Error("系统优化模块尚未安装");
+  return `已创建系统还原点「启点优化前 ${new Date().toLocaleString("zh-CN")}」`;
+}
+
 /** 优化项类别，与 Rust 端 `item_category` 保持一致。 */
 function optimizeCategoryFor(id: string): "privacy" | "performance" | "services" | "updates" {
   if (
@@ -1666,6 +1876,13 @@ function optimizeCategoryFor(id: string): "privacy" | "performance" | "services"
   return "updates";
 }
 
+/** 把内置定义的 safe/caution 映射为界面使用的低/中/高风险。 */
+function mockOptimizeRisk(def: MockOptimizeDef): "low" | "medium" | "high" {
+  if (def.risk === "safe") return "low";
+  // 关闭后台服务、改变调度优先级影响面更大，标记为高风险。
+  return def.id.startsWith("svc-") || def.id === "power-throttling" ? "high" : "medium";
+}
+
 export function mockOptimizeItems(): OptimizeItem[] {
   if (!mockOptReady()) throw new Error("系统优化模块尚未安装");
   const records = loadOptimizeRecords();
@@ -1686,7 +1903,9 @@ export function mockOptimizeItems(): OptimizeItem[] {
       category: optimizeCategoryFor(def.id),
       name: def.name,
       description: def.description,
-      risk: def.risk,
+      risk: mockOptimizeRisk(def),
+      impact: def.description,
+      requiresRestart: def.applies.includes("重启") || def.applies.includes("开机"),
       requiresAdmin: def.requiresAdmin,
       state,
       backedUp: record?.backedUp ?? false,
@@ -1715,24 +1934,43 @@ export function mockOptimizeApply(ids: string[]): OptimizeOutcome {
   const items = mockOptimizeItems();
   const changed: string[] = [];
   const skipped: OptimizeOutcome["skipped"] = [];
+  const outcomeItems: OptimizeOutcomeItem[] = [];
+  const duration = () => 32 + Math.round(Math.random() * 226);
   for (const id of ids) {
     const item = items.find((entry) => entry.id === id);
     if (!item) {
       skipped.push({ id, reason: "未知优化项" });
+      outcomeItems.push({ id, ok: false, durationMs: 4, reason: "未知优化项" });
       continue;
     }
     if (!item.available) {
-      skipped.push({ id, reason: item.unavailableReason ?? "当前系统不适用" });
+      const reason = item.unavailableReason ?? "当前系统不适用";
+      skipped.push({ id, reason });
+      outcomeItems.push({ id, ok: false, durationMs: duration(), reason });
       continue;
     }
     if (item.state === "applied") {
       skipped.push({ id, reason: "已是目标值，无需改动" });
+      outcomeItems.push({ id, ok: false, durationMs: duration(), reason: "已是目标值，无需改动" });
       continue;
     }
     records[id] = { applied: true, backedUp: true };
     changed.push(id);
+    outcomeItems.push({ id, ok: true, durationMs: duration() });
   }
   saveOptimizeRecords(records);
+  const sessionId = changed.length > 0 ? `s-${Date.now().toString(36)}` : undefined;
+  if (sessionId) {
+    const sessions = loadOptimizeSessions();
+    sessions.unshift({
+      sessionId,
+      at: Date.now(),
+      itemCount: changed.length,
+      itemIds: [...changed],
+      restored: false,
+    });
+    saveOptimizeSessions(sessions);
+  }
   const message =
     changed.length > 0
       ? `已优化 ${changed.length} 项，已回读校验${skipped.length > 0 ? `；${skipped.length} 项未改动` : ""}`
@@ -1743,6 +1981,9 @@ export function mockOptimizeApply(ids: string[]): OptimizeOutcome {
     message,
     elevated: changed.some((id) => MOCK_OPTIMIZE_DEFS.find((def) => def.id === id)?.requiresAdmin),
     cancelled: false,
+    items: outcomeItems,
+    totalMs: outcomeItems.reduce((sum, entry) => sum + entry.durationMs, 0),
+    sessionId,
   };
 }
 
@@ -1754,6 +1995,12 @@ export function mockOptimizeRestore(ids: string[], all: boolean): OptimizeOutcom
     : ids.filter((id) => records[id]?.backedUp);
   for (const id of targets) delete records[id];
   saveOptimizeRecords(records);
+  // 按剩余已备份项刷新批次还原状态。
+  const sessions = loadOptimizeSessions();
+  for (const session of sessions) {
+    session.restored = !session.itemIds.some((id) => records[id]?.backedUp);
+  }
+  saveOptimizeSessions(sessions);
   return {
     changed: targets,
     skipped: [],

@@ -40,12 +40,42 @@ struct ValueDef {
     target: u32,
 }
 
+/// 风险分级：影响系统更新/安全组件/驱动/网络基础功能为 High，
+/// 影响某类功能但可随时还原为 Medium，纯隐私开关与界面行为为 Low。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RiskLevel {
+    Low,
+    Medium,
+    High,
+}
+
+impl RiskLevel {
+    fn as_str(self) -> &'static str {
+        match self {
+            RiskLevel::Low => "low",
+            RiskLevel::Medium => "medium",
+            RiskLevel::High => "high",
+        }
+    }
+
+    /// 数值越大风险越高，用于预设方案按上限筛选。
+    fn rank(self) -> u8 {
+        match self {
+            RiskLevel::Low => 0,
+            RiskLevel::Medium => 1,
+            RiskLevel::High => 2,
+        }
+    }
+}
+
 struct ItemDef {
     id: &'static str,
     group: &'static str,
     name: &'static str,
     description: &'static str,
-    risk: &'static str,
+    risk: RiskLevel,
+    /// 这项改动实际会造成什么影响，逐项贴合其真实作用。
+    impact: &'static str,
     /// 该策略最早在哪个 Windows 版本构建号上存在；低于此版本写进去也不会被系统读取。
     min_build: u32,
     /// 写入后系统真正采用新策略的时机，展示给用户，避免误以为立刻见效。
@@ -62,7 +92,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "限制诊断数据上传",
         description: "把遥测级别设为当前版本允许的最低值：企业/教育版为「安全」，家庭/专业版系统只接受「必需」。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "停止向微软上传诊断数据，遥测级别降到本版本允许的最低值；系统更新与安全补丁照常接收。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: Some(1),
@@ -78,7 +109,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭活动历史记录",
         description: "停止向云端上传时间线活动，同时关闭本机活动历史采集。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "不再记录或上传时间线活动，跨设备「继续上次操作」不可用；本地文件操作不受影响。",
         min_build: 10240,
         applies: "重新登录后生效",
         consumer_target: None,
@@ -102,7 +134,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "阻止推荐应用自动安装",
         description: "关闭「消费者体验」自动推送与安装推广应用；已安装的应用不受影响。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "不再自动推送并安装微软推荐的应用；已安装应用与系统更新不受影响。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -118,7 +151,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭任务栏 Copilot",
         description: "隐藏任务栏 Copilot 入口并关闭其侧边栏；Windows 11 23H2 及以上有效。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "任务栏 Copilot 按钮与侧边栏消失，Windows 其它搜索与助手功能不变。",
         min_build: 22621,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -134,7 +168,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭搜索框网络建议",
         description: "搜索不再向微软请求联网建议与热门内容，只搜索本机应用和文件。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "搜索框只查本地应用和文件，不再出现必应网页建议与热门搜索。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -150,7 +185,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭广告 ID",
         description: "禁用用于个性化广告的用户标识，减少跨应用广告追踪。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "停用用于个性化广告的用户标识，个性化广告减少；不影响应用正常功能。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -166,7 +202,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭开始菜单推荐",
         description: "隐藏开始菜单「推荐」区域的个性化建议，已固定与最近使用的应用保留。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "开始菜单不再显示个性化推荐应用与文件；固定项和最近使用仍在。",
         min_build: 22000,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -182,7 +219,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭锁屏应用通知",
         description: "锁屏界面不再显示应用的通知与提醒；解锁后的通知中心不受影响。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "锁屏时不显示应用通知；解锁后的通知中心照常收取。",
         min_build: 10240,
         applies: "重新登录后生效",
         consumer_target: None,
@@ -198,7 +236,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭最近文档与跳转列表",
         description: "开始菜单与任务栏不再显示最近打开的文档；「快速访问」里的最近文件也会清空。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "开始菜单与任务栏不再列出最近文档，已经记录的最近文件会被清空。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -222,7 +261,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭 WiFi 感知共享",
         description: "不再把 WiFi 密码分享给联系人，也不自动连接公开热点；参考 Winhance 的 WiFi-Sense 项。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "不再向联系人分享 WiFi 密码，也不再自动连接公共场所的共享热点。",
         min_build: 10240,
         applies: "重新登录后生效",
         consumer_target: None,
@@ -246,7 +286,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭 Windows 错误报告",
         description: "崩溃与错误信息不再自动上报微软；不影响系统正常运行。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "崩溃信息不再上报微软，系统仍正常运行；不会再收到错误报告回执。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -270,7 +311,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭远程协助",
         description: "禁止他人通过远程协助连接本机提供支持，减少被远程入侵的入口。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "他人无法主动发起远程协助连接，远程桌面功能不受影响。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -286,7 +328,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭推广内容推送",
         description: "关闭“内容交付”，Windows 不再推送促销内容与建议安装的应用。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "Windows 不再推送促销内容与推荐应用安装提示。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -302,7 +345,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭订阅推送",
         description: "关闭微软与合作伙伴的“订阅内容”推送，减少系统内的推广信息。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "关闭订阅内容推送，系统内不再出现微软与合作伙伴的推广信息。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -318,7 +362,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭使用提示",
         description: "关闭“软着陆”体验，系统不再在使用过程中弹窗介绍新功能。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "系统不再在使用过程中弹窗介绍新功能或引导操作。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -334,7 +379,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭 OEM 预装应用",
         description: "防止厂商（OEM）自动向系统推送预装与捆绑应用。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "厂商无法再自动推送预装应用；已安装的 OEM 软件保持不变。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -350,7 +396,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭建议应用安装",
         description: "Windows 不再自动安装“建议应用”；已装应用不受影响。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "Windows 不再自动安装「建议应用」，已安装应用不受影响。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -366,7 +413,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭后台静默安装",
         description: "应用不能在后台被静默安装，需要安装时都会先经过你确认。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "应用无法在后台静默安装，任何安装都会先征求确认。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -382,7 +430,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭锁屏轮播",
         description: "锁屏不再轮播 Windows 聚焦（Spotlight）图片，使用静态背景。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "锁屏使用静态图片，不再每天轮换 Windows 聚焦壁纸。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -398,7 +447,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭开机启动音",
         description: "Windows 开机时不再播放启动提示音；参考 Winhance 的 Sound 优化项。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "开机时不再播放 Windows 启动音，其它系统提示音不变。",
         min_build: 17763,
         applies: "下次开机生效",
         consumer_target: None,
@@ -422,7 +472,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭更新后欢迎体验",
         description: "系统更新完成或登录后不再弹出「欢迎体验」介绍页；参考 Winhance 的通知优化项。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "系统更新完成或首次登录后不再弹出欢迎体验介绍页。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -438,7 +489,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭完成设置建议",
         description: "不再提示「完成设备设置」之类的引导建议，减少通知打扰。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "不再提示「完成设备设置」等引导建议，通知中心更干净。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -454,7 +506,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭使用提示",
         description: "不再推送「获取使用提示和建议」类通知，界面更安静。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "不再接收「获取使用提示和建议」类通知，其它通知照常。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -470,7 +523,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭通知中心建议",
         description: "通知中心不再显示系统给出的建议卡片，只保留真实通知。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "通知中心不再显示系统建议卡片，仅保留真实应用通知。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -486,7 +540,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭权限请求通知",
         description: "应用申请摄像头、麦克风等系统权限时不再弹系统级通知（权限本身不受影响）。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "应用请求摄像头或麦克风权限时不再弹系统通知，权限本身照常生效。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -502,7 +557,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭启动应用通知",
         description: "有应用被加入开机启动项时不再弹「已启动」通知，减少打扰。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "有新应用加入开机启动项时不再弹「已启动」通知，启动项本身不受影响。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -518,7 +574,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭通知声音",
         description: "收到通知时不再播放提示音，静音场景更省心；桌面下方横幅仍正常显示。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "通知到达时静音，桌面横幅与通知中心仍会显示内容。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -534,7 +591,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "禁用驱动配套软件",
         description: "插入新设备时不再自动安装厂商捆绑软件（如打印机工具、外设驱动套件），只装标准驱动；参考 Winhance 的 Driver Co-Installers 项。",
-        risk: "safe",
+        risk: RiskLevel::High,
+        impact: "插入设备时只安装标准驱动，厂商捆绑的工具软件不再自动安装；驱动基础功能仍由系统提供。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -550,7 +608,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭更新后尽快重启",
         description: "系统更新安装完成后不再「尽快重启」，避免自动重启打断工作。",
-        risk: "safe",
+        risk: RiskLevel::Medium,
+        impact: "更新安装后不强制尽快重启，可自行选择重启时间；更新仍会正常下载安装。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -566,7 +625,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "登录时禁止自动重启",
         description: "有用户登录时，Windows 更新不再自动重启电脑，重启前会先等你确认。",
-        risk: "safe",
+        risk: RiskLevel::Medium,
+        impact: "有用户登录时更新不会自动重启电脑，重启时间由你决定；更新仍会安装。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -590,7 +650,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭更新 P2P 分发",
         description: "Windows 更新不再通过 P2P 从局域网或互联网其他电脑下载，节省带宽与磁盘写入；仍可正常从微软服务器更新。",
-        risk: "safe",
+        risk: RiskLevel::Medium,
+        impact: "更新改从微软服务器直接下载，不再用 P2P 从其它电脑获取；更新功能正常。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -606,7 +667,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭语音唤醒",
         description: "关闭「嘿 Cortana/语音唤醒」后台监听，应用无法通过语音命令唤醒；麦克风按需使用不受影响。",
-        risk: "safe",
+        risk: RiskLevel::Low,
+        impact: "关闭语音唤醒后台监听，说唤醒词不会唤起助手；麦克风录音仍可用。",
         min_build: 10240,
         applies: "重新登录后生效",
         consumer_target: None,
@@ -630,7 +692,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭全盘搜索",
         description: "文件搜索只查已建立索引的位置，不再实时遍历整个磁盘，显著减少磁盘活动；索引外文件仍可手动定位。",
-        risk: "safe",
+        risk: RiskLevel::Medium,
+        impact: "文件搜索只查索引位置，全盘搜索变慢或搜不到未索引文件；索引内搜索照常。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -646,7 +709,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "提高前台响应优先",
         description: "把系统后台线程可占用的 CPU 时间从 20% 降到 10%，游戏与前台应用响应更跟手；参考 Winhance 的 System Responsiveness 项。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "前台程序优先获得 CPU，后台任务可用时间从 20% 降到 10%；多媒体后台处理可能略慢。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -662,7 +726,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "关闭后台电源节流",
         description: "禁止 Windows 对后台进程进行 CPU 节流，满载运行更稳定；笔记本续航会略有下降。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "后台进程不再被 CPU 节流，性能更稳；笔记本续航会下降。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -678,7 +743,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "关闭动画特效",
         description: "把视觉效果切换为「最佳性能」：关闭窗口动画、淡入淡出与菜单动画，界面响应立刻变快；参考 WinUtil / Optimizer 的性能优化项。",
-        risk: "caution",
+        risk: RiskLevel::Low,
+        impact: "窗口动画、淡入淡出与菜单动画关闭，界面观感变朴素但响应更快。",
         min_build: 10240,
         applies: "重启资源管理器后生效",
         consumer_target: None,
@@ -694,7 +760,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "关闭透明与毛玻璃效果",
         description: "关闭任务栏与窗口的透明/毛玻璃（Mica）效果，降低图形渲染负担；Win10/11 通用。",
-        risk: "caution",
+        risk: RiskLevel::Low,
+        impact: "任务栏与窗口失去透明和毛玻璃效果，图形渲染负担降低。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -710,7 +777,8 @@ const ITEMS: &[ItemDef] = &[
         group: "safe",
         name: "关闭网络带宽节流",
         description: "禁止系统为后台任务预留 20% 网络带宽，提升下载与视频加载速度；参考 WinUtil 的网络优化项。",
-        risk: "safe",
+        risk: RiskLevel::High,
+        impact: "解除系统为后台任务预留的 20% 带宽限制，下载可能更快；QoS 优先级保障会减弱。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -726,7 +794,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "禁用诊断跟踪服务",
         description: "禁用 DiagTrack（Connected User Experiences and Telemetry）服务，彻底停止遥测后台进程；比策略限制更省资源。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "诊断跟踪服务停止运行，遥测与部分体验反馈功能失效；系统更新仍可进行。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -742,7 +811,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "禁用程序兼容性助手",
         description: "禁用 PcaSvc（Program Compatibility Assistant Service），减少程序启动时被它扫描的开销。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "程序兼容性助手不再运行，旧程序的兼容性提示消失；程序照常运行。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -758,7 +828,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "禁用设备管理推送服务",
         description: "禁用 dmwappushservice（Device Management WAP Push），停止常驻推送通道，减少后台进程与网络活动。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "设备管理推送服务停止，企业设备管理类的即时推送不可用；普通家用不受影响。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -774,7 +845,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "禁用零售演示服务",
         description: "禁用 RetailDemo（零售演示）服务，普通家用电脑完全不需要。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "零售演示服务停止，零售店的展示模式不可用；家用电脑无影响。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -790,7 +862,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "禁用传真服务",
         description: "禁用 Fax（传真）服务，不使用传真功能的机器可安全关闭。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "传真服务停止，系统自带的收发传真功能不可用。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -806,7 +879,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "禁用媒体网络共享服务",
         description: "禁用 WMPNetworkSvc（Windows Media Player 网络共享），不使用家庭媒体共享可安全关闭。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "Windows Media Player 的局域网媒体共享停止，单机播放不受影响。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -822,7 +896,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "禁用地图下载服务",
         description: "禁用 MapsBroker（地图下载）服务，不常用系统地图应用可安全关闭。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "地图下载服务停止，Windows 地图应用可能无法更新离线地图。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -838,7 +913,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "禁用地理定位服务",
         description: "禁用 lfsvc（地理定位）服务，不依赖定位功能的应用可安全关闭。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "系统定位服务停止，依赖定位的应用与「查找我的设备」可能无法获取位置。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -854,7 +930,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "禁用连接设备平台",
         description: "禁用 CDPSvc（Connected Devices Platform），停止跨设备同步与周边设备发现；部分同步功能会失效。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "连接设备平台停止，跨设备同步、就近共享等周边设备功能可能失效。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -870,7 +947,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "关闭小组件资讯流",
         description: "关闭任务栏小组件与新闻推送；需要天气卡片时可随时还原。",
-        risk: "caution",
+        risk: RiskLevel::Low,
+        impact: "任务栏小组件与新闻推送关闭，天气等小组件卡片不再显示。",
         min_build: 19041,
         applies: "重新登录后生效",
         consumer_target: None,
@@ -886,7 +964,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "关闭 Recall 截图索引",
         description: "禁止 Windows 定期截屏并建立可检索的本地索引，仅影响 Copilot+ PC。",
-        risk: "caution",
+        risk: RiskLevel::Low,
+        impact: "关闭 Recall 的定期截屏与本地索引，历史快照不再生成；其它 AI 功能不受影响。",
         min_build: 26100,
         applies: "重启后生效",
         consumer_target: None,
@@ -902,7 +981,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "关闭游戏栏后台录制",
         description: "关闭 Xbox Game Bar 的后台录制与广播，减少少量 CPU 与磁盘写入；手动录屏仍可使用。",
-        risk: "caution",
+        risk: RiskLevel::Medium,
+        impact: "关闭 Xbox 游戏栏后台录制与广播，手动录屏仍可用。",
         min_build: 10240,
         applies: "重启游戏栏后生效",
         consumer_target: None,
@@ -918,7 +998,8 @@ const ITEMS: &[ItemDef] = &[
         group: "advanced",
         name: "禁止更新自动装驱动",
         description: "Windows 更新不再自动安装新驱动，避免驱动被偷偷覆盖；仍可手动安装厂商驱动。",
-        risk: "caution",
+        risk: RiskLevel::High,
+        impact: "Windows 更新不再自动推送驱动，避免驱动被覆盖；需要时须手动安装厂商驱动，可能影响新硬件识别。",
         min_build: 10240,
         applies: "重启后生效",
         consumer_target: None,
@@ -1022,7 +1103,12 @@ pub struct OptimizeItem {
     pub category: String,
     pub name: String,
     pub description: String,
+    /// low | medium | high
     pub risk: String,
+    /// 这项改动实际会造成什么影响。
+    pub impact: String,
+    /// 是否需要重启或注销后才真正生效。
+    pub requires_restart: bool,
     pub requires_admin: bool,
     /// applied（与目标值一致）| default（未设置）| custom（被其它程序改过）| unknown
     pub state: String,
@@ -1050,6 +1136,51 @@ pub struct OptimizeOutcome {
     pub message: String,
     pub elevated: bool,
     pub cancelled: bool,
+    /// 本次批量执行中每一项的耗时与结果。
+    #[serde(default)]
+    pub items: Vec<OptimizeItemResult>,
+    /// 本次批量执行总耗时（毫秒）。
+    #[serde(default)]
+    pub total_ms: u64,
+    /// 本次批量执行的标识，用于整体撤销。
+    #[serde(default)]
+    pub session_id: String,
+}
+
+/// 单个优化项的执行结果，供前端展示逐项耗时与成败。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizeItemResult {
+    pub id: String,
+    pub ok: bool,
+    pub duration_ms: u64,
+    /// 未成功时给出原因。
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// 预设方案只是「一批 item id」，实际执行仍走现有的 apply 流程。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizePreset {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub item_ids: Vec<String>,
+    /// 该方案允许的最高风险等级：low | medium | high
+    pub risk_max: String,
+}
+
+/// 一次批量优化的历史批次，供前端展示与整体撤销。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizeSessionInfo {
+    pub session_id: String,
+    pub at: u64,
+    pub item_count: usize,
+    pub item_ids: Vec<String>,
+    /// 该批次涉及的项目是否都已还原。
+    pub restored: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1059,6 +1190,18 @@ struct BackupFile {
     version: u32,
     #[serde(default)]
     values: BTreeMap<String, BackupValue>,
+    /// 最近的操作批次元数据；只保留最近 20 个，备份值本身不受裁剪影响。
+    #[serde(default)]
+    sessions: Vec<SessionRecord>,
+}
+
+/// 操作批次：记录一次 apply 的标识、时间与项目列表。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionRecord {
+    session_id: String,
+    at: u64,
+    item_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1141,6 +1284,12 @@ struct ElevatedResult {
     changed: Vec<String>,
     skipped: Vec<OptimizeSkip>,
     message: String,
+    #[serde(default)]
+    items: Vec<OptimizeItemResult>,
+    #[serde(default)]
+    total_ms: u64,
+    #[serde(default)]
+    session_id: String,
 }
 
 fn require_installed(base: &Path) -> Result<(), String> {
@@ -1195,6 +1344,111 @@ fn normalize_ids(ids: Vec<String>) -> Vec<String> {
 
 fn item_requires_admin(item: &ItemDef) -> bool {
     item.values.iter().any(|value| value.hive == Hive::Hklm)
+}
+
+/// 是否需要重启或注销才生效；「重启资源管理器/游戏栏」不算系统重启。
+fn item_requires_restart(item: &ItemDef) -> bool {
+    let applies = item.applies;
+    applies.contains("重新登录")
+        || applies.contains("下次开机")
+        || (applies.contains("重启")
+            && !applies.contains("资源管理器")
+            && !applies.contains("游戏栏"))
+}
+
+/* ── presets ─────────────────────────────────────────────────── */
+
+fn ids_up_to(max: RiskLevel) -> Vec<String> {
+    ITEMS
+        .iter()
+        .filter(|item| item.risk.rank() <= max.rank())
+        .map(|item| item.id.to_string())
+        .collect()
+}
+
+fn preset_list() -> Vec<OptimizePreset> {
+    vec![
+        OptimizePreset {
+            id: "safe".to_string(),
+            name: "保守".to_string(),
+            description: "只关隐私与界面类开关，不动系统功能".to_string(),
+            item_ids: ids_up_to(RiskLevel::Low),
+            risk_max: RiskLevel::Low.as_str().to_string(),
+        },
+        OptimizePreset {
+            id: "standard".to_string(),
+            name: "推荐".to_string(),
+            description: "常规精简，均可一键还原".to_string(),
+            item_ids: ids_up_to(RiskLevel::Medium),
+            risk_max: RiskLevel::Medium.as_str().to_string(),
+        },
+        OptimizePreset {
+            id: "aggressive".to_string(),
+            name: "激进".to_string(),
+            description: "可能影响系统更新、休眠等功能，请先创建还原点".to_string(),
+            item_ids: ids_up_to(RiskLevel::High),
+            risk_max: RiskLevel::High.as_str().to_string(),
+        },
+    ]
+}
+
+/* ── sessions ────────────────────────────────────────────────── */
+
+const MAX_SESSIONS: usize = 20;
+
+/// 时间戳 + 进程内序列 + 纳秒后缀，足够区分批次，不需要加密强度。
+fn new_session_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed) as u32;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos())
+        .unwrap_or(0);
+    format!("{}-{:08x}{:04x}", now_millis(), nanos, seq & 0xffff)
+}
+
+/// 追加批次并裁剪到最近 20 条；只丢弃最旧的元数据，values 不受影响。
+fn push_session(backup: &mut BackupFile, record: SessionRecord) {
+    backup.sessions.push(record);
+    let len = backup.sessions.len();
+    if len > MAX_SESSIONS {
+        backup.sessions.drain(0..len - MAX_SESSIONS);
+    }
+}
+
+fn find_session<'a>(backup: &'a BackupFile, session_id: &str) -> Result<&'a SessionRecord, String> {
+    backup
+        .sessions
+        .iter()
+        .find(|record| record.session_id == session_id)
+        .ok_or_else(|| format!("找不到操作批次「{session_id}」，可能已被清理"))
+}
+
+fn session_list(base: &Path) -> Vec<OptimizeSessionInfo> {
+    let backup = load_backup(base);
+    let mut list: Vec<OptimizeSessionInfo> = backup
+        .sessions
+        .iter()
+        .map(|record| {
+            let restored = record.item_ids.iter().all(|id| {
+                find_item(id)
+                    .map(|item| !backed_up(item, &backup))
+                    .unwrap_or(true)
+            });
+            OptimizeSessionInfo {
+                session_id: record.session_id.clone(),
+                at: record.at,
+                item_count: record.item_ids.len(),
+                item_ids: record.item_ids.clone(),
+                restored,
+            }
+        })
+        .collect();
+    // 最近的在最前面，便于前端展示「本次优化」。
+    list.reverse();
+    list
 }
 
 /// 优化项的类别，用于在界面按「隐私 / 性能 / 服务 / 更新」分组浏览。
@@ -1507,7 +1761,9 @@ fn describe(item: &ItemDef, backup: &BackupFile, profile: &SystemProfile) -> Opt
         category: item_category(item).to_string(),
         name: item.name.to_string(),
         description: item.description.to_string(),
-        risk: item.risk.to_string(),
+        risk: item.risk.as_str().to_string(),
+        impact: item.impact.to_string(),
+        requires_restart: item_requires_restart(item),
         requires_admin: item_requires_admin(item),
         state: state.to_string(),
         backed_up: backed_up(item, backup),
@@ -1532,27 +1788,42 @@ pub fn list(base: &Path) -> Result<Vec<OptimizeItem>, String> {
 
 #[cfg(windows)]
 fn apply_local(base: &Path, ids: &[String]) -> Result<OptimizeOutcome, String> {
+    let started = std::time::Instant::now();
+    let at = now_millis();
+    let session_id = new_session_id();
     let profile = system_profile();
     let mut backup = load_backup(base);
     let mut changed = Vec::new();
     let mut skipped = Vec::new();
+    let mut results: Vec<OptimizeItemResult> = Vec::new();
 
     for id in ids {
+        let item_started = std::time::Instant::now();
+        // 统一记录本项结果：成功/跳过都带耗时，前端可展示逐项详情。
+        macro_rules! record_skip {
+            ($reason:expr) => {{
+                let reason: String = $reason;
+                skipped.push(OptimizeSkip {
+                    id: id.clone(),
+                    reason: reason.clone(),
+                });
+                results.push(OptimizeItemResult {
+                    id: id.clone(),
+                    ok: false,
+                    duration_ms: item_started.elapsed().as_millis() as u64,
+                    reason: Some(reason),
+                });
+                continue;
+            }};
+        }
+
         let Some(item) = find_item(id) else {
-            skipped.push(OptimizeSkip {
-                id: id.clone(),
-                reason: "未知优化项".to_string(),
-            });
-            continue;
+            record_skip!("未知优化项".to_string());
         };
 
         // 当前系统根本不会读取的策略，直接如实跳过。
         if let Some(reason) = availability(item, profile) {
-            skipped.push(OptimizeSkip {
-                id: id.clone(),
-                reason,
-            });
-            continue;
+            record_skip!(reason);
         }
 
         // 先完整读取，任一值读不到就不写入，避免留下半套配置。
@@ -1569,11 +1840,7 @@ fn apply_local(base: &Path, ids: &[String]) -> Result<OptimizeOutcome, String> {
             }
         }
         if let Some(reason) = failure {
-            skipped.push(OptimizeSkip {
-                id: id.clone(),
-                reason,
-            });
-            continue;
+            record_skip!(reason);
         }
         let current: Vec<Option<u32>> = snapshots.iter().map(|snapshot| snapshot.current).collect();
 
@@ -1589,11 +1856,7 @@ fn apply_local(base: &Path, ids: &[String]) -> Result<OptimizeOutcome, String> {
             .zip(&targets)
             .all(|(existing, target)| *existing == Some(*target))
         {
-            skipped.push(OptimizeSkip {
-                id: id.clone(),
-                reason: "已是目标值，无需改动".to_string(),
-            });
-            continue;
+            record_skip!("已是目标值，无需改动".to_string());
         }
 
         // 记录将被改动值的原值；已备份过的保留最早那次的原值。
@@ -1674,14 +1937,28 @@ fn apply_local(base: &Path, ids: &[String]) -> Result<OptimizeOutcome, String> {
             for key in inserted {
                 backup.values.remove(&key);
             }
-            skipped.push(OptimizeSkip {
-                id: id.clone(),
-                reason,
-            });
-            continue;
+            record_skip!(reason);
         }
 
         changed.push(id.clone());
+        results.push(OptimizeItemResult {
+            id: id.clone(),
+            ok: true,
+            duration_ms: item_started.elapsed().as_millis() as u64,
+            reason: None,
+        });
+    }
+
+    // 只记录真正有改动的批次，空批次不产生撤销入口。
+    if !changed.is_empty() {
+        push_session(
+            &mut backup,
+            SessionRecord {
+                session_id: session_id.clone(),
+                at,
+                item_ids: changed.clone(),
+            },
+        );
     }
 
     // v2 增加 keyExisted / kind / data；旧 v1 备份仍可读取并按「原本存在」还原。
@@ -1693,6 +1970,9 @@ fn apply_local(base: &Path, ids: &[String]) -> Result<OptimizeOutcome, String> {
         skipped,
         elevated: false,
         cancelled: false,
+        items: results,
+        total_ms: started.elapsed().as_millis() as u64,
+        session_id,
     })
 }
 
@@ -1703,6 +1983,7 @@ fn apply_local(_base: &Path, _ids: &[String]) -> Result<OptimizeOutcome, String>
 
 #[cfg(windows)]
 fn restore_local(base: &Path, ids: &[String], all: bool) -> Result<OptimizeOutcome, String> {
+    let started = std::time::Instant::now();
     let mut backup = load_backup(base);
     let targets: Vec<String> = if all {
         ITEMS
@@ -1715,14 +1996,29 @@ fn restore_local(base: &Path, ids: &[String], all: bool) -> Result<OptimizeOutco
     };
     let mut changed = Vec::new();
     let mut skipped = Vec::new();
+    let mut results: Vec<OptimizeItemResult> = Vec::new();
 
     for id in &targets {
-        let Some(item) = find_item(id) else { continue };
+        let item_started = std::time::Instant::now();
+        let mut push_result = |ok: bool, reason: Option<String>| {
+            results.push(OptimizeItemResult {
+                id: id.clone(),
+                ok,
+                duration_ms: item_started.elapsed().as_millis() as u64,
+                reason,
+            });
+        };
+        let Some(item) = find_item(id) else {
+            push_result(false, Some("未知优化项".to_string()));
+            continue;
+        };
         if !backed_up(item, &backup) {
+            let reason = "这一项没有启点记录的原始值，未做改动".to_string();
             skipped.push(OptimizeSkip {
                 id: id.clone(),
-                reason: "这一项没有启点记录的原始值，未做改动".to_string(),
+                reason: reason.clone(),
             });
+            push_result(false, Some(reason));
             continue;
         }
         let mut failure: Option<String> = None;
@@ -1762,11 +2058,17 @@ fn restore_local(base: &Path, ids: &[String], all: bool) -> Result<OptimizeOutco
             backup.values.remove(&key);
         }
         match failure {
-            Some(reason) => skipped.push(OptimizeSkip {
-                id: id.clone(),
-                reason,
-            }),
-            None => changed.push(id.clone()),
+            Some(reason) => {
+                skipped.push(OptimizeSkip {
+                    id: id.clone(),
+                    reason: reason.clone(),
+                });
+                push_result(false, Some(reason));
+            }
+            None => {
+                changed.push(id.clone());
+                push_result(true, None);
+            }
         }
     }
 
@@ -1777,6 +2079,9 @@ fn restore_local(base: &Path, ids: &[String], all: bool) -> Result<OptimizeOutco
         skipped,
         elevated: false,
         cancelled: false,
+        items: results,
+        total_ms: started.elapsed().as_millis() as u64,
+        session_id: String::new(),
     })
 }
 
@@ -1847,6 +2152,121 @@ pub fn restore(base: &Path, ids: Vec<String>, all: bool) -> Result<OptimizeOutco
     restore_local(base, &ids, all)
 }
 
+/* ── sessions / presets / restore point ──────────────────────── */
+
+fn app_base(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|error| format!("无法定位数据目录：{error}"))?;
+    fs::create_dir_all(&base).map_err(|error| format!("无法创建数据目录：{error}"))?;
+    Ok(base)
+}
+
+/// 返回三套预设方案：保守（仅 Low）、推荐（Low + Medium）、激进（全部）。
+#[tauri::command]
+pub fn optimize_presets() -> Vec<OptimizePreset> {
+    preset_list()
+}
+
+/// 返回最近的操作批次（新的在前），供前端展示「本次优化 × 项 / 撤销」。
+#[tauri::command]
+pub fn optimize_sessions(app: tauri::AppHandle) -> Vec<OptimizeSessionInfo> {
+    match app_base(&app) {
+        Ok(base) => session_list(&base),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// 只还原指定批次涉及的项；已还原过的项由 restore_local 自动跳过。
+fn undo_session_at(base: &Path, session_id: &str) -> Result<OptimizeOutcome, String> {
+    let backup = load_backup(base);
+    let record = find_session(&backup, session_id)?.clone();
+    let pending: Vec<String> = record
+        .item_ids
+        .iter()
+        .filter(|id| {
+            find_item(id)
+                .map(|item| backed_up(item, &backup))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    if pending.is_empty() {
+        return Ok(OptimizeOutcome {
+            message: "该批次的项目均已还原，无需重复操作".to_string(),
+            session_id: session_id.to_string(),
+            ..Default::default()
+        });
+    }
+    let needs_admin = pending
+        .iter()
+        .filter_map(|id| find_item(id))
+        .any(item_requires_admin);
+    if needs_admin && !is_elevated() {
+        return elevate(base, "undoSession", &[session_id.to_string()]);
+    }
+    let mut outcome = restore_local(base, &pending, false)?;
+    outcome.session_id = session_id.to_string();
+    Ok(outcome)
+}
+
+/// 整体撤销一次优化批次（按备份里记录的 itemIds 逐项还原）。
+#[tauri::command]
+pub fn undo_session(app: tauri::AppHandle, session_id: String) -> Result<OptimizeOutcome, String> {
+    let base = app_base(&app)?;
+    require_installed(&base)?;
+    undo_session_at(&base, &session_id)
+}
+
+#[cfg(windows)]
+fn create_restore_point_impl() -> Result<String, String> {
+    // Checkpoint-Computer 需要管理员权限，先给出明确提示而不是等 PowerShell 报错。
+    if !is_elevated() {
+        return Err("创建还原点需要管理员权限，请以管理员身份运行启点后重试".to_string());
+    }
+    let script = r#"$ErrorActionPreference = 'Stop'
+try {
+  Checkpoint-Computer -Description 'QiDian 优化前' -RestorePointType MODIFY_SETTINGS
+  Write-Output 'QIDIAN_RESTORE_OK'
+} catch {
+  Write-Output ('QIDIAN_RESTORE_ERROR:' + $_.Exception.Message)
+}"#;
+    let Some(bytes) = crate::powershell::run_encoded_with_timeout(script, 90) else {
+        return Err("无法启动 PowerShell 创建还原点".to_string());
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if text.contains("QIDIAN_RESTORE_OK") {
+        return Ok("已创建系统还原点「QiDian 优化前」".to_string());
+    }
+    if let Some(reason) = text.split("QIDIAN_RESTORE_ERROR:").nth(1) {
+        let reason = reason.trim();
+        let disabled = reason.is_empty()
+            || reason.to_ascii_lowercase().contains("disabled")
+            || reason.contains("系统保护");
+        if disabled {
+            return Err("无法创建还原点：系统保护未开启，请先在「系统属性 → 系统保护」中为本盘启用后重试".to_string());
+        }
+        return Err(format!("无法创建还原点：{reason}"));
+    }
+    Err("创建还原点超时（90 秒）或未返回结果，请确认系统保护已开启后重试".to_string())
+}
+
+/// 创建系统还原点，不加入 apply 流程，由前端在激进预设前主动调用。
+#[tauri::command]
+pub fn create_restore_point(app: tauri::AppHandle) -> Result<String, String> {
+    let _ = app;
+    #[cfg(windows)]
+    {
+        create_restore_point_impl()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("创建还原点目前只支持 Windows".to_string())
+    }
+}
+
 /// 一键切换公共 DNS：把当前配置备份后写入指定预设（阿里/腾讯/Google/Cloudflare）。
 /// 需要管理员权限的操作会走提权 CLI 分支，用户确认 UAC 后由子进程完成。
 pub fn dns_set(base: &Path, preset: &str) -> Result<OptimizeOutcome, String> {
@@ -1913,6 +2333,7 @@ fn elevate(base: &Path, mode: &str, ids: &[String]) -> Result<OptimizeOutcome, S
             message: "已取消管理员授权，未做任何改动".to_string(),
             elevated: false,
             cancelled: true,
+            ..Default::default()
         });
     }
 
@@ -1932,6 +2353,9 @@ fn elevate(base: &Path, mode: &str, ids: &[String]) -> Result<OptimizeOutcome, S
                         message: result.message,
                         elevated: true,
                         cancelled: false,
+                        items: result.items,
+                        total_ms: result.total_ms,
+                        session_id: result.session_id,
                     });
                 }
             }
@@ -1945,6 +2369,7 @@ fn elevate(base: &Path, mode: &str, ids: &[String]) -> Result<OptimizeOutcome, S
         message: "仍在等待管理员授权；如果稍后确认，刷新本页即可看到结果".to_string(),
         elevated: false,
         cancelled: true,
+        ..Default::default()
     })
 }
 
@@ -1972,6 +2397,10 @@ fn handle_request(path: &Path) -> ElevatedResult {
         "apply" => apply_local(&base, &request.ids),
         "restore" => restore_local(&base, &request.ids, false),
         "restoreAll" => restore_local(&base, &[], true),
+        "undoSession" => match request.ids.first() {
+            Some(session) => undo_session_at(&base, session),
+            None => Err("缺少批次标识".to_string()),
+        },
         "dnsSet" => match request.ids.first() {
             Some(preset) => crate::network::apply_dns(&base, preset)
                 .map(|message| OptimizeOutcome { message, ..Default::default() }),
@@ -1988,6 +2417,9 @@ fn handle_request(path: &Path) -> ElevatedResult {
             changed: result.changed,
             skipped: result.skipped,
             message: result.message,
+            items: result.items,
+            total_ms: result.total_ms,
+            session_id: result.session_id,
         },
         Err(error) => ElevatedResult {
             nonce: request.nonce,
@@ -2075,5 +2507,98 @@ mod tests {
         assert_eq!(parsed.kind, 1);
         assert_eq!(parsed.data, b"custom".to_vec());
         assert_eq!(restore_action(&parsed), RestoreAction::Restore);
+    }
+
+    /// 51 项必须全部补齐风险等级与非空影响说明，且 id 不重复。
+    #[test]
+    fn every_item_has_risk_and_impact() {
+        assert_eq!(ITEMS.len(), 51);
+        let mut ids = std::collections::BTreeSet::new();
+        for item in ITEMS {
+            assert!(ids.insert(item.id), "重复的优化项 id：{}", item.id);
+            assert!(
+                !item.impact.trim().is_empty(),
+                "{} 缺少影响说明",
+                item.id
+            );
+            assert!(
+                matches!(
+                    item.risk.as_str(),
+                    "low" | "medium" | "high"
+                ),
+                "{} 风险等级非法",
+                item.id
+            );
+            assert!(!item.description.trim().is_empty());
+        }
+    }
+
+    /// 预设集合必须满足 safe ⊂ standard ⊂ aggressive。
+    #[test]
+    fn presets_are_nested() {
+        let presets = preset_list();
+        assert_eq!(presets.len(), 3);
+        let safe: std::collections::BTreeSet<&String> =
+            presets[0].item_ids.iter().collect();
+        let standard: std::collections::BTreeSet<&String> =
+            presets[1].item_ids.iter().collect();
+        let aggressive: std::collections::BTreeSet<&String> =
+            presets[2].item_ids.iter().collect();
+
+        assert_eq!(presets[0].id, "safe");
+        assert_eq!(presets[1].id, "standard");
+        assert_eq!(presets[2].id, "aggressive");
+        assert!(safe.is_subset(&standard));
+        assert!(standard.is_subset(&aggressive));
+        assert_eq!(aggressive.len(), ITEMS.len());
+        // 保守方案只含 Low 风险项。
+        for id in &safe {
+            assert_eq!(find_item(id).unwrap().risk, RiskLevel::Low);
+        }
+        // 推荐方案不含 High 风险项。
+        for id in &standard {
+            assert!(find_item(id).unwrap().risk.rank() <= RiskLevel::Medium.rank());
+        }
+    }
+
+    /// 批次元数据超过 20 条时丢弃最旧的，备份值本身保留。
+    #[test]
+    fn sessions_are_trimmed_to_twenty() {
+        let mut backup = BackupFile::default();
+        backup.values.insert(
+            "hkcu|k|v".to_string(),
+            BackupValue {
+                existed: true,
+                key_existed: true,
+                value: 1,
+                kind: REG_DWORD_KIND,
+                data: Vec::new(),
+            },
+        );
+        for index in 0..25 {
+            push_session(
+                &mut backup,
+                SessionRecord {
+                    session_id: format!("s{index}"),
+                    at: index,
+                    item_ids: vec!["telemetry".to_string()],
+                },
+            );
+        }
+        assert_eq!(backup.sessions.len(), MAX_SESSIONS);
+        assert_eq!(backup.sessions.first().unwrap().session_id, "s5");
+        assert_eq!(backup.sessions.last().unwrap().session_id, "s24");
+        // 裁剪只丢元数据，备份值不受影响。
+        assert!(backup.values.contains_key("hkcu|k|v"));
+    }
+
+    /// 撤销不存在的批次要返回明确错误，而不是静默成功。
+    #[test]
+    fn undo_unknown_session_reports_error() {
+        let dir = std::env::temp_dir().join(format!("qidian-optimize-test-{}", new_session_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let error = undo_session_at(&dir, "missing-session").unwrap_err();
+        assert!(error.contains("找不到操作批次"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

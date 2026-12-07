@@ -1,4 +1,6 @@
 use serde::Serialize;
+use serde_json::Value;
+use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +21,9 @@ const MODULES: &[ModuleDef] = &[
             "进程用途说明",
             "关键进程保护",
         ],
+        dependencies: &[],
+        permissions: &["读取注册表", "写入注册表", "修改启动文件夹", "结束进程", "管理计划任务与系统服务"],
+        resident: false,
         manifest: include_str!("../resources/modules/background/manifest.json"),
     },
     ModuleDef {
@@ -37,14 +42,20 @@ const MODULES: &[ModuleDef] = &[
             "评分趋势",
             "清理记录",
         ],
+        dependencies: &[],
+        permissions: &["读取系统信息", "采集 CPU 与磁盘状态", "运行 PowerShell 查询", "写入本地体检记录"],
+        resident: false,
         manifest: include_str!("../resources/performance/manifest.json"),
     },
     ModuleDef {
         id: "optimize",
         name: "系统优化",
-        version: "1.5.0",
-        description: "集中所有主动优化动作：可撤销的一键优化（51 项、按隐私/性能/服务/更新分类，参考 Winhance / WinUtil / Optimizer）、27 处垃圾清理（含浏览器缓存与 Windows.old）、电源计划（含卓越性能）、DNS 一键切换（阿里/腾讯/Google/Cloudflare，可还原）与网络诊断、深层内存清理；体检监控已拆分到「系统体检」插件。",
-        features: &["一键优化", "原值备份", "单项还原", "类别筛选", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "电源计划", "卓越性能", "公共 DNS 切换", "DNS 还原", "网络诊断", "刷新 DNS", "深度内存清理"],
+        version: "2.0.0",
+        description: "集中所有主动优化动作：可撤销的一键优化（51 项，逐项标注风险等级与影响说明，支持保守/推荐/激进三套预设、系统还原点、整批撤销）、27 处垃圾清理（含浏览器缓存与 Windows.old）、电源计划（含卓越性能）、DNS 一键切换（阿里/腾讯/Google/Cloudflare，可还原）与网络诊断、深层内存清理；体检监控已拆分到「系统体检」插件。",
+        features: &["一键优化", "风险分级", "影响说明", "预设方案", "系统还原点", "批次撤销", "原值备份", "单项还原", "类别筛选", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "电源计划", "卓越性能", "公共 DNS 切换", "DNS 还原", "网络诊断", "刷新 DNS", "深度内存清理"],
+        dependencies: &[],
+        permissions: &["修改注册表", "需要管理员权限", "修改系统服务与计划任务", "删除临时文件", "切换电源计划", "修改网络 DNS 配置"],
+        resident: false,
         manifest: include_str!("../resources/modules/optimize/manifest.json"),
     },
     ModuleDef {
@@ -53,6 +64,9 @@ const MODULES: &[ModuleDef] = &[
         version: "1.3.0",
         description: "自动识别物理内存与提交内存，按压力调节 WebView2 档位；支持工作集释放与管理员级的系统缓存、待机列表清理，空闲自动释放，隐藏时挂起并释放工作集。",
         features: &["自动识别内存", "智能阈值", "动态档位", "工作集释放", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "提交内存", "提交压力", "趋势采样", "隐藏挂起", "调节记录"],
+        dependencies: &[],
+        permissions: &["常驻后台线程", "需要管理员权限", "修改进程工作集", "调整 WebView2 内存档位", "清理系统缓存"],
+        resident: true,
         manifest: include_str!("../resources/modules/memory/manifest.json"),
     },
     ModuleDef {
@@ -74,6 +88,9 @@ const MODULES: &[ModuleDef] = &[
             "引用保护",
             "确认后删除",
         ],
+        dependencies: &[],
+        permissions: &["需要管理员权限", "删除文件与文件夹", "修改注册表", "调用应用卸载程序"],
+        resident: false,
         manifest: include_str!("../resources/modules/cleanup/manifest.json"),
     },
     ModuleDef {
@@ -82,6 +99,9 @@ const MODULES: &[ModuleDef] = &[
         version: "1.1.0",
         description: "自定义显示/隐藏快捷键，为常用应用设置全局启动快捷键；托盘右键可直接启动常用应用，关闭窗口可隐藏或退出。",
         features: &["系统托盘", "自定义全局快捷键", "应用快捷键", "托盘快捷启动", "关闭行为可选", "开机自启动", "单实例"],
+        dependencies: &[],
+        permissions: &["读写系统托盘", "注册全局热键", "安装低级键盘钩子", "修改注册表（开机自启）"],
+        resident: true,
         manifest: include_str!("../resources/modules/boot/manifest.json"),
     },
 ];
@@ -92,6 +112,9 @@ struct ModuleDef {
     version: &'static str,
     description: &'static str,
     features: &'static [&'static str],
+    dependencies: &'static [&'static str],
+    permissions: &'static [&'static str],
+    resident: bool,
     manifest: &'static str,
 }
 
@@ -100,13 +123,24 @@ struct ModuleDef {
 pub struct ModuleStatus {
     pub id: String,
     pub name: String,
+    /// 内置清单里的最新版本；已安装版本见 `installed_version`。
     pub version: String,
     pub description: String,
     pub features: Vec<String>,
     pub installed: bool,
+    /// 从 install.json 的 moduleVersion 读取；旧记录缺该字段时为 None。
+    pub installed_version: Option<String>,
+    /// 已安装且已安装版本与内置版本不同（旧记录缺版本按可更新处理）。
+    pub updatable: bool,
+    /// 已安装但 install.json 缺失、损坏或不可读。
+    pub needs_reinstall: bool,
     pub installed_at: Option<u64>,
     pub size_bytes: u64,
     pub runtime: String,
+    pub dependencies: Vec<String>,
+    pub permissions: Vec<String>,
+    /// 是否在运行时常驻线程、钩子或托盘。
+    pub resident: bool,
 }
 
 pub fn list(base: &Path) -> Vec<ModuleStatus> {
@@ -117,7 +151,7 @@ pub fn list(base: &Path) -> Vec<ModuleStatus> {
 }
 
 pub fn is_installed(base: &Path, id: &str) -> bool {
-    module_dir(base, id).join("install.json").is_file()
+    present(&module_dir(base, id))
 }
 
 pub fn get(base: &Path, id: &str) -> Option<ModuleStatus> {
@@ -128,23 +162,29 @@ pub fn install(app: &tauri::AppHandle, base: &Path, id: &str) -> Result<Vec<Modu
     let module = find(id).ok_or_else(|| "未知插件".to_string())?;
     let dir = module_dir(base, id);
     fs::create_dir_all(&dir).map_err(|error| format!("无法创建插件目录：{error}"))?;
-    fs::write(dir.join("manifest.json"), module.manifest)
-        .map_err(|error| format!("无法写入插件清单：{error}"))?;
-    let install = serde_json::json!({
-        "moduleId": module.id,
-        "moduleVersion": module.version,
-        "appVersion": env!("CARGO_PKG_VERSION"),
-        "installedAt": crate::store::now_millis(),
-    });
-    fs::write(
-        dir.join("install.json"),
-        serde_json::to_vec_pretty(&install).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| format!("无法写入插件状态：{error}"))?;
+    write_manifest(&dir, module)?;
+    write_record(&dir, module, crate::store::now_millis(), None)?;
     if let Err(error) = crate::module_install_hook(app, id) {
         let _ = fs::remove_dir_all(&dir);
         return Err(error);
     }
+    Ok(list(base))
+}
+
+/// 用最新内置清单覆盖插件文件并重跑安装钩子；保留原 installedAt，记录 updatedAt。
+pub fn update(app: &tauri::AppHandle, base: &Path, id: &str) -> Result<Vec<ModuleStatus>, String> {
+    let module = find(id).ok_or_else(|| "未知插件".to_string())?;
+    if !is_installed(base, id) {
+        return Err("插件尚未安装".to_string());
+    }
+    let dir = module_dir(base, id);
+    fs::create_dir_all(&dir).map_err(|error| format!("无法创建插件目录：{error}"))?;
+    let record = read_record(&dir);
+    let now = crate::store::now_millis();
+    let installed_at = record.installed_at.unwrap_or(now);
+    write_manifest(&dir, module)?;
+    write_record(&dir, module, installed_at, Some(now))?;
+    crate::module_install_hook(app, id)?;
     Ok(list(base))
 }
 
@@ -178,13 +218,86 @@ fn module_dir(base: &Path, id: &str) -> PathBuf {
     base.join("modules").join(id)
 }
 
+/// 插件目录里只要有清单或安装记录，就视为已安装；
+/// 只有安装记录缺失/损坏时才标记 needsReinstall。
+fn present(dir: &Path) -> bool {
+    dir.join("manifest.json").is_file() || dir.join("install.json").is_file()
+}
+
+#[derive(Default)]
+struct InstallRecord {
+    /// install.json 存在且能解析为 JSON 对象。
+    readable: bool,
+    installed_at: Option<u64>,
+    module_version: Option<String>,
+}
+
+fn read_record(dir: &Path) -> InstallRecord {
+    let Ok(text) = fs::read_to_string(dir.join("install.json")) else {
+        return InstallRecord::default();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return InstallRecord::default();
+    };
+    if !value.is_object() {
+        return InstallRecord::default();
+    }
+    InstallRecord {
+        readable: true,
+        installed_at: value.get("installedAt").and_then(Value::as_u64),
+        module_version: value
+            .get("moduleVersion")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|version| !version.is_empty())
+            .map(str::to_string),
+    }
+}
+
+fn write_manifest(dir: &Path, module: &ModuleDef) -> Result<(), String> {
+    fs::write(dir.join("manifest.json"), module.manifest)
+        .map_err(|error| format!("无法写入插件清单：{error}"))
+}
+
+fn write_record(
+    dir: &Path,
+    module: &ModuleDef,
+    installed_at: u64,
+    updated_at: Option<u64>,
+) -> Result<(), String> {
+    let mut install = serde_json::json!({
+        "moduleId": module.id,
+        "moduleVersion": module.version,
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "installedAt": installed_at,
+    });
+    if let Some(updated_at) = updated_at {
+        install["updatedAt"] = serde_json::json!(updated_at);
+    }
+    fs::write(
+        dir.join("install.json"),
+        serde_json::to_vec_pretty(&install).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| format!("无法写入插件状态：{error}"))
+}
+
 fn status(base: &Path, module: &ModuleDef) -> ModuleStatus {
     let dir = module_dir(base, module.id);
-    let installed = dir.join("install.json").is_file();
-    let installed_at = fs::read_to_string(dir.join("install.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|value| value.get("installedAt").and_then(|at| at.as_u64()));
+    let installed = present(&dir);
+    let record = read_record(&dir);
+    let installed_version = if record.readable {
+        record.module_version.clone()
+    } else {
+        None
+    };
+    let needs_reinstall = installed && !record.readable;
+    // 旧 install.json 缺 moduleVersion 时无法比较，按可更新处理（保守）。
+    let updatable = installed
+        && !needs_reinstall
+        && match installed_version.as_deref() {
+            Some(version) => versions_differ(version, module.version),
+            None => true,
+        };
     ModuleStatus {
         id: module.id.to_string(),
         name: module.name.to_string(),
@@ -192,9 +305,15 @@ fn status(base: &Path, module: &ModuleDef) -> ModuleStatus {
         description: module.description.to_string(),
         features: module.features.iter().map(|item| item.to_string()).collect(),
         installed,
-        installed_at,
+        installed_version,
+        updatable,
+        needs_reinstall,
+        installed_at: record.installed_at,
         size_bytes: if installed { directory_size(&dir) } else { 0 },
         runtime: "in-app".to_string(),
+        dependencies: module.dependencies.iter().map(|item| item.to_string()).collect(),
+        permissions: module.permissions.iter().map(|item| item.to_string()).collect(),
+        resident: module.resident,
     }
 }
 
@@ -210,4 +329,133 @@ fn directory_size(dir: &Path) -> u64 {
         }
     }
     total
+}
+
+/// 按点分数字段比较版本；缺省字段按 0 处理，非数字段退回字符串比较。
+fn compare_versions(left: &str, right: &str) -> Ordering {
+    let mut left = left.trim().trim_start_matches('v').split('.');
+    let mut right = right.trim().trim_start_matches('v').split('.');
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return Ordering::Equal,
+            (Some(left), Some(right)) => {
+                let order = compare_segment(left, right);
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(left), None) => {
+                let order = compare_segment(left, "0");
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (None, Some(right)) => {
+                let order = compare_segment("0", right);
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+        }
+    }
+}
+
+fn compare_segment(left: &str, right: &str) -> Ordering {
+    match (left.parse::<u64>(), right.parse::<u64>()) {
+        (Ok(left), Ok(right)) => left.cmp(&right),
+        _ => left.cmp(right),
+    }
+}
+
+fn versions_differ(installed: &str, available: &str) -> bool {
+    compare_versions(installed, available) != Ordering::Equal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_base(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|time| time.as_nanos())
+            .unwrap_or_default();
+        let base = std::env::temp_dir().join(format!(
+            "qidian-modules-{}-{}-{}",
+            std::process::id(),
+            name,
+            nanos
+        ));
+        fs::create_dir_all(&base).expect("创建临时目录");
+        base
+    }
+
+    fn write_install(base: &Path, value: &str) {
+        let dir = base.join("modules").join("memory");
+        fs::create_dir_all(&dir).expect("创建插件目录");
+        fs::write(dir.join("manifest.json"), "{}").expect("写入清单");
+        fs::write(dir.join("install.json"), value).expect("写入安装记录");
+    }
+
+    #[test]
+    fn compares_versions_numerically() {
+        assert_eq!(compare_versions("1.2.0", "1.3.0"), Ordering::Less);
+        assert_eq!(compare_versions("1.3.0", "1.2.9"), Ordering::Greater);
+        assert_eq!(compare_versions("1.3", "1.3.0"), Ordering::Equal);
+        assert_eq!(compare_versions("v1.10.0", "1.9.9"), Ordering::Greater);
+    }
+
+    #[test]
+    fn marks_outdated_install_as_updatable() {
+        let base = temp_base("outdated");
+        write_install(
+            &base,
+            r#"{"moduleId":"memory","moduleVersion":"1.2.0","installedAt":123}"#,
+        );
+        let status = get(&base, "memory").expect("插件存在");
+        assert!(status.installed);
+        assert_eq!(status.installed_version.as_deref(), Some("1.2.0"));
+        assert!(status.updatable);
+        assert!(!status.needs_reinstall);
+        assert_eq!(status.installed_at, Some(123));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn legacy_install_record_without_version_is_updatable() {
+        let base = temp_base("legacy");
+        write_install(&base, r#"{"moduleId":"memory","installedAt":456}"#);
+        let status = get(&base, "memory").expect("插件存在");
+        assert!(status.installed);
+        assert!(status.installed_version.is_none());
+        assert!(status.updatable);
+        assert!(!status.needs_reinstall);
+        assert_eq!(status.installed_at, Some(456));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn broken_install_record_needs_reinstall() {
+        let base = temp_base("broken");
+        write_install(&base, "{not json");
+        let status = get(&base, "memory").expect("插件存在");
+        assert!(status.installed);
+        assert!(status.installed_version.is_none());
+        assert!(status.needs_reinstall);
+        assert!(!status.updatable);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn missing_module_dir_is_not_installed() {
+        let base = temp_base("absent");
+        let status = get(&base, "memory").expect("插件存在");
+        assert!(!status.installed);
+        assert!(status.installed_version.is_none());
+        assert!(!status.updatable);
+        assert!(!status.needs_reinstall);
+        assert_eq!(status.size_bytes, 0);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

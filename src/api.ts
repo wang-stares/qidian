@@ -20,6 +20,8 @@ import type {
   ModuleStatus,
   OptimizeItem,
   OptimizeOutcome,
+  OptimizePreset,
+  OptimizeSession,
   PerfCleanResult,
   PerfModuleStatus,
   PerfPowerInfo,
@@ -443,6 +445,30 @@ const mockBridge = {
     return mockOptimizeItems();
   },
 
+  async optimizePresets(): Promise<OptimizePreset[]> {
+    await sleep(60);
+    const { mockOptimizePresets } = await mockModule();
+    return mockOptimizePresets();
+  },
+
+  async optimizeSessions(): Promise<OptimizeSession[]> {
+    await sleep(80);
+    const { mockOptimizeSessions } = await mockModule();
+    return mockOptimizeSessions();
+  },
+
+  async undoSession(sessionId: string): Promise<OptimizeOutcome> {
+    await sleep(320);
+    const { mockUndoSession } = await mockModule();
+    return mockUndoSession(sessionId);
+  },
+
+  async createRestorePoint(): Promise<string> {
+    await sleep(900);
+    const { mockCreateRestorePoint } = await mockModule();
+    return mockCreateRestorePoint();
+  },
+
   async optimizeApply(ids: string[]): Promise<OptimizeOutcome> {
     await sleep(520);
     const { mockOptimizeApply } = await mockModule();
@@ -507,6 +533,12 @@ const mockBridge = {
     await sleep(160);
     const { mockUninstallModule } = await mockModule();
     return mockUninstallModule(id);
+  },
+
+  async updateModule(id: ModuleId): Promise<ModuleStatus[]> {
+    await sleep(300);
+    const { mockUpdateModule } = await mockModule();
+    return mockUpdateModule(id);
   },
 
   async memoryStatus(): Promise<MemoryStatus> {
@@ -790,6 +822,10 @@ const tauriBridge = {
     return tauriInvoke<ModuleStatus[]>("uninstall_module", { id });
   },
 
+  updateModule(id: ModuleId): Promise<ModuleStatus[]> {
+    return tauriInvoke<ModuleStatus[]>("update_module", { id });
+  },
+
   performanceModuleStatus(): Promise<PerfModuleStatus> {
     return tauriInvoke<PerfModuleStatus>("performance_module_status");
   },
@@ -828,6 +864,22 @@ const tauriBridge = {
 
   optimizeList(): Promise<OptimizeItem[]> {
     return tauriInvoke<OptimizeItem[]>("optimize_list");
+  },
+
+  optimizePresets(): Promise<OptimizePreset[]> {
+    return tauriInvoke<OptimizePreset[]>("optimize_presets");
+  },
+
+  optimizeSessions(): Promise<OptimizeSession[]> {
+    return tauriInvoke<OptimizeSession[]>("optimize_sessions");
+  },
+
+  undoSession(sessionId: string): Promise<OptimizeOutcome> {
+    return tauriInvoke<OptimizeOutcome>("undo_session", { sessionId });
+  },
+
+  createRestorePoint(): Promise<string> {
+    return tauriInvoke<string>("create_restore_point");
   },
 
   optimizeApply(ids: string[]): Promise<OptimizeOutcome> {
