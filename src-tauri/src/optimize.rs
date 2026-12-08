@@ -1556,7 +1556,7 @@ fn read_snapshot(value: &ValueDef) -> Result<ValueSnapshot, String> {
                 current: Some(u32::from_le_bytes(bytes)),
                 key_existed: true,
                 kind: raw.vtype as u32,
-                data: raw.bytes,
+                data: raw.bytes.into_owned(),
             })
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ValueSnapshot {
@@ -1588,7 +1588,7 @@ fn restore_value(value: &ValueDef, previous: &BackupValue) -> Result<(), String>
                 (reg_type_from_u32(previous.kind), previous.data.is_empty())
             {
                 let raw = winreg::RegValue {
-                    bytes: previous.data.clone(),
+                    bytes: previous.data.clone().into(),
                     vtype,
                 };
                 return key.set_raw_value(value.name, &raw).map_err(|error| {
@@ -2294,7 +2294,6 @@ pub fn dns_restore(base: &Path) -> Result<OptimizeOutcome, String> {
 fn elevate(base: &Path, mode: &str, ids: &[String]) -> Result<OptimizeOutcome, String> {
     use std::time::{Duration, Instant};
     use windows::core::{HSTRING, PCWSTR};
-    use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -2318,7 +2317,7 @@ fn elevate(base: &Path, mode: &str, ids: &[String]) -> Result<OptimizeOutcome, S
     let params = format!("{CLI_FLAG} \"{}\"", request_path.to_string_lossy());
     let outcome = unsafe {
         ShellExecuteW(
-            HWND::default(),
+            None,
             &HSTRING::from("runas"),
             &HSTRING::from(exe.to_string_lossy().to_string()),
             &HSTRING::from(params),

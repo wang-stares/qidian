@@ -128,9 +128,11 @@
 
 ## 从源码构建
 
+环境要求：Node.js `^20.19.0 || >=22.12.0`、Rust `1.92+`；Windows 后端目标为 `x86_64-pc-windows-msvc`。
+
 ```bash
-# 1. 安装前端依赖
-npm install
+# 1. 按锁文件安装前端依赖
+npm ci
 
 # 2. 构建前端
 npm run build
@@ -163,8 +165,8 @@ cd installer && makensis QiDian.nsi
 
 | 层 | 技术 |
 | --- | --- |
-| 桌面框架 | [Tauri 2](https://tauri.app) + Rust 2021（`windows` / `winreg` / `windows-core`） |
-| 前端 | TypeScript + Vite，手写渲染（无框架），单文件 `main.ts` + rAF 合并渲染 |
+| 桌面框架 | [Tauri 2.13](https://tauri.app) + Rust 2021（`windows` / `winreg` / `windows-core`） |
+| 前端 | TypeScript 7 + Vite 8，手写渲染（无框架），单文件 `main.ts` + rAF 合并渲染 |
 | 界面 | 原生 CSS（tokens + components），5 套界面风格（含自定义调色板）× 12 套配色 × 壁纸层（支持本地壁纸库），强调色支持自取色 |
 | 打包 | NSIS（管理员权限、WebView2 检测、卸载器） |
 | 图标 | 自研 PIL 生成脚本（`scripts/gen-icons.py`，4× 超采样 + 小尺寸分级） |

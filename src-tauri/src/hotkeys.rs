@@ -226,7 +226,7 @@ mod win {
             let hook = match SetWindowsHookExW(
                 WH_KEYBOARD_LL,
                 Some(keyboard_proc),
-                HINSTANCE(module.0),
+                Some(HINSTANCE(module.0)),
                 0,
             ) {
                 Ok(hook) => hook,

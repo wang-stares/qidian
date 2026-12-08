@@ -607,7 +607,7 @@ pub(crate) fn file_locks(paths: &[PathBuf]) -> Vec<LockedProcess> {
         let mut session = 0u32;
         // 会话密钥是定长缓冲区，必须提供 CCH_RM_SESSION_KEY + 1 个 u16。
         let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
-        if RmStartSession(&mut session, 0, PWSTR(key.as_mut_ptr())) != ERROR_SUCCESS {
+        if RmStartSession(&mut session, Some(0), PWSTR(key.as_mut_ptr())) != ERROR_SUCCESS {
             return Vec::new();
         }
 
@@ -843,11 +843,12 @@ fn delete_windows(paths: Vec<String>, recycle: bool) -> Result<CleanupDeleteRepo
 fn recycle_path(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{BOOL, HWND};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::{
         SHFileOperationW, SHFILEOPSTRUCTW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
         FOF_NOERRORUI, FOF_SILENT,
     };
+    use windows_core::BOOL;
 
     let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
     from.push(0);

@@ -482,7 +482,7 @@ fn file_meta(path: &str) -> (Option<String>, Option<String>) {
     if unsafe {
         GetFileVersionInfoW(
             PCWSTR(wide.as_ptr()),
-            0,
+            None,
             size,
             buffer.as_mut_ptr() as *mut core::ffi::c_void,
         )

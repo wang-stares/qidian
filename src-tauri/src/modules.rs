@@ -8,7 +8,7 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "background",
         name: "后台管理",
-        version: "1.2.0",
+        version: "1.2.1",
         description: "管理注册表、启动文件夹、计划任务与自动服务里的自启动，并说明每个进程的用途；启动项按影响与建议汇总（高影响/建议关闭/建议保留），支持按影响、名称、来源排序。",
         features: &[
             "全量自启动扫描",
@@ -29,7 +29,7 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "performance",
         name: "系统体检",
-        version: "1.5.0",
+        version: "1.5.1",
         description: "只做体检不插手优化：系统健康评分（每项扣分可见）、CPU 与多磁盘状态、物理磁盘健康、资源占用排行与评分趋势，并支持一键复制体检报告。",
         features: &[
             "体检评分",
@@ -50,7 +50,7 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "optimize",
         name: "系统优化",
-        version: "2.0.0",
+        version: "2.0.1",
         description: "集中所有主动优化动作：可撤销的一键优化（51 项，逐项标注风险等级与影响说明，支持保守/推荐/激进三套预设、系统还原点、整批撤销）、27 处垃圾清理（含浏览器缓存与 Windows.old）、电源计划（含卓越性能）、DNS 一键切换（阿里/腾讯/Google/Cloudflare，可还原）与网络诊断、深层内存清理；体检监控已拆分到「系统体检」插件。",
         features: &["一键优化", "风险分级", "影响说明", "预设方案", "系统还原点", "批次撤销", "原值备份", "单项还原", "类别筛选", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "电源计划", "卓越性能", "公共 DNS 切换", "DNS 还原", "网络诊断", "刷新 DNS", "深度内存清理"],
         dependencies: &[],
@@ -61,7 +61,7 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "memory",
         name: "内存管理",
-        version: "1.3.0",
+        version: "1.3.1",
         description: "自动识别物理内存与提交内存，按压力调节 WebView2 档位；支持工作集释放与管理员级的系统缓存、待机列表清理，空闲自动释放，隐藏时挂起并释放工作集。",
         features: &["自动识别内存", "智能阈值", "动态档位", "工作集释放", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "提交内存", "提交压力", "趋势采样", "隐藏挂起", "调节记录"],
         dependencies: &[],
@@ -72,7 +72,7 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "cleanup",
         name: "应用管理",
-        version: "1.3.0",
+        version: "1.3.1",
         description: "卸载应用并可完全清除；同时扫描安装目录与应用数据文件夹，标注是否仍被引用，按大小与疑似残留筛选清理；已安装应用支持按名称/发布者搜索与按占用大小排序。",
         features: &[
             "已安装应用列表",
@@ -96,7 +96,7 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "boot",
         name: "启动与托盘",
-        version: "1.1.0",
+        version: "1.1.1",
         description: "自定义显示/隐藏快捷键，为常用应用设置全局启动快捷键；托盘右键可直接启动常用应用，关闭窗口可隐藏或退出。",
         features: &["系统托盘", "自定义全局快捷键", "应用快捷键", "托盘快捷启动", "关闭行为可选", "开机自启动", "单实例"],
         dependencies: &[],
