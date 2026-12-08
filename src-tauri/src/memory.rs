@@ -671,7 +671,7 @@ extern "system" {
 #[cfg(windows)]
 fn purge_system_windows() -> Result<u64, String> {
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{BOOL, CloseHandle, HANDLE, LUID};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
     use windows::Win32::Security::{
         AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
         TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
@@ -704,7 +704,7 @@ fn purge_system_windows() -> Result<u64, String> {
                 };
                 enabled = AdjustTokenPrivileges(
                     token,
-                    BOOL(0),
+                    false,
                     Some(&privileges),
                     0,
                     None,

@@ -501,14 +501,14 @@ unsafe fn hbitmap_to_image(
         Some(&mut info as *mut _ as *mut core::ffi::c_void),
     ) == 0
     {
-        let _ = DeleteObject(bitmap);
+        let _ = DeleteObject(bitmap.into());
         return Err("无法读取图标位图".to_string());
     }
 
     let width = info.bmWidth;
     let height = info.bmHeight;
     if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
-        let _ = DeleteObject(bitmap);
+        let _ = DeleteObject(bitmap.into());
         return Err("图标尺寸无效".to_string());
     }
 
@@ -524,8 +524,8 @@ unsafe fn hbitmap_to_image(
     };
 
     let mut buffer = vec![0u8; width as usize * height as usize * 4];
-    let device_context: HDC = CreateCompatibleDC(HDC::default());
-    let previous = SelectObject(device_context, bitmap);
+    let device_context: HDC = CreateCompatibleDC(None);
+    let previous = SelectObject(device_context, bitmap.into());
     let lines = GetDIBits(
         device_context,
         bitmap,
@@ -537,7 +537,7 @@ unsafe fn hbitmap_to_image(
     );
     let _ = SelectObject(device_context, previous);
     let _ = DeleteDC(device_context);
-    let _ = DeleteObject(bitmap);
+    let _ = DeleteObject(bitmap.into());
 
     if lines == 0 {
         return Err("无法读取图标像素".to_string());

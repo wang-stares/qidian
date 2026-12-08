@@ -1134,7 +1134,6 @@ fn recycle_bin_stats() -> Result<(u64, u64), String> {
 #[cfg(windows)]
 fn empty_recycle_bin() -> Result<(u64, u64), String> {
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::{
         SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
     };
@@ -1142,7 +1141,7 @@ fn empty_recycle_bin() -> Result<(u64, u64), String> {
     let before = recycle_bin_stats().unwrap_or((0, 0));
     unsafe {
         SHEmptyRecycleBinW(
-            HWND::default(),
+            None,
             PCWSTR::null(),
             SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
         )

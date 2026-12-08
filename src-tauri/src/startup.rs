@@ -550,7 +550,7 @@ fn set_enabled_windows(id: &str, enabled: bool) -> Result<StartupScan, String> {
         key.set_raw_value(
             &entry.key_name,
             &RegValue {
-                bytes,
+                bytes: bytes.into(),
                 vtype: REG_BINARY,
             },
         )

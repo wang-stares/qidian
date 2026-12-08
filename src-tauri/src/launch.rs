@@ -51,7 +51,6 @@ pub fn launch_as_admin(target: &LaunchTarget) -> Result<(), String> {
 #[cfg(windows)]
 fn shell_execute_as_admin(file: &str, parameters: &str) -> Result<(), String> {
     use windows::core::{w, HSTRING};
-    use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -59,7 +58,7 @@ fn shell_execute_as_admin(file: &str, parameters: &str) -> Result<(), String> {
     let parameters = HSTRING::from(parameters);
     let result = unsafe {
         ShellExecuteW(
-            HWND::default(),
+            None,
             w!("runas"),
             &file,
             &parameters,
@@ -169,7 +168,6 @@ fn launch_windows(target: &LaunchTarget) -> Result<(), String> {
 #[cfg(windows)]
 fn shell_open(file: &str, parameters: &str, workdir: &str) -> Result<(), String> {
     use windows::core::{w, HSTRING};
-    use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -178,7 +176,7 @@ fn shell_open(file: &str, parameters: &str, workdir: &str) -> Result<(), String>
     let workdir = HSTRING::from(workdir);
     let result = unsafe {
         ShellExecuteW(
-            HWND::default(),
+            None,
             w!("open"),
             &file,
             &parameters,

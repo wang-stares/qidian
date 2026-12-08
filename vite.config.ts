@@ -18,7 +18,7 @@ export default defineConfig({
   },
   build: {
     target: "chrome105",
-    minify: "esbuild",
+    minify: "oxc",
     cssCodeSplit: false,
     sourcemap: false,
     chunkSizeWarningLimit: 600,

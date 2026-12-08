@@ -704,12 +704,11 @@ fn is_apps_folder(target: &str) -> bool {
 
 #[cfg(windows)]
 fn known_folder_path(id: &windows::core::GUID) -> Option<PathBuf> {
-    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
     unsafe {
-        let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, HANDLE::default()).ok()?;
+        let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let text = raw.to_string().ok();
         // SHGetKnownFolderPath 返回 CoTaskMemAlloc 分配的字符串，必须释放。
         CoTaskMemFree(Some(raw.0 as *const std::ffi::c_void));

@@ -1,7 +1,7 @@
 {
   "moduleId": "optimize",
   "moduleName": "系统优化",
-  "moduleVersion": "2.0.0",
+  "moduleVersion": "2.0.1",
   "minAppVersion": "0.19.0",
   "features": [
     "one-click-tune",

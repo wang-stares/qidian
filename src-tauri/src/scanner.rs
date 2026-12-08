@@ -1538,7 +1538,7 @@ fn file_version_strings(path: &Path) -> Option<(String, String, String)> {
         return None;
     }
     let mut buffer = vec![0u8; size as usize];
-    unsafe { GetFileVersionInfoW(&wide, 0, size, buffer.as_mut_ptr().cast()) }.ok()?;
+    unsafe { GetFileVersionInfoW(&wide, None, size, buffer.as_mut_ptr().cast()) }.ok()?;
 
     let mut lang = 0x0409u16;
     let mut codepage = 0x04b0u16;
@@ -1624,7 +1624,6 @@ fn merge_install_dir(accumulator: &mut Accumulator, apps: Vec<RegistryApp>) {
 /// 不依赖 PowerShell，能拿到 MSIX 应用与已注册的桌面应用。
 #[cfg(windows)]
 fn collect_apps_folder(include_system: bool) -> Vec<(String, String)> {
-    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Com::{
         CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED, IBindCtx,
     };
@@ -1650,7 +1649,7 @@ fn collect_apps_folder(include_system: bool) -> Vec<(String, String)> {
     let mut result = Vec::new();
     unsafe {
         let folder: IShellItem =
-            match SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, HANDLE::default()) {
+            match SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) {
                 Ok(item) => item,
                 Err(_) => {
                     if initialized {
