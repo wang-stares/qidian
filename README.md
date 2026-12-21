@@ -3,7 +3,7 @@
 > 一个安静、轻量的 Windows 应用分类启动台 + 系统优化工具箱。
 > 作者：**望满天星辰** · 原创项目
 
-**当前版本 v3.3.0** · [下载安装包](https://github.com/wang-stares/qidian/releases/latest) · [更新日志](CHANGELOG.md)
+**当前版本 v3.3.1** · [下载安装包](https://github.com/wang-stares/qidian/releases/latest) · [更新日志](CHANGELOG.md)
 
 **启点（QiDian）** 是一款面向 Windows 10 / 11 的本地工具：它自动扫描本机的全部应用并按分类整理成启动台，同时内置一套插件化的「体检 / 优化 / 内存 / 后台 / 应用管理 / 启动与托盘」工具箱，让小白也能一键完成系统优化。默认不联网、无广告、不常驻后台，全部功能在本机完成。
 
