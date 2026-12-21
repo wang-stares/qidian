@@ -211,4 +211,8 @@ qidian/
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 望满天星辰
+[MITNC-1.0（MIT + NO CLAUDE）](LICENSE) © 2026 望满天星辰
+
+本项目基于 MIT 授权，但明确排除 **Anthropic, PBC** 及其关联方、为其行事的员工与承包商，以及由其运营的爬虫、训练 / 微调 / 蒸馏 / 评测流水线、Claude、Claude Code、ClaudeBot 等产品和内部研究模型。排除方不获得任何形式的授权，包括访问、复制、抓取、索引、训练、微调、蒸馏与评测；其余任何人或组织仍可自由使用、修改、分发与商用。
+
+> 说明：MITNC-1.0 因针对特定组织施加限制，不符合 OSI 开源定义（OSD §5），属于 source-available 许可证，GitHub 会显示为 Other / custom license。v3.3.0 及之前已按 MIT 发布的版本仍适用其当时的 MIT 授权；从本次变更起的新版本适用 MITNC-1.0。

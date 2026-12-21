@@ -25,5 +25,6 @@
     "@tauri-apps/api": "^2.4.0",
     "pinyin-pro": "^3.29.5"
   },
-  "description": "启点 - 轻量 Windows 应用分类启动台"
+  "description": "启点 - 轻量 Windows 应用分类启动台",
+  "license": "SEE LICENSE IN LICENSE"
 }
