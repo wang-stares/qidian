@@ -1,21 +1,28 @@
+use crate::memory_algo::{
+    adaptive_interval, analyze_trend, auto_cooldown_ms, ceil_secs, depth_profile, duration_ms,
+    evaluate_pressure, normalize_depth, reserve_bytes, score_candidate, select_plan, update_yield,
+    DepthProfile, PlanSlot, PressureComponents, PressureParams, TrendEstimate, TrendSample,
+    DEFAULT_YIELD, FORECAST_HORIZON_SEC, IDLE_TRIM_AFTER_MS, IDLE_TRIM_COOLDOWN_MS,
+    IDLE_TRIM_MIN_PRESSURE, IDLE_TRIM_MIN_USED_PERCENT, MAX_TREND_SAMPLES, SAMPLE_INTERVAL_MS,
+    TREND_WINDOW_MS,
+};
 use crate::models::Settings;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 
-const HISTORY_LIMIT: usize = 6;
-const AUTO_COOLDOWN_MS: u64 = 15_000;
-/// 空闲释放：键鼠 5 分钟无操作、内存使用率不低于 60% 时触发，最多每 10 分钟一次。
-const IDLE_TRIM_AFTER_MS: u64 = 5 * 60 * 1000;
-const IDLE_TRIM_COOLDOWN_MS: u64 = 10 * 60 * 1000;
-const IDLE_TRIM_MIN_USED_PERCENT: u32 = 60;
+const HISTORY_LIMIT: usize = 8;
+const SERIES_OUTPUT_LIMIT: usize = 48;
+/// 连续切换的计数在这么久没有新切换后清零。
+const SWITCH_STREAK_RESET_MS: u64 = 10 * 60 * 1000;
+const STATS_WRITE_INTERVAL_MS: u64 = 60_000;
 
 static LOW_ACTIVE: AtomicBool = AtomicBool::new(false);
-static LAST_AUTO_CHANGE: AtomicU64 = AtomicU64::new(0);
 static LAST_IDLE_TRIM: AtomicU64 = AtomicU64::new(0);
 static HISTORY: Mutex<Vec<LastAction>> = Mutex::new(Vec::new());
 static STATS: Mutex<PersistedStats> = Mutex::new(PersistedStats {
@@ -30,12 +37,23 @@ static STATS: Mutex<PersistedStats> = Mutex::new(PersistedStats {
 static STATS_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// 今日峰值 / 最低可用每分钟最多落盘一次，避免每次刷新都写文件。
 static LAST_STATS_WRITE: AtomicU64 = AtomicU64::new(0);
-const STATS_WRITE_INTERVAL_MS: u64 = 60_000;
+static ENGINE: Mutex<EngineState> = Mutex::new(EngineState {
+    ewma_used: 0.0,
+    samples: VecDeque::new(),
+    decision: None,
+    switch_streak: 0,
+    last_switch_at: 0,
+});
+static LAST_TRIM: Mutex<Option<TrimReport>> = Mutex::new(None);
+/// 每个应用名（小写、不含 .exe）的最近一次自动释放时间与回收率 EWMA。
+/// 进程数量通常只有几百，用 Vec 线性查找足够，且可在常量初始化。
+static TRIM_HISTORY: Mutex<Vec<(String, TrimRecord)>> = Mutex::new(Vec::new());
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastAction {
     pub reason: String,
+    pub detail: String,
     pub at: u64,
     pub released_bytes: u64,
     pub level: String,
@@ -62,12 +80,103 @@ struct PersistedStats {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MemorySeriesPoint {
+    pub at: u64,
+    pub used: u32,
+    pub score: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyDecision {
+    pub at: u64,
+    /// 触发代码：threshold / emergency / commit / predictive / event_low / event_high /
+    /// recovery / hold / cooldown / manual / hidden / shown。
+    pub trigger: String,
+    pub summary: String,
+    pub target_level: String,
+    pub changed: bool,
+    pub blocked_by_cooldown: bool,
+    pub cooldown_remaining_sec: u32,
+    pub next_interval_sec: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimItem {
+    pub app: String,
+    pub processes: u32,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub freed_bytes: u64,
+    pub priority: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimReport {
+    pub at: u64,
+    /// self（仅启点）/ system（含其它应用）/ app（单应用手动释放）。
+    pub scope: String,
+    pub source: String,
+    pub depth: String,
+    pub self_bytes: u64,
+    pub system_bytes: u64,
+    pub reclaimed_bytes: u64,
+    pub expected_bytes: u64,
+    pub scanned_apps: u32,
+    pub eligible_apps: u32,
+    pub skipped_protected: u32,
+    pub skipped_cooldown: u32,
+    pub skipped_small: u32,
+    pub selected_apps: u32,
+    pub trimmed_apps: u32,
+    pub trimmed_processes: u32,
+    pub failed_processes: u32,
+    pub budget_apps: u32,
+    pub target_bytes: u64,
+    pub duration_ms: u64,
+    pub limited_reason: Option<String>,
+    pub items: Vec<TrimItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryCandidate {
+    pub key: String,
+    pub processes: u32,
+    pub working_set_bytes: u64,
+    pub reclaimable_bytes: u64,
+    pub priority: u32,
+    pub protected: bool,
+    pub in_cooldown: bool,
+    pub cooldown_remaining_sec: u32,
+    pub selected: bool,
+    pub predicted_yield_percent: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryCandidatePlan {
+    pub depth: String,
+    pub max_apps: u32,
+    pub cooldown_sec: u32,
+    pub target_bytes: u64,
+    pub candidates: Vec<MemoryCandidate>,
+    pub selected_count: u32,
+    pub estimated_reclaim_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MemoryStatus {
     pub mode: String,
     pub level: String,
     pub monitor: String,
     pub trim_working_set: bool,
     pub trim_scope: String,
+    pub trim_depth: String,
+    pub predictive: bool,
     pub idle_trim: bool,
     pub effective_interval_sec: u32,
     pub fullscreen_paused: bool,
@@ -78,6 +187,18 @@ pub struct MemoryStatus {
     pub effective_recover_percent: u32,
     pub smart_thresholds: bool,
     pub emergency_low: bool,
+    pub pressure_score: u32,
+    pub pressure_level: String,
+    pub pressure_components: PressureComponents,
+    pub smoothed_used_percent: u32,
+    pub reserve_bytes: u64,
+    pub trend: String,
+    pub trend_slope_per_min: f64,
+    pub trend_confidence: u32,
+    pub forecast_used_percent: u32,
+    pub forecast_horizon_sec: u32,
+    pub trend_guard: bool,
+    pub can_recover: bool,
     pub system_total_bytes: u64,
     pub system_avail_bytes: u64,
     pub system_used_percent: u32,
@@ -88,6 +209,9 @@ pub struct MemoryStatus {
     pub user_idle_seconds: u64,
     pub self_working_set_bytes: u64,
     pub self_private_bytes: u64,
+    pub series: Vec<MemorySeriesPoint>,
+    pub decision: Option<PolicyDecision>,
+    pub last_trim: Option<TrimReport>,
     pub last_action: Option<LastAction>,
     pub history: Vec<LastAction>,
     pub total_released_bytes: u64,
@@ -96,6 +220,64 @@ pub struct MemoryStatus {
     pub today_min_avail_bytes: u64,
     pub today_adjust_count: u64,
     pub adjust_count: u64,
+}
+
+struct EngineState {
+    ewma_used: f64,
+    samples: VecDeque<StoredSample>,
+    decision: Option<PolicyDecision>,
+    switch_streak: u32,
+    last_switch_at: u64,
+}
+
+#[derive(Clone, Copy)]
+struct StoredSample {
+    at: u64,
+    used: f64,
+    score: u32,
+}
+
+#[derive(Clone, Copy)]
+struct TrimRecord {
+    last_at: u64,
+    yield_ewma: f64,
+}
+
+#[derive(Clone)]
+struct PressureAssessment {
+    now: u64,
+    total: u64,
+    avail: u64,
+    commit_total: u64,
+    commit_avail: u64,
+    used: u32,
+    commit_used: u32,
+    low: u32,
+    recover: u32,
+    emergency_low: bool,
+    commit_pressure: bool,
+    score: u32,
+    level: &'static str,
+    components: PressureComponents,
+    smoothed_used: u32,
+    trend: TrendEstimate,
+    forecast_used: u32,
+    trend_guard: bool,
+    can_recover: bool,
+    reserve_bytes: u64,
+    interval_sec: u32,
+}
+
+struct TrimOutcome {
+    freed: u64,
+}
+
+#[cfg(windows)]
+struct PidTrimOutcome {
+    before: u64,
+    after: u64,
+    trimmed: u32,
+    failed: u32,
 }
 
 /// 记录累计释放量与调节次数，数据写在应用数据目录，不联网。
@@ -111,14 +293,156 @@ pub fn init(base: &Path) {
     if let Ok(mut slot) = STATS_FILE.lock() {
         *slot = Some(file);
     }
+    if let Ok(mut history) = HISTORY.lock() {
+        history.clear();
+    }
+    if let Ok(mut engine) = ENGINE.lock() {
+        engine.ewma_used = 0.0;
+        engine.samples.clear();
+        engine.decision = None;
+        engine.switch_streak = 0;
+        engine.last_switch_at = 0;
+    }
+    if let Ok(mut last) = LAST_TRIM.lock() {
+        *last = None;
+    }
+    if let Ok(mut trim) = TRIM_HISTORY.lock() {
+        trim.clear();
+    }
+    LAST_IDLE_TRIM.store(0, Ordering::SeqCst);
+    LOW_ACTIVE.store(false, Ordering::SeqCst);
 }
 
 pub fn status(settings: &Settings) -> MemoryStatus {
+    let assessment = observe(settings, now_millis());
+    build_status(settings, &assessment)
+}
+
+/// 采样当前内存、更新 EWMA / 趋势 / 压力评分，并返回本次评估。
+/// 不改变启点档位，也不写调节记录；供 status、apply_policy 与定时器共用。
+fn observe(settings: &Settings, now: u64) -> PressureAssessment {
     let memory = system_memory();
+    let used_pct = percent_used_f64(memory.total, memory.avail);
+    let commit_pct = percent_used_f64(memory.commit_total, memory.commit_avail);
+    let (low, recover) = effective_thresholds_for(settings, memory.total);
+    let emergency_low = emergency_low(memory.total, memory.avail);
+    let emergency_cleared = emergency_cleared(memory.total, memory.avail);
+    let commit_low = commit_pressure(&memory);
+    let commit_ok = commit_cleared(&memory);
+
+    let mut engine = match ENGINE.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    if engine.ewma_used <= 0.0 && engine.samples.is_empty() {
+        engine.ewma_used = used_pct;
+    } else {
+        engine.ewma_used = engine.ewma_used * 0.65 + used_pct * 0.35;
+    }
+
+    let should_sample = match engine.samples.back() {
+        None => now > 0,
+        Some(last) => {
+            now > last.at
+                && (now.saturating_sub(last.at) >= SAMPLE_INTERVAL_MS
+                    || (used_pct - last.used).abs() >= 5.0)
+        }
+    };
+    if should_sample {
+        engine.samples.push_back(StoredSample {
+            at: now,
+            used: used_pct,
+            score: 0,
+        });
+    }
+    let cutoff = now.saturating_sub(TREND_WINDOW_MS);
+    while engine
+        .samples
+        .front()
+        .map(|sample| sample.at < cutoff)
+        .unwrap_or(false)
+    {
+        engine.samples.pop_front();
+    }
+    while engine.samples.len() > MAX_TREND_SAMPLES {
+        engine.samples.pop_front();
+    }
+
+    let trend_samples: Vec<TrendSample> = engine
+        .samples
+        .iter()
+        .map(|sample| TrendSample {
+            at: sample.at,
+            used: sample.used,
+        })
+        .collect();
+    let trend = analyze_trend(&trend_samples, now, used_pct);
+
+    let result = evaluate_pressure(
+        PressureParams {
+            total: memory.total,
+            avail: memory.avail,
+            commit_used_percent: commit_pct,
+            used_percent: used_pct,
+            low_percent: low,
+            recover_percent: recover,
+            emergency_low,
+            emergency_cleared,
+            commit_pressure: commit_low,
+            commit_cleared: commit_ok,
+            predictive: settings.memory_predictive,
+        },
+        &trend,
+    );
+    let interval = adaptive_interval(
+        settings.memory_interval_sec,
+        settings.memory_adaptive_interval,
+        &result,
+        &trend,
+    );
+
+    if let Some(last) = engine.samples.back_mut() {
+        if last.at == now {
+            last.score = result.score;
+        }
+    }
+
+    PressureAssessment {
+        now,
+        total: memory.total,
+        avail: memory.avail,
+        commit_total: memory.commit_total,
+        commit_avail: memory.commit_avail,
+        used: used_pct.round() as u32,
+        commit_used: commit_pct.round() as u32,
+        low,
+        recover,
+        emergency_low,
+        commit_pressure: commit_low,
+        score: result.score,
+        level: result.level,
+        components: result.components,
+        smoothed_used: engine.ewma_used.round() as u32,
+        trend,
+        forecast_used: result.forecast_used,
+        trend_guard: result.trend_guard,
+        can_recover: result.can_recover,
+        reserve_bytes: reserve_bytes(memory.total),
+        interval_sec: interval,
+    }
+}
+
+fn build_status(settings: &Settings, assessment: &PressureAssessment) -> MemoryStatus {
+    let now = assessment.now;
+    let memory = MemorySnapshot {
+        total: assessment.total,
+        avail: assessment.avail,
+        commit_total: assessment.commit_total,
+        commit_avail: assessment.commit_avail,
+    };
     let (working_set, private) = self_memory();
     let (power_source, battery_percent) = power_state();
-    let (effective_low, effective_recover) = effective_thresholds_for(settings, memory.total);
-    let emergency = emergency_low(memory.total, memory.avail);
     let monitor = match settings.memory_mode.as_str() {
         "manual" => "off",
         "custom" => "timer",
@@ -129,14 +453,31 @@ pub fn status(settings: &Settings) -> MemoryStatus {
         .map(|value| value.clone())
         .unwrap_or_default();
     let stats = STATS.lock().map(|value| value.clone()).unwrap_or_default();
-    let commit_used = percent_used(memory.commit_total, memory.commit_avail);
-    let now = now_millis();
     let today_released = if stats.today_at / 86_400_000 == now / 86_400_000 {
         stats.today_released_bytes
     } else {
         0
     };
-    let (today_peak, today_min, today_adjust) = observe_today(&memory, now);
+    let (today_peak, today_min, today_adjust) = observe_today(assessment, now);
+    let (decision, series) = match ENGINE.lock() {
+        Ok(engine) => {
+            let series = engine
+                .samples
+                .iter()
+                .rev()
+                .take(SERIES_OUTPUT_LIMIT)
+                .rev()
+                .map(|sample| MemorySeriesPoint {
+                    at: sample.at,
+                    used: sample.used.round() as u32,
+                    score: sample.score,
+                })
+                .collect();
+            (engine.decision.clone(), series)
+        }
+        Err(_) => (None, Vec::new()),
+    };
+    let last_trim = LAST_TRIM.lock().ok().and_then(|value| value.clone());
     MemoryStatus {
         mode: settings.memory_mode.clone(),
         level: if LOW_ACTIVE.load(Ordering::SeqCst) {
@@ -147,26 +488,43 @@ pub fn status(settings: &Settings) -> MemoryStatus {
         monitor: monitor.to_string(),
         trim_working_set: settings.memory_trim_working_set,
         trim_scope: settings.memory_trim_scope.clone(),
+        trim_depth: normalize_depth(&settings.memory_trim_depth).to_string(),
+        predictive: settings.memory_predictive,
         idle_trim: settings.memory_idle_trim,
-        effective_interval_sec: effective_interval(settings),
+        effective_interval_sec: assessment.interval_sec,
         fullscreen_paused: settings.memory_pause_fullscreen && fullscreen_active(),
         power_source,
         battery_percent,
         power_aware: settings.memory_power_aware,
-        effective_low_percent: effective_low,
-        effective_recover_percent: effective_recover,
+        effective_low_percent: assessment.low,
+        effective_recover_percent: assessment.recover,
         smart_thresholds: settings.memory_smart_thresholds,
-        emergency_low: emergency,
+        emergency_low: assessment.emergency_low,
+        pressure_score: assessment.score,
+        pressure_level: assessment.level.to_string(),
+        pressure_components: assessment.components,
+        smoothed_used_percent: assessment.smoothed_used,
+        reserve_bytes: assessment.reserve_bytes,
+        trend: assessment.trend.trend.to_string(),
+        trend_slope_per_min: round1(assessment.trend.slope_per_min),
+        trend_confidence: assessment.trend.confidence,
+        forecast_used_percent: assessment.forecast_used,
+        forecast_horizon_sec: FORECAST_HORIZON_SEC,
+        trend_guard: assessment.trend_guard,
+        can_recover: assessment.can_recover,
         system_total_bytes: memory.total,
         system_avail_bytes: memory.avail,
-        system_used_percent: percent_used(memory.total, memory.avail),
+        system_used_percent: assessment.used,
         system_commit_total_bytes: memory.commit_total,
         system_commit_avail_bytes: memory.commit_avail,
-        system_commit_used_percent: commit_used,
-        commit_pressure: commit_pressure(&memory),
+        system_commit_used_percent: assessment.commit_used,
+        commit_pressure: assessment.commit_pressure,
         user_idle_seconds: idle_seconds(),
         self_working_set_bytes: working_set,
         self_private_bytes: private,
+        series,
+        decision,
+        last_trim,
         last_action: history.first().cloned(),
         history,
         total_released_bytes: stats.released_bytes,
@@ -178,12 +536,16 @@ pub fn status(settings: &Settings) -> MemoryStatus {
     }
 }
 
+fn round1(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
 /// 采样今日峰值与最低可用内存；跨天时清零。落盘按分钟节流。
-fn observe_today(memory: &MemorySnapshot, now: u64) -> (u32, u64, u64) {
-    if memory.total == 0 {
+fn observe_today(assessment: &PressureAssessment, now: u64) -> (u32, u64, u64) {
+    if assessment.total == 0 {
         return (0, 0, 0);
     }
-    let used = percent_used(memory.total, memory.avail);
+    let used = assessment.used;
     let mut dirty = false;
     let mut values = (0, 0, 0);
     if let Ok(mut stats) = STATS.lock() {
@@ -199,8 +561,8 @@ fn observe_today(memory: &MemorySnapshot, now: u64) -> (u32, u64, u64) {
             stats.today_peak_percent = used;
             dirty = true;
         }
-        if stats.today_min_avail_bytes == 0 || memory.avail < stats.today_min_avail_bytes {
-            stats.today_min_avail_bytes = memory.avail;
+        if stats.today_min_avail_bytes == 0 || assessment.avail < stats.today_min_avail_bytes {
+            stats.today_min_avail_bytes = assessment.avail;
             dirty = true;
         }
         values = (
@@ -321,137 +683,415 @@ fn idle_seconds_windows() -> u64 {
     }
 }
 
-/// 自定义模式的实际检查间隔：压力高时缩短到 30 秒，压力低时拉长到 120 秒。
+/// 自定义模式的实际检查间隔：压力越高、上升越快，检查越密；关闭自适应时固定为配置值。
 pub fn effective_interval(settings: &Settings) -> u32 {
-    let configured = settings.memory_interval_sec.max(15);
-    if !settings.memory_adaptive_interval {
-        return configured;
-    }
-    let memory = system_memory();
-    let used = percent_used(memory.total, memory.avail);
-    let (low, recover) = effective_thresholds_for(settings, memory.total);
-    if used >= low {
-        15
-    } else if used <= recover {
-        configured.max(120).min(300)
-    } else {
-        configured
+    observe(settings, now_millis()).interval_sec
+}
+
+fn lock_engine() -> std::sync::MutexGuard<'static, EngineState> {
+    match ENGINE.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
     }
 }
 
-/// 按当前设置与内存压力决定档位，并在允许时释放工作集。
-/// 系统低内存通知会直接降档、恢复通知会直接尝试回升，不依赖使用率是否刚好越过阈值；
-/// 定时检查产生的档位切换保留 15 秒冷却，避免反复切换，事件通知本身不受冷却影响。
+fn set_decision(decision: PolicyDecision) {
+    lock_engine().decision = Some(decision);
+}
+
+fn timer_cooldown(now: u64) -> (bool, u32) {
+    let engine = lock_engine();
+    if engine.last_switch_at == 0 {
+        return (false, 0);
+    }
+    if now.saturating_sub(engine.last_switch_at) >= SWITCH_STREAK_RESET_MS {
+        return (false, 0);
+    }
+    let cooldown = auto_cooldown_ms(engine.switch_streak.max(1));
+    let elapsed = now.saturating_sub(engine.last_switch_at);
+    if elapsed < cooldown {
+        (true, ceil_secs(cooldown - elapsed))
+    } else {
+        (false, 0)
+    }
+}
+
+fn note_timer_switch(now: u64) {
+    let mut engine = lock_engine();
+    if engine.last_switch_at == 0
+        || now.saturating_sub(engine.last_switch_at) >= SWITCH_STREAK_RESET_MS
+    {
+        engine.switch_streak = 1;
+    } else {
+        engine.switch_streak = engine.switch_streak.saturating_add(1).min(8);
+    }
+    engine.last_switch_at = now;
+}
+
+fn level_label(level: &str) -> &'static str {
+    match level {
+        "critical" => "紧张",
+        "strained" => "偏高",
+        "balanced" => "平稳",
+        _ => "充裕",
+    }
+}
+
+/// 按当前设置与多因子压力评分决定档位。
+/// 系统通知事件立即生效；定时检查的切换带有指数退避冷却；紧急低内存、提交压力与
+/// 系统低内存通知不受冷却限制。预测到一分钟内将越过降档阈值时可提前降档。
 pub fn apply_policy(app: &tauri::AppHandle, settings: &Settings, reason: &str) -> MemoryStatus {
-    let memory = system_memory();
-    let used = percent_used(memory.total, memory.avail);
-    let (low, recover) = effective_thresholds_for(settings, memory.total);
-    let emergency = emergency_low(memory.total, memory.avail);
-    let cleared = emergency_cleared(memory.total, memory.avail);
-    let commit_low = commit_pressure(&memory);
-    let commit_ok = commit_cleared(&memory);
+    let now = now_millis();
+    let assessment = observe(settings, now);
     let current = LOW_ACTIVE.load(Ordering::SeqCst);
     let low_event = reason == "系统低内存";
     let recovered_event = reason == "系统内存恢复";
-    let mut target = if settings.memory_mode == "manual" {
-        settings.memory_level == "low"
-    } else if emergency || low_event || commit_low {
-        true
-    } else if used >= low {
-        true
-    } else if recovered_event {
-        if cleared && commit_ok && used <= recover {
-            false
-        } else {
-            current
-        }
-    } else if used <= recover && cleared && commit_ok {
-        false
-    } else {
-        current
-    };
-
     let timer = reason == "定时检查";
-    let now = now_millis();
-    if timer && target != current && !emergency && !commit_low {
-        let last = LAST_AUTO_CHANGE.load(Ordering::SeqCst);
-        if last > 0 && now.saturating_sub(last) < AUTO_COOLDOWN_MS {
+
+    let mut trigger: &str;
+    let mut target: bool;
+    if settings.memory_mode == "manual" {
+        target = settings.memory_level == "low";
+        trigger = "manual";
+    } else if assessment.emergency_low || low_event {
+        target = true;
+        trigger = if low_event { "event_low" } else { "emergency" };
+    } else if assessment.commit_pressure {
+        target = true;
+        trigger = "commit";
+    } else if assessment.total > 0 && assessment.used >= assessment.low {
+        target = true;
+        trigger = "threshold";
+    } else if assessment.trend_guard {
+        target = true;
+        trigger = "predictive";
+    } else if recovered_event {
+        if assessment.can_recover {
+            target = false;
+            trigger = "event_high";
+        } else {
             target = current;
+            trigger = "hold";
+        }
+    } else if assessment.can_recover {
+        target = false;
+        trigger = "recovery";
+    } else {
+        target = current;
+        trigger = "hold";
+    }
+
+    let mut blocked = false;
+    let mut cooldown_remaining = 0u32;
+    if timer
+        && target != current
+        && !assessment.emergency_low
+        && !assessment.commit_pressure
+        && !low_event
+    {
+        let (cooling, remaining) = timer_cooldown(now);
+        if cooling {
+            blocked = true;
+            cooldown_remaining = remaining;
+            target = current;
+            trigger = "cooldown";
         }
     }
+
     let changed = target != current;
     if changed {
         apply_level(app, target);
         if timer {
-            LAST_AUTO_CHANGE.store(now, Ordering::SeqCst);
+            note_timer_switch(now);
         }
     }
+
     let paused = settings.memory_pause_fullscreen && fullscreen_active();
-    let mut freed = 0;
+    let mut freed = 0u64;
     if target && window_hidden(app) && !paused {
         if settings.memory_drop_icons {
             let _ = app.emit("memory-squeeze", ());
         }
         if settings.memory_trim_working_set {
-            freed = trim_by_scope(settings);
+            let outcome = trim_by_scope(settings, "隐藏释放");
+            freed = outcome.freed;
         }
     }
+
+    let summary = decision_summary(
+        trigger,
+        &assessment,
+        target,
+        changed,
+        blocked,
+        cooldown_remaining,
+        recovered_event,
+    );
+    set_decision(PolicyDecision {
+        at: now,
+        trigger: trigger.to_string(),
+        summary,
+        target_level: level_name(target).to_string(),
+        changed,
+        blocked_by_cooldown: blocked,
+        cooldown_remaining_sec: cooldown_remaining,
+        next_interval_sec: assessment.interval_sec,
+    });
+
     if changed || freed > 0 {
-        record(reason, freed, target);
+        record(
+            reason,
+            freed,
+            target,
+            &action_detail(&assessment, freed),
+        );
     }
-    status(settings)
+    if freed > 0 {
+        // 隐藏时释放了工作集，返回释放后的最新内存读数。
+        let after = observe(settings, now_millis());
+        build_status(settings, &after)
+    } else {
+        build_status(settings, &assessment)
+    }
 }
 
-/// 窗口隐藏：无条件降到低占用，并按偏好释放工作集。
+fn decision_summary(
+    trigger: &str,
+    a: &PressureAssessment,
+    target: bool,
+    changed: bool,
+    blocked: bool,
+    cooldown_remaining: u32,
+    recovered_event: bool,
+) -> String {
+    match trigger {
+        "manual" => {
+            if changed {
+                format!("手动模式：切换到{}档位", level_text(target))
+            } else {
+                format!("手动模式：保持{}档位", level_text(target))
+            }
+        }
+        "emergency" => "可用内存低于紧急安全线，立即切换到低占用".to_string(),
+        "event_low" => "收到系统低内存通知，立即切换到低占用".to_string(),
+        "commit" => format!(
+            "提交内存已用 {}%{}，提前切换到低占用",
+            a.commit_used,
+            if a.commit_avail <= 1024 * 1024 * 1024 {
+                "且余量不足 1 GB"
+            } else {
+                ""
+            }
+        ),
+        "threshold" => format!(
+            "内存使用率 {}% 达到降档阈值 {}%，{}",
+            a.used,
+            a.low,
+            if changed {
+                "切换到低占用"
+            } else {
+                "保持低占用"
+            }
+        ),
+        "predictive" => format!(
+            "趋势预测 {} 秒后使用率约 {}%，将越过降档阈值 {}%，提前{}",
+            FORECAST_HORIZON_SEC,
+            a.forecast_used,
+            a.low,
+            if changed { "切换到低占用" } else { "保持低占用" }
+        ),
+        "event_high" => {
+            if changed {
+                "收到系统内存恢复通知，且安全余量达标，恢复正常档位".to_string()
+            } else {
+                "系统内存已恢复，保持正常档位".to_string()
+            }
+        }
+        "recovery" => {
+            if changed {
+                format!(
+                    "使用率 {}% 回落到恢复阈值 {}% 以内，安全余量达标，恢复正常档位",
+                    a.used, a.recover
+                )
+            } else {
+                format!(
+                    "压力指数 {}（{}），维持正常档位",
+                    a.score,
+                    level_label(a.level)
+                )
+            }
+        }
+        "cooldown" => format!(
+            "距上次自动切换过近，冷却中，约 {} 秒后再次评估",
+            cooldown_remaining
+        ),
+        _ => {
+            if blocked {
+                format!("切换冷却中，约 {} 秒后再次评估", cooldown_remaining)
+            } else if recovered_event {
+                "收到恢复通知，但使用率或安全余量尚未达标，继续保持当前档位".to_string()
+            } else if target {
+                format!(
+                    "压力指数 {}（{}），继续低占用并等待恢复条件",
+                    a.score,
+                    level_label(a.level)
+                )
+            } else if a.used <= a.recover {
+                format!(
+                    "压力指数 {}（{}），继续观察",
+                    a.score,
+                    level_label(a.level)
+                )
+            } else {
+                format!(
+                    "使用率 {}% 位于恢复阈值 {}% 与降档阈值 {}% 之间，保持{}档位",
+                    a.used,
+                    a.recover,
+                    a.low,
+                    level_text(target)
+                )
+            }
+        }
+    }
+}
+
+fn action_detail(a: &PressureAssessment, freed: u64) -> String {
+    let mut detail = format!(
+        "压力指数 {}（{}）· 使用率 {}% · 降档阈值 {}%",
+        a.score,
+        level_label(a.level),
+        a.used,
+        a.low
+    );
+    if a.commit_pressure {
+        detail.push_str(&format!(" · 提交内存 {}%", a.commit_used));
+    } else if a.trend_guard {
+        detail.push_str(&format!(" · 预计 1 分钟后 {}%", a.forecast_used));
+    }
+    if freed > 0 {
+        detail.push_str(&format!(" · 释放 {}", format_bytes_short(freed)));
+    }
+    detail
+}
+
+fn level_name(low: bool) -> &'static str {
+    if low {
+        "low"
+    } else {
+        "normal"
+    }
+}
+
+fn level_text(low: bool) -> &'static str {
+    if low {
+        "低占用"
+    } else {
+        "正常"
+    }
+}
+
+/// 窗口隐藏：无条件降到低占用，并按释放力度与保护名单释放工作集。
 pub fn on_hidden(app: &tauri::AppHandle, settings: &Settings) {
-    let changed = !LOW_ACTIVE.load(Ordering::SeqCst);
+    let now = now_millis();
+    let assessment = observe(settings, now);
+    let current = LOW_ACTIVE.load(Ordering::SeqCst);
+    let changed = !current;
     if changed {
         apply_level(app, true);
     }
-    if settings.memory_drop_icons && !(settings.memory_pause_fullscreen && fullscreen_active()) {
+    let paused = settings.memory_pause_fullscreen && fullscreen_active();
+    if settings.memory_drop_icons && !paused {
         let _ = app.emit("memory-squeeze", ());
     }
-    let paused = settings.memory_pause_fullscreen && fullscreen_active();
     let freed = if settings.memory_trim_working_set && !paused {
-        trim_by_scope(settings)
+        trim_by_scope(settings, "窗口隐藏").freed
     } else {
         0
     };
+    let mut summary = if changed {
+        "窗口隐藏，切换到低占用".to_string()
+    } else {
+        "窗口隐藏，维持低占用".to_string()
+    };
+    if paused {
+        summary.push_str("（全屏中，已暂停释放）");
+    }
+    set_decision(PolicyDecision {
+        at: now,
+        trigger: "hidden".to_string(),
+        summary,
+        target_level: "low".to_string(),
+        changed,
+        blocked_by_cooldown: false,
+        cooldown_remaining_sec: 0,
+        next_interval_sec: assessment.interval_sec,
+    });
     if changed || freed > 0 {
-        record("窗口隐藏", freed, true);
+        record("窗口隐藏", freed, true, &action_detail(&assessment, freed));
     }
 }
 
-/// 窗口重新显示：先恢复被挂起的 WebView2，再按内存压力决定档位。
+/// 窗口重新显示：先恢复被挂起的 WebView2，再按多因子压力与滞回条件决定档位。
 pub fn on_shown(app: &tauri::AppHandle, settings: &Settings) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = crate::set_webview_suspended(&window, false);
     }
-    let memory = system_memory();
-    let used = percent_used(memory.total, memory.avail);
-    let (low, _) = effective_thresholds_for(settings, memory.total);
-    let emergency = emergency_low(memory.total, memory.avail);
-    let commit_low = commit_pressure(&memory);
+    let now = now_millis();
+    let assessment = observe(settings, now);
     let current = LOW_ACTIVE.load(Ordering::SeqCst);
     let target = if settings.memory_mode == "manual" {
         settings.memory_level == "low"
-    } else if emergency || commit_low {
+    } else if assessment.emergency_low
+        || assessment.commit_pressure
+        || (assessment.total > 0 && assessment.used >= assessment.low)
+        || assessment.trend_guard
+    {
         true
+    } else if assessment.can_recover {
+        false
     } else {
-        used >= low
+        current
     };
-    if target != current {
+    let changed = target != current;
+    if changed {
         apply_level(app, target);
-        record("窗口显示", 0, target);
+    }
+    let summary = if changed {
+        format!("窗口显示，按当前压力切换到{}档位", level_text(target))
+    } else {
+        format!("窗口显示，保持{}档位", level_text(target))
+    };
+    set_decision(PolicyDecision {
+        at: now,
+        trigger: "shown".to_string(),
+        summary,
+        target_level: level_name(target).to_string(),
+        changed,
+        blocked_by_cooldown: false,
+        cooldown_remaining_sec: 0,
+        next_interval_sec: assessment.interval_sec,
+    });
+    if changed {
+        record("窗口显示", 0, target, &action_detail(&assessment, 0));
     }
 }
 
-/// 手动释放一次工作集，返回实际释放字节数。
+/// 手动释放一次工作集，返回实际释放字节数与最新报告。
 pub fn trim_now(app: &tauri::AppHandle, settings: &Settings) -> MemoryStatus {
     let _ = app;
-    let freed = trim_by_scope(settings);
-    record("手动释放", freed, LOW_ACTIVE.load(Ordering::SeqCst));
-    status(settings)
+    let now = now_millis();
+    let assessment = observe(settings, now);
+    let outcome = trim_by_scope(settings, "手动释放");
+    let detail = action_detail(&assessment, outcome.freed);
+    record(
+        "手动释放",
+        outcome.freed,
+        LOW_ACTIVE.load(Ordering::SeqCst),
+        &detail,
+    );
+    // 重新采样一次，让界面上的可用内存与压力指数立即反映释放后的状态。
+    let after = observe(settings, now_millis());
+    build_status(settings, &after)
 }
 
 /// 清理系统待机列表与已修改页面列表（参考 Mem Reduct 的 Native API 方式）。
@@ -463,7 +1103,12 @@ pub fn purge_system(base: &Path) -> Result<u64, String> {
     #[cfg(windows)]
     {
         let freed = purge_system_windows()?;
-        record("系统缓存清理", freed, LOW_ACTIVE.load(Ordering::SeqCst));
+        record(
+            "系统缓存清理",
+            freed,
+            LOW_ACTIVE.load(Ordering::SeqCst),
+            &format!("清理待机列表与已修改页面，可用内存增加 {}", format_bytes_short(freed)),
+        );
         Ok(freed)
     }
     #[cfg(not(windows))]
@@ -473,8 +1118,8 @@ pub fn purge_system(base: &Path) -> Result<u64, String> {
     }
 }
 
-/// 空闲自动释放：键鼠 5 分钟无操作、内存使用率达到 60% 时按释放范围执行一次。
-/// 由自动模式的通知线程或自定义模式的定时线程调用，不占用界面线程。
+/// 空闲自动释放：键鼠 5 分钟无操作，并且压力指数达到 35 以上或使用率不低于 60% 时，
+/// 按释放力度与释放范围执行一次；最多每 10 分钟一次。全屏、隐藏时跳过。
 pub fn maybe_idle_trim(app: &tauri::AppHandle, settings: &Settings) {
     if !settings.memory_idle_trim || settings.memory_mode == "manual" {
         return;
@@ -489,19 +1134,29 @@ pub fn maybe_idle_trim(app: &tauri::AppHandle, settings: &Settings) {
     if idle_seconds() * 1000 < IDLE_TRIM_AFTER_MS {
         return;
     }
-    let memory = system_memory();
-    if percent_used(memory.total, memory.avail) < IDLE_TRIM_MIN_USED_PERCENT {
+    let now = now_millis();
+    let assessment = observe(settings, now);
+    let eligible = assessment.score >= IDLE_TRIM_MIN_PRESSURE
+        || assessment.used >= IDLE_TRIM_MIN_USED_PERCENT
+        || assessment.commit_pressure
+        || assessment.emergency_low;
+    if !eligible {
         return;
     }
-    let now = now_millis();
     let last = LAST_IDLE_TRIM.load(Ordering::SeqCst);
     if last > 0 && now.saturating_sub(last) < IDLE_TRIM_COOLDOWN_MS {
         return;
     }
     LAST_IDLE_TRIM.store(now, Ordering::SeqCst);
-    let freed = trim_by_scope(settings);
-    if freed > 0 {
-        record("空闲释放", freed, LOW_ACTIVE.load(Ordering::SeqCst));
+    let outcome = trim_by_scope(settings, "空闲释放");
+    if outcome.freed > 0 {
+        let detail = action_detail(&assessment, outcome.freed);
+        record(
+            "空闲释放",
+            outcome.freed,
+            LOW_ACTIVE.load(Ordering::SeqCst),
+            &detail,
+        );
     }
 }
 
@@ -515,10 +1170,11 @@ fn apply_level(app: &tauri::AppHandle, low: bool) {
     LOW_ACTIVE.store(low, Ordering::SeqCst);
 }
 
-fn record(reason: &str, released: u64, low: bool) {
+fn record(reason: &str, released: u64, low: bool, detail: &str) {
     let now = now_millis();
     let action = LastAction {
         reason: reason.to_string(),
+        detail: detail.to_string(),
         at: now,
         released_bytes: released,
         level: if low { "low".to_string() } else { "normal".to_string() },
@@ -561,12 +1217,34 @@ fn write_stats(stats: &PersistedStats) {
     }
 }
 
+fn percent_used_f64(total: u64, avail: u64) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    let used = total.saturating_sub(avail);
+    ((used as f64) * 100.0 / (total as f64)).clamp(0.0, 100.0)
+}
+
 fn percent_used(total: u64, avail: u64) -> u32 {
     if total == 0 {
         return 0;
     }
     let used = total.saturating_sub(avail);
     ((u128::from(used) * 100 / u128::from(total)) as u32).min(100)
+}
+
+fn format_bytes_short(bytes: u64) -> String {
+    const MB: u64 = 1024 * 1024;
+    const GB: u64 = 1024 * MB;
+    if bytes >= GB {
+        format!("{:.1} GB", bytes as f64 / GB as f64)
+    } else if bytes >= MB {
+        format!("{} MB", bytes / MB)
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 fn window_hidden(app: &tauri::AppHandle) -> bool {
@@ -755,35 +1433,439 @@ pub fn trim_self() -> u64 {
     0
 }
 
-/// 按设置选择释放范围；电池供电或全屏时自动退回仅释放启点自身。
-fn trim_by_scope(settings: &Settings) -> u64 {
-    let mut freed = trim_self();
-    let battery = settings.memory_power_aware && power_state().0 == "battery";
-    let paused = settings.memory_pause_fullscreen && fullscreen_active();
-    if settings.memory_trim_scope == "system" && !battery && !paused {
-        freed = freed.saturating_add(trim_system(&settings.memory_skip_apps));
+fn normalized_key(raw: &str) -> String {
+    let lower = raw.trim().to_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+}
+
+fn trim_by_scope(settings: &Settings, source: &str) -> TrimOutcome {
+    let started = Instant::now();
+    let self_freed = trim_self();
+    let depth = normalize_depth(&settings.memory_trim_depth).to_string();
+    let total = system_memory().total;
+    let profile = depth_profile(&depth, total);
+
+    let mut limited_reason: Option<String> = None;
+    let mut system_requested = settings.memory_trim_scope == "system";
+    if system_requested {
+        let battery = settings.memory_power_aware && power_state().0 == "battery";
+        let paused = settings.memory_pause_fullscreen && fullscreen_active();
+        if battery {
+            system_requested = false;
+            limited_reason = Some("电池供电，本次只释放启点自身".to_string());
+        } else if paused {
+            system_requested = false;
+            limited_reason = Some("全屏或游戏进行中，本次只释放启点自身".to_string());
+        }
     }
-    freed
+
+    let report = if system_requested {
+        execute_system_plan(
+            settings,
+            source,
+            &depth,
+            &profile,
+            self_freed,
+            started,
+        )
+    } else {
+        let at = now_millis();
+        TrimReport {
+            at,
+            scope: "self".to_string(),
+            source: source.to_string(),
+            depth: depth.clone(),
+            self_bytes: self_freed,
+            system_bytes: 0,
+            reclaimed_bytes: self_freed,
+            expected_bytes: 0,
+            scanned_apps: 0,
+            eligible_apps: 0,
+            skipped_protected: 0,
+            skipped_cooldown: 0,
+            skipped_small: 0,
+            selected_apps: 0,
+            trimmed_apps: 0,
+            trimmed_processes: 0,
+            failed_processes: 0,
+            budget_apps: profile.max_apps,
+            target_bytes: profile.target_bytes,
+            duration_ms: duration_ms(started.elapsed()),
+            limited_reason,
+            items: Vec::new(),
+        }
+    };
+    let freed = report.reclaimed_bytes;
+    if let Ok(mut slot) = LAST_TRIM.lock() {
+        *slot = Some(report);
+    }
+    TrimOutcome { freed }
+}
+
+fn trim_record_for(key: &str) -> Option<TrimRecord> {
+    TRIM_HISTORY
+        .lock()
+        .ok()
+        .and_then(|records| records.iter().find(|(name, _)| name == key).map(|(_, record)| *record))
+}
+
+fn update_trim_record(key: &str, now: u64, observed_ratio: Option<f64>) {
+    let Ok(mut records) = TRIM_HISTORY.lock() else {
+        return;
+    };
+    if let Some((_, record)) = records.iter_mut().find(|(name, _)| name == key) {
+        record.last_at = now;
+        if let Some(ratio) = observed_ratio {
+            record.yield_ewma = update_yield(record.yield_ewma, ratio);
+        }
+    } else {
+        let yield_ewma = match observed_ratio {
+            Some(ratio) => update_yield(DEFAULT_YIELD, ratio),
+            None => DEFAULT_YIELD,
+        };
+        records.push((
+            key.to_string(),
+            TrimRecord {
+                last_at: now,
+                yield_ewma,
+            },
+        ));
+    }
+}
+
+/// 供自动/手动批量释放与优先级列表共用的候选构建。
+/// 系统保护进程、当前进程与前台进程不进入候选；用户保护名单保留在列表中但标记为受保护。
+fn build_candidates(settings: &Settings, total: u64) -> (Vec<CandidateBuild>, DepthProfile) {
+    let depth = normalize_depth(&settings.memory_trim_depth);
+    let profile = depth_profile(depth, total);
+    let now = now_millis();
+    let skip: Vec<String> = settings
+        .memory_skip_apps
+        .iter()
+        .map(|item| normalized_key(item))
+        .filter(|item| !item.is_empty())
+        .collect();
+    let foreground = foreground_pid();
+    let items = crate::processes::list_processes().unwrap_or_default();
+
+    let mut grouped: HashMap<String, (u64, Vec<u32>)> = HashMap::new();
+    for item in items {
+        if item.protected || item.pid <= 4 || item.pid == foreground {
+            continue;
+        }
+        let key = normalized_key(&item.name);
+        if key.is_empty() || key == "system" || key == "idle" || key == "registry" {
+            continue;
+        }
+        let entry = grouped
+            .entry(key)
+            .or_insert_with(|| (0u64, Vec::<u32>::new()));
+        entry.0 = entry.0.saturating_add(item.memory_bytes);
+        if !entry.1.contains(&item.pid) {
+            entry.1.push(item.pid);
+        }
+    }
+
+    let mut candidates: Vec<CandidateBuild> = grouped
+        .into_iter()
+        .filter(|(_, (working_set, pids))| *working_set > 0 && !pids.is_empty())
+        .map(|(key, (working_set, pids))| {
+            let protected = skip.iter().any(|item| item == &key);
+            let record = trim_record_for(&key);
+            let cooldown_remaining_ms = record
+                .map(|record| {
+                    profile
+                        .cooldown_ms
+                        .saturating_sub(now.saturating_sub(record.last_at))
+                })
+                .unwrap_or(0);
+            let yield_ewma = record.map(|record| record.yield_ewma).unwrap_or(DEFAULT_YIELD);
+            let (priority, reclaimable, yield_percent) = score_candidate(
+                working_set,
+                total,
+                yield_ewma,
+                cooldown_remaining_ms,
+                profile.cooldown_ms,
+            );
+            let in_cooldown = cooldown_remaining_ms > 0;
+            let eligible = !protected
+                && !in_cooldown
+                && working_set >= profile.min_working_set;
+            CandidateBuild {
+                key,
+                pids,
+                working_set,
+                reclaimable,
+                priority,
+                protected,
+                in_cooldown,
+                cooldown_remaining_sec: ceil_secs(cooldown_remaining_ms),
+                selected: false,
+                predicted_yield_percent: yield_percent,
+                eligible,
+            }
+        })
+        .collect();
+    candidates.sort_by(|left, right| {
+        right
+            .priority
+            .cmp(&left.priority)
+            .then_with(|| right.reclaimable.cmp(&left.reclaimable))
+            .then_with(|| left.key.cmp(&right.key))
+    });
+    (candidates, profile)
+}
+
+struct CandidateBuild {
+    key: String,
+    pids: Vec<u32>,
+    working_set: u64,
+    reclaimable: u64,
+    priority: u32,
+    protected: bool,
+    in_cooldown: bool,
+    cooldown_remaining_sec: u32,
+    selected: bool,
+    predicted_yield_percent: u32,
+    eligible: bool,
+}
+
+fn mark_selected(candidates: &mut [CandidateBuild], profile: &DepthProfile) -> (Vec<usize>, u64) {
+    let slots: Vec<PlanSlot> = candidates
+        .iter()
+        .map(|candidate| PlanSlot {
+            eligible: candidate.eligible,
+            priority: candidate.priority,
+            expected_reclaim: candidate.reclaimable,
+        })
+        .collect();
+    let selected = select_plan(&slots, profile);
+    let mut expected = 0u64;
+    for index in &selected {
+        candidates[*index].selected = true;
+        expected = expected.saturating_add(candidates[*index].reclaimable);
+    }
+    (selected, expected)
+}
+
+/// 供前端展示的释放优先级计划：按规模、历史回收率与冷却状态打分后的候选应用。
+pub fn candidate_plan(settings: &Settings) -> MemoryCandidatePlan {
+    let total = system_memory().total;
+    let depth = normalize_depth(&settings.memory_trim_depth).to_string();
+    let (mut candidates, profile) = build_candidates(settings, total);
+    let (selected, expected) = mark_selected(&mut candidates, &profile);
+    let selected_count = selected.len() as u32;
+    let out = candidates
+        .iter()
+        .take(12)
+        .map(|candidate| MemoryCandidate {
+            key: candidate.key.clone(),
+            processes: candidate.pids.len() as u32,
+            working_set_bytes: candidate.working_set,
+            reclaimable_bytes: candidate.reclaimable,
+            priority: candidate.priority,
+            protected: candidate.protected,
+            in_cooldown: candidate.in_cooldown,
+            cooldown_remaining_sec: candidate.cooldown_remaining_sec,
+            selected: candidate.selected,
+            predicted_yield_percent: candidate.predicted_yield_percent,
+        })
+        .collect();
+    MemoryCandidatePlan {
+        depth,
+        max_apps: profile.max_apps,
+        cooldown_sec: ceil_secs(profile.cooldown_ms),
+        target_bytes: profile.target_bytes,
+        candidates: out,
+        selected_count,
+        estimated_reclaim_bytes: expected,
+    }
+}
+
+fn execute_system_plan(
+    settings: &Settings,
+    source: &str,
+    depth: &str,
+    profile: &DepthProfile,
+    self_bytes: u64,
+    started: Instant,
+) -> TrimReport {
+    let at = now_millis();
+    let total = system_memory().total;
+    let (mut candidates, _) = build_candidates(settings, total);
+    let scanned_apps = candidates.len() as u32;
+    let skipped_protected = candidates.iter().filter(|item| item.protected).count() as u32;
+    let skipped_cooldown = candidates
+        .iter()
+        .filter(|item| !item.protected && item.in_cooldown)
+        .count() as u32;
+    let skipped_small = candidates
+        .iter()
+        .filter(|item| {
+            !item.protected && !item.in_cooldown && item.working_set < profile.min_working_set
+        })
+        .count() as u32;
+    let eligible_apps = candidates.iter().filter(|item| item.eligible).count() as u32;
+    let (selected, expected_bytes) = mark_selected(&mut candidates, profile);
+    let selected_apps = selected.len() as u32;
+
+    let mut items = Vec::new();
+    let mut system_bytes = 0u64;
+    let mut trimmed_apps = 0u32;
+    let mut trimmed_processes = 0u32;
+    let mut failed_processes = 0u32;
+
+    for index in selected {
+        let candidate = &candidates[index];
+        let outcome = trim_pids_detail(&candidate.pids);
+        let freed = outcome.before.saturating_sub(outcome.after);
+        system_bytes = system_bytes.saturating_add(freed);
+        trimmed_processes = trimmed_processes.saturating_add(outcome.trimmed);
+        failed_processes = failed_processes.saturating_add(outcome.failed);
+        if outcome.trimmed > 0 {
+            trimmed_apps = trimmed_apps.saturating_add(1);
+            let observed = if outcome.before > 0 {
+                Some(freed as f64 / outcome.before as f64)
+            } else {
+                None
+            };
+            update_trim_record(&candidate.key, at, observed);
+        } else {
+            // 即使本次全部失败也记一次时间，避免短时间反复尝试同一应用。
+            update_trim_record(&candidate.key, at, None);
+        }
+        if outcome.before > 0 {
+            items.push(TrimItem {
+                app: candidate.key.clone(),
+                processes: outcome.trimmed,
+                before_bytes: outcome.before,
+                after_bytes: outcome.after,
+                freed_bytes: freed,
+                priority: candidate.priority,
+            });
+        }
+    }
+    // 保持与已排序候选一致的展示顺序，而不是执行顺序带来的偶然顺序。
+    items.sort_by(|left, right| right.priority.cmp(&left.priority));
+
+    TrimReport {
+        at,
+        scope: "system".to_string(),
+        source: source.to_string(),
+        depth: depth.to_string(),
+        self_bytes,
+        system_bytes,
+        reclaimed_bytes: self_bytes.saturating_add(system_bytes),
+        expected_bytes,
+        scanned_apps,
+        eligible_apps,
+        skipped_protected,
+        skipped_cooldown,
+        skipped_small,
+        selected_apps,
+        trimmed_apps,
+        trimmed_processes,
+        failed_processes,
+        budget_apps: profile.max_apps,
+        target_bytes: profile.target_bytes,
+        duration_ms: duration_ms(started.elapsed()),
+        limited_reason: None,
+        items,
+    }
 }
 
 /// 手动释放单个应用的工作集（用户在「内存占用最高的应用」里点释放）。
 /// 只收缩常驻内存，不结束进程；跳过当前进程与 pid ≤ 4 的系统空闲进程。
+/// 手动操作不受自动冷却限制，但结果会写入历史回收率与冷却状态。
 pub fn trim_app(settings: &Settings, label: &str, pids: &[u32]) -> MemoryStatus {
-    let freed = trim_pids(pids);
-    record(&format!("释放 {label}"), freed, LOW_ACTIVE.load(Ordering::SeqCst));
-    status(settings)
+    let started = Instant::now();
+    let now = now_millis();
+    let keys: HashMap<u32, String> = crate::processes::list_processes()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| pids.contains(&item.pid))
+        .map(|item| (item.pid, normalized_key(&item.name)))
+        .collect();
+    let outcome = trim_pids_detail(pids);
+    let freed = outcome.before.saturating_sub(outcome.after);
+    if outcome.before > 0 {
+        let observed = Some(freed as f64 / outcome.before as f64);
+        for key in keys.values() {
+            update_trim_record(key, now, observed);
+        }
+    }
+    let depth = normalize_depth(&settings.memory_trim_depth).to_string();
+    let report = TrimReport {
+        at: now,
+        scope: "app".to_string(),
+        source: "单应用释放".to_string(),
+        depth,
+        self_bytes: 0,
+        system_bytes: freed,
+        reclaimed_bytes: freed,
+        expected_bytes: 0,
+        scanned_apps: 1,
+        eligible_apps: 1,
+        skipped_protected: 0,
+        skipped_cooldown: 0,
+        skipped_small: 0,
+        selected_apps: 1,
+        trimmed_apps: if outcome.trimmed > 0 { 1 } else { 0 },
+        trimmed_processes: outcome.trimmed,
+        failed_processes: outcome.failed,
+        budget_apps: 1,
+        target_bytes: 0,
+        duration_ms: duration_ms(started.elapsed()),
+        limited_reason: None,
+        items: if outcome.before > 0 {
+            vec![TrimItem {
+                app: label.to_string(),
+                processes: outcome.trimmed,
+                before_bytes: outcome.before,
+                after_bytes: outcome.after,
+                freed_bytes: freed,
+                priority: 0,
+            }]
+        } else {
+            Vec::new()
+        },
+    };
+    if let Ok(mut slot) = LAST_TRIM.lock() {
+        *slot = Some(report);
+    }
+    let assessment = observe(settings, now);
+    let detail = format!(
+        "{} · {} 个进程 · 释放 {}",
+        if outcome.trimmed > 0 { "已收缩工作集" } else { "未能释放" },
+        outcome.trimmed,
+        format_bytes_short(freed)
+    );
+    record(
+        &format!("释放 {label}"),
+        freed,
+        LOW_ACTIVE.load(Ordering::SeqCst),
+        &detail,
+    );
+    build_status(settings, &assessment)
 }
 
 #[cfg(windows)]
-fn trim_pids(pids: &[u32]) -> u64 {
+fn trim_pids_detail(pids: &[u32]) -> PidTrimOutcome {
     use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::ProcessStatus::{EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::ProcessStatus::{
+        EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
     use windows::Win32::System::Threading::{
         GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
     };
 
     let current = unsafe { GetCurrentProcessId() };
-    let mut freed = 0u64;
+    let mut outcome = PidTrimOutcome {
+        before: 0,
+        after: 0,
+        trimmed: 0,
+        failed: 0,
+    };
     for pid in pids {
         if *pid <= 4 || *pid == current {
             continue;
@@ -795,155 +1877,92 @@ fn trim_pids(pids: &[u32]) -> u64 {
                 *pid,
             )
         }) else {
+            outcome.failed = outcome.failed.saturating_add(1);
             continue;
         };
-        let mut counters = PROCESS_MEMORY_COUNTERS {
+        let mut before = PROCESS_MEMORY_COUNTERS {
             cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
             ..Default::default()
         };
         if unsafe {
             GetProcessMemoryInfo(
                 handle,
-                &mut counters,
+                &mut before,
                 std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
             )
         }
-        .is_ok()
+        .is_err()
         {
-            let before = counters.WorkingSetSize as u64;
-            if unsafe { EmptyWorkingSet(handle) }.is_ok() {
-                let mut after = PROCESS_MEMORY_COUNTERS {
-                    cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-                    ..Default::default()
-                };
-                if unsafe {
-                    GetProcessMemoryInfo(
-                        handle,
-                        &mut after,
-                        std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-                    )
-                }
-                .is_ok()
-                {
-                    freed = freed.saturating_add(before.saturating_sub(after.WorkingSetSize as u64));
-                }
+            outcome.failed = outcome.failed.saturating_add(1);
+            let _ = unsafe { CloseHandle(handle) };
+            continue;
+        }
+        let before_bytes = before.WorkingSetSize as u64;
+        outcome.before = outcome.before.saturating_add(before_bytes);
+        if unsafe { EmptyWorkingSet(handle) }.is_err() {
+            outcome.failed = outcome.failed.saturating_add(1);
+            outcome.after = outcome.after.saturating_add(before_bytes);
+        } else {
+            outcome.trimmed = outcome.trimmed.saturating_add(1);
+            let mut after = PROCESS_MEMORY_COUNTERS {
+                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                ..Default::default()
+            };
+            let after_bytes = if unsafe {
+                GetProcessMemoryInfo(
+                    handle,
+                    &mut after,
+                    std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                )
             }
+            .is_ok()
+            {
+                (after.WorkingSetSize as u64).min(before_bytes)
+            } else {
+                before_bytes
+            };
+            outcome.after = outcome.after.saturating_add(after_bytes);
         }
         let _ = unsafe { CloseHandle(handle) };
     }
-    freed
+    outcome
 }
 
 #[cfg(not(windows))]
-fn trim_pids(_pids: &[u32]) -> u64 {
-    0
+struct PidTrimOutcome {
+    before: u64,
+    after: u64,
+    trimmed: u32,
+    failed: u32,
 }
 
-/// 释放其他应用的空闲工作集：跳过系统保护进程、当前进程与前台进程，
-/// 以及用户在「释放保护名单」里标记的应用。
+#[cfg(not(windows))]
+fn trim_pids_detail(_pids: &[u32]) -> PidTrimOutcome {
+    PidTrimOutcome {
+        before: 0,
+        after: 0,
+        trimmed: 0,
+        failed: 0,
+    }
+}
+
+/// 当前前台窗口所属进程；自动候选会排除该进程，手动释放仍可选择整个应用。
 #[cfg(windows)]
-fn trim_system(skip: &[String]) -> u64 {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-        TH32CS_SNAPPROCESS,
-    };
-    use windows::Win32::System::ProcessStatus::{
-        EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-    };
-    use windows::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
-        PROCESS_VM_READ,
-    };
+fn foreground_pid() -> u32 {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-    fn working_set(handle: windows::Win32::Foundation::HANDLE) -> u64 {
-        let mut counters = PROCESS_MEMORY_COUNTERS {
-            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-            ..Default::default()
-        };
-        if unsafe {
-            GetProcessMemoryInfo(
-                handle,
-                &mut counters,
-                std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-            )
-        }
-        .is_ok()
-        {
-            counters.WorkingSetSize as u64
-        } else {
-            0
-        }
-    }
-
-    let mut foreground = 0u32;
+    let mut pid = 0u32;
     unsafe {
-        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut foreground));
-    }
-    let current = unsafe { GetCurrentProcessId() };
-
-    let snapshot = match unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
-        Ok(handle) => handle,
-        Err(_) => return 0,
-    };
-    let mut entry = PROCESSENTRY32W {
-        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    if unsafe { Process32FirstW(snapshot, &mut entry) }.is_err() {
-        let _ = unsafe { CloseHandle(snapshot) };
-        return 0;
-    }
-
-    let mut freed = 0u64;
-    loop {
-        let pid = entry.th32ProcessID;
-        let raw_name = String::from_utf16_lossy(
-            &entry.szExeFile[..entry
-                .szExeFile
-                .iter()
-                .position(|unit| *unit == 0)
-                .unwrap_or(entry.szExeFile.len())],
-        );
-        let name = raw_name
-            .trim_end_matches(".exe")
-            .trim_end_matches(".EXE")
-            .to_lowercase();
-        if pid > 4
-            && pid != current
-            && pid != foreground
-            && !name.is_empty()
-            && !skip.iter().any(|item| item == &name)
-            && !crate::processes::is_protected(&name, None)
-        {
-            if let Ok(handle) = unsafe {
-                OpenProcess(
-                    PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA | PROCESS_VM_READ,
-                    false,
-                    pid,
-                )
-            } {
-                let before = working_set(handle);
-                // 小进程释放收益很低，跳过以减少系统调用。
-                if before >= 16 * 1024 * 1024 {
-                    let _ = unsafe { EmptyWorkingSet(handle) };
-                    let after = working_set(handle);
-                    freed = freed.saturating_add(before.saturating_sub(after));
-                }
-                let _ = unsafe { CloseHandle(handle) };
-            }
-        }
-        if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
-            break;
+        let hwnd = GetForegroundWindow();
+        if !hwnd.0.is_null() {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
         }
     }
-    let _ = unsafe { CloseHandle(snapshot) };
-    freed
+    pid
 }
 
 #[cfg(not(windows))]
-fn trim_system(_skip: &[String]) -> u64 {
+fn foreground_pid() -> u32 {
     0
 }
 

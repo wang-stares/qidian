@@ -37,6 +37,10 @@ export type AppSource =
 export type MemoryMode = "auto" | "custom" | "manual";
 export type MemoryLevel = "low" | "normal";
 export type MemoryTrimScope = "self" | "system";
+/** 释放力度：温和（少而准）/ 均衡 / 深度（多应用、更短冷却）。 */
+export type MemoryTrimDepth = "gentle" | "balanced" | "deep";
+export type MemoryPressureLevel = "ample" | "balanced" | "strained" | "critical";
+export type MemoryTrend = "rising" | "falling" | "stable";
 export type NavKey = "all" | "recent" | "pinned" | string;
 
 export interface Category {
@@ -157,6 +161,8 @@ export interface Settings {
   memoryAdaptiveInterval: boolean;
   memoryTrimWorkingSet: boolean;
   memoryTrimScope: MemoryTrimScope;
+  memoryTrimDepth: MemoryTrimDepth;
+  memoryPredictive: boolean;
   memoryIdleTrim: boolean;
   memoryDropIcons: boolean;
   memoryPauseFullscreen: boolean;
@@ -187,9 +193,96 @@ export interface Bootstrap {
 
 export interface MemoryLastAction {
   reason: string;
+  detail?: string;
   at: number;
   releasedBytes: number;
   level: MemoryLevel;
+}
+
+/** 压力评分的四项原始分（0–100）与趋势加分（0–12）。 */
+export interface MemoryPressureComponents {
+  threshold: number;
+  absolute: number;
+  headroom: number;
+  commit: number;
+  trend: number;
+}
+
+/** 最近一次策略判断：为什么切换 / 保持，以及是否被冷却或预测影响。 */
+export interface MemoryPolicyDecision {
+  at: number;
+  trigger: string;
+  summary: string;
+  targetLevel: MemoryLevel;
+  changed: boolean;
+  blockedByCooldown: boolean;
+  cooldownRemainingSec: number;
+  nextIntervalSec: number;
+}
+
+export interface MemorySeriesPoint {
+  at: number;
+  used: number;
+  score: number;
+}
+
+export interface MemoryTrimItem {
+  app: string;
+  processes: number;
+  beforeBytes: number;
+  afterBytes: number;
+  freedBytes: number;
+  priority: number;
+}
+
+/** 一次工作集释放的完整报告：选了谁、跳过多少、实际释放多少。 */
+export interface MemoryTrimReport {
+  at: number;
+  scope: "self" | "system" | "app";
+  source: string;
+  depth: MemoryTrimDepth;
+  selfBytes: number;
+  systemBytes: number;
+  reclaimedBytes: number;
+  expectedBytes: number;
+  scannedApps: number;
+  eligibleApps: number;
+  skippedProtected: number;
+  skippedCooldown: number;
+  skippedSmall: number;
+  selectedApps: number;
+  trimmedApps: number;
+  trimmedProcesses: number;
+  failedProcesses: number;
+  budgetApps: number;
+  targetBytes: number;
+  durationMs: number;
+  limitedReason: string | null;
+  items: MemoryTrimItem[];
+}
+
+/** 按优先级排序的候选应用；数字越大越值得优先释放。 */
+export interface MemoryCandidate {
+  key: string;
+  processes: number;
+  workingSetBytes: number;
+  reclaimableBytes: number;
+  priority: number;
+  protected: boolean;
+  inCooldown: boolean;
+  cooldownRemainingSec: number;
+  selected: boolean;
+  predictedYieldPercent: number;
+}
+
+export interface MemoryCandidatePlan {
+  depth: MemoryTrimDepth;
+  maxApps: number;
+  cooldownSec: number;
+  targetBytes: number;
+  candidates: MemoryCandidate[];
+  selectedCount: number;
+  estimatedReclaimBytes: number;
 }
 
 export interface MemoryStatus {
@@ -198,6 +291,8 @@ export interface MemoryStatus {
   monitor: "event" | "timer" | "off";
   trimWorkingSet: boolean;
   trimScope: MemoryTrimScope;
+  trimDepth: MemoryTrimDepth;
+  predictive: boolean;
   idleTrim: boolean;
   effectiveIntervalSec: number;
   fullscreenPaused: boolean;
@@ -208,6 +303,18 @@ export interface MemoryStatus {
   effectiveRecoverPercent: number;
   smartThresholds: boolean;
   emergencyLow: boolean;
+  pressureScore: number;
+  pressureLevel: MemoryPressureLevel;
+  pressureComponents: MemoryPressureComponents;
+  smoothedUsedPercent: number;
+  reserveBytes: number;
+  trend: MemoryTrend;
+  trendSlopePerMin: number;
+  trendConfidence: number;
+  forecastUsedPercent: number;
+  forecastHorizonSec: number;
+  trendGuard: boolean;
+  canRecover: boolean;
   systemTotalBytes: number;
   systemAvailBytes: number;
   systemUsedPercent: number;
@@ -218,6 +325,9 @@ export interface MemoryStatus {
   userIdleSeconds: number;
   selfWorkingSetBytes: number;
   selfPrivateBytes: number;
+  series: MemorySeriesPoint[];
+  decision: MemoryPolicyDecision | null;
+  lastTrim: MemoryTrimReport | null;
   lastAction: MemoryLastAction | null;
   history: MemoryLastAction[];
   totalReleasedBytes: number;

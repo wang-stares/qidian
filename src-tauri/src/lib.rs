@@ -8,6 +8,7 @@ mod icons;
 mod launch;
 mod lnk;
 mod memory;
+mod memory_algo;
 mod models;
 mod modules;
 mod network;
@@ -28,7 +29,7 @@ use cleanup::{CleanupDeleteReport, CleanupScan};
 use performance::{
     CleanResult, PerfModuleStatus, PerfSystemInfo, PowerInfo, TempScan,
 };
-use memory::MemoryStatus;
+use memory::{MemoryCandidatePlan, MemoryStatus};
 use modules::ModuleStatus;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1238,6 +1239,22 @@ async fn memory_trim_app(
 }
 
 #[tauri::command]
+async fn memory_candidates(
+    state: State<'_, AppState>,
+) -> Result<MemoryCandidatePlan, String> {
+    require_module(&state, "memory")?;
+    let settings = state
+        .settings
+        .lock()
+        .map(|settings| settings.clone())
+        .unwrap_or_default();
+    // 进程枚举与评分可能读取数百个进程，放到阻塞线程避免卡住界面。
+    tauri::async_runtime::spawn_blocking(move || memory::candidate_plan(&settings))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn memory_purge_system(state: State<'_, AppState>) -> Result<u64, String> {
     require_module(&state, "optimize")?;
     let base = state.paths.base.clone();
@@ -2170,6 +2187,7 @@ pub fn run() {
             memory_apply,
             memory_trim,
             memory_trim_app,
+            memory_candidates,
             memory_purge_system,
             quit_app,
             set_memory_saver,

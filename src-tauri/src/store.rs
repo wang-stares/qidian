@@ -391,6 +391,27 @@ pub fn sanitize_settings(settings: &mut Settings) {
     if !matches!(settings.memory_trim_scope.as_str(), "self" | "system") {
         settings.memory_trim_scope = "self".to_string();
     }
+    if !matches!(
+        settings.memory_trim_depth.as_str(),
+        "gentle" | "balanced" | "deep"
+    ) {
+        settings.memory_trim_depth = "balanced".to_string();
+    }
+    settings.memory_skip_apps = settings
+        .memory_skip_apps
+        .iter()
+        .map(|item| {
+            let lower = item.trim().to_lowercase();
+            lower
+                .strip_suffix(".exe")
+                .unwrap_or(&lower)
+                .trim()
+                .to_string()
+        })
+        .filter(|item| !item.is_empty())
+        .collect();
+    settings.memory_skip_apps.sort();
+    settings.memory_skip_apps.dedup();
     settings.memory_low_percent = snap(
         settings.memory_low_percent,
         &[70, 75, 80, 85, 90],

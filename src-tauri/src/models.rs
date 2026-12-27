@@ -316,6 +316,10 @@ pub struct Settings {
     pub memory_adaptive_interval: bool,
     pub memory_trim_working_set: bool,
     pub memory_trim_scope: String,
+    /// 释放力度：gentle / balanced / deep，控制单次应用数量、冷却与目标回收量。
+    pub memory_trim_depth: String,
+    /// 是否启用趋势预测，在即将越过降档阈值时提前切换档位。
+    pub memory_predictive: bool,
     pub memory_idle_trim: bool,
     pub memory_drop_icons: bool,
     pub memory_pause_fullscreen: bool,
@@ -378,6 +382,8 @@ impl Default for Settings {
             memory_adaptive_interval: true,
             memory_trim_working_set: true,
             memory_trim_scope: "self".to_string(),
+            memory_trim_depth: "balanced".to_string(),
+            memory_predictive: true,
             memory_idle_trim: true,
             memory_drop_icons: true,
             memory_pause_fullscreen: true,

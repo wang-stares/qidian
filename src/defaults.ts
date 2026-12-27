@@ -154,6 +154,8 @@ export const DEFAULT_SETTINGS: Settings = {
   memoryAdaptiveInterval: true,
   memoryTrimWorkingSet: true,
   memoryTrimScope: "self",
+  memoryTrimDepth: "balanced",
+  memoryPredictive: true,
   memoryIdleTrim: true,
   memoryDropIcons: true,
   memoryPauseFullscreen: true,

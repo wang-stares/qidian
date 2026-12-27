@@ -60,9 +60,12 @@ import type {
   HotkeyStatusEntry,
   LaunchResult,
   LockedProcess,
+  MemoryCandidatePlan,
   MemoryLevel,
   MemoryMode,
+  MemoryPressureLevel,
   MemoryStatus,
+  MemoryTrimDepth,
   MemoryTrimScope,
   ModuleId,
   ModuleStatus,
@@ -327,6 +330,9 @@ interface UiState {
   memoryTop: ProcessGroup[] | null;
   memoryTopLoading: boolean;
   memoryTopError: string | null;
+  memoryCandidates: MemoryCandidatePlan | null;
+  memoryCandidatesLoading: boolean;
+  memoryCandidatesError: string | null;
   memorySqueezed: boolean;
   memorySamples: { at: number; used: number }[];
   cleanupScan: CleanupScan | null;
@@ -532,6 +538,9 @@ const state: UiState = {
   memoryTop: null,
   memoryTopLoading: false,
   memoryTopError: null,
+  memoryCandidates: null,
+  memoryCandidatesLoading: false,
+  memoryCandidatesError: null,
   memorySqueezed: false,
   memorySamples: [],
   cleanupScan: null,
@@ -3368,6 +3377,8 @@ async function uninstallModule(id: ModuleId): Promise<void> {
     if (id === "memory") {
       state.memoryStatus = null;
       state.memoryTop = null;
+      state.memoryCandidates = null;
+      state.memorySamples = [];
       state.memorySqueezed = false;
     }
     if (id === "cleanup") {
@@ -7934,6 +7945,57 @@ function memoryModeCard(mode: MemoryMode, glyphName: string, title: string, desc
   </button>`;
 }
 
+const MEMORY_PRESSURE_LABELS: Record<MemoryPressureLevel, string> = {
+  ample: "充裕",
+  balanced: "平稳",
+  strained: "偏高",
+  critical: "紧张",
+};
+
+const MEMORY_DEPTH_OPTIONS: { id: MemoryTrimDepth; label: string; hint: string }[] = [
+  { id: "gentle", label: "温和", hint: "最多 2 个应用 · 冷却 15 分钟" },
+  { id: "balanced", label: "均衡", hint: "最多 4 个应用 · 冷却 10 分钟" },
+  { id: "deep", label: "深度", hint: "最多 8 个应用 · 冷却 5 分钟" },
+];
+
+const MEMORY_TRIGGER_LABELS: Record<string, string> = {
+  manual: "手动固定",
+  emergency: "紧急低内存",
+  event_low: "系统低内存通知",
+  commit: "提交内存压力",
+  threshold: "达到降档阈值",
+  predictive: "趋势预测提前降档",
+  event_high: "系统恢复通知",
+  recovery: "压力恢复",
+  cooldown: "切换冷却中",
+  hold: "保持观察",
+  hidden: "窗口隐藏",
+  shown: "窗口显示",
+};
+
+function memoryPressureLabel(level: MemoryPressureLevel): string {
+  return MEMORY_PRESSURE_LABELS[level] ?? "平稳";
+}
+
+function memoryDepthLabel(depth: MemoryTrimDepth): string {
+  return MEMORY_DEPTH_OPTIONS.find((option) => option.id === depth)?.label ?? "均衡";
+}
+
+function memoryTriggerLabel(trigger: string): string {
+  return MEMORY_TRIGGER_LABELS[trigger] ?? trigger;
+}
+
+function memoryAppTitle(key: string): string {
+  const group = state.memoryTop?.find((item) => item.key === key);
+  if (group) return group.title;
+  if (!key) return "未知应用";
+  return key
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.slice(0, 1).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
 function memoryMetrics(): string {
   if (state.memoryError && !state.memoryStatus) {
     return perfState(`读取内存状态失败：${state.memoryError}`, true, "memory-refresh");
@@ -7943,7 +8005,7 @@ function memoryMetrics(): string {
   }
   const status = state.memoryStatus;
   const used = Math.max(0, Math.min(100, status.systemUsedPercent));
-  const pressure = used >= 90 ? "紧张" : used >= 80 ? "偏高" : used >= 60 ? "正常" : "充足";
+  const pressureLabel = memoryPressureLabel(status.pressureLevel);
   const last = status.lastAction;
   const powerLabel =
     status.powerSource === "battery"
@@ -7974,7 +8036,7 @@ function memoryMetrics(): string {
       <div class="perf-metric-head">${icon("cpu")}系统内存<strong>${used}%</strong></div>
       <div class="perf-metric-value">${formatBytes(status.systemAvailBytes)} 可用</div>
       <div class="perf-meter"><span style="width:${used}%" class="${meterTone(used)}"></span></div>
-      <div class="perf-metric-sub">共 ${formatBytes(status.systemTotalBytes)} · 压力${pressure} · ${powerLabel}</div>
+      <div class="perf-metric-sub">共 ${formatBytes(status.systemTotalBytes)} · 压力${pressureLabel} ${status.pressureScore} · ${powerLabel}</div>
     </div>
     <div class="perf-metric">
       <div class="perf-metric-head">${icon("hard-drive")}启点占用<strong>工作集</strong></div>
@@ -8014,47 +8076,174 @@ function memoryMetrics(): string {
         status.idleTrim ? "已开启" : "已关闭"
       }</strong></div>
       <div class="perf-metric-value">${idleText}</div>
-      <div class="perf-metric-sub">离开 5 分钟后，内存 ≥60% 自动释放一次</div>
+      <div class="perf-metric-sub">离开 5 分钟后，压力指数 ≥35 或使用率 ≥60% 时释放</div>
     </div>
   </div>`;
 }
 
+function memoryPressureCard(): string {
+  const status = state.memoryStatus;
+  if (!status) return "";
+  const score = Math.max(0, Math.min(100, status.pressureScore));
+  const level = status.pressureLevel;
+  const radius = 44;
+  const circumference = 2 * Math.PI * radius;
+  const dash = (score / 100) * circumference;
+  const components = status.pressureComponents;
+  const factors = [
+    { label: "阈值位置", weight: "62%", value: components.threshold, max: 100, text: `${components.threshold}` },
+    { label: "绝对使用率", weight: "14%", value: components.absolute, max: 100, text: `${components.absolute}` },
+    { label: "安全余量", weight: "12%", value: components.headroom, max: 100, text: `${components.headroom}` },
+    { label: "提交内存", weight: "12%", value: components.commit, max: 100, text: `${components.commit}` },
+    { label: "趋势加分", weight: "+12", value: components.trend, max: 12, text: `+${components.trend}` },
+  ];
+  const factorRows = factors
+    .map(
+      (factor) => `<div class="mem-factor">
+        <span class="mem-factor-label">${factor.label}<small>${factor.weight}</small></span>
+        <span class="mem-factor-bar"><i style="width:${Math.max(0, Math.min(100, (factor.value / factor.max) * 100)).toFixed(1)}%"></i></span>
+        <span class="mem-factor-value">${factor.text}</span>
+      </div>`,
+    )
+    .join("");
+  const trendLabel =
+    status.trend === "rising"
+      ? `上升 +${status.trendSlopePerMin.toFixed(1)}%/分`
+      : status.trend === "falling"
+        ? `下降 ${status.trendSlopePerMin.toFixed(1)}%/分`
+        : "趋势平稳";
+  const forecastText = status.predictive
+    ? `预计 ${status.forecastHorizonSec} 秒后 ${status.forecastUsedPercent}%（拟合 ${status.trendConfidence}%）`
+    : "趋势预测已关闭";
+  return `<div class="settings-card mem-hero is-${level}">
+    <div class="mem-gauge" role="img" aria-label="内存压力指数 ${score}，${memoryPressureLabel(level)}">
+      <svg viewBox="0 0 120 120">
+        <circle class="mem-gauge-track" cx="60" cy="60" r="${radius}" />
+        <circle class="mem-gauge-arc" cx="60" cy="60" r="${radius}" stroke-dasharray="${dash.toFixed(2)} ${circumference.toFixed(2)}" transform="rotate(-90 60 60)" />
+        <text class="mem-gauge-score" x="60" y="59" text-anchor="middle">${score}</text>
+        <text class="mem-gauge-unit" x="60" y="75" text-anchor="middle">压力指数</text>
+      </svg>
+      <span class="mem-level-badge is-${level}">${memoryPressureLabel(level)}</span>
+    </div>
+    <div class="mem-hero-main">
+      <div class="mem-hero-head">
+        <div>
+          <strong>多因子内存压力</strong>
+          <small>${trendLabel} · ${forecastText} · 下次评估约 ${status.effectiveIntervalSec} 秒后</small>
+        </div>
+        <span class="mem-hero-flag${status.trendGuard ? " is-on" : ""}">${status.trendGuard ? "已触发趋势提前降档" : status.canRecover ? "已满足恢复条件" : "持续评估中"}</span>
+      </div>
+      <div class="mem-factors">${factorRows}</div>
+    </div>
+  </div>`;
+}
+
+function memoryDecisionCard(): string {
+  const status = state.memoryStatus;
+  if (!status) return "";
+  const decision = status.decision;
+  const cooldown = decision?.blockedByCooldown
+    ? ` · 冷却剩余 ${decision.cooldownRemainingSec} 秒`
+    : "";
+  const decisionLine = decision
+    ? `<div class="mem-decision-current">
+        <span class="mem-trigger-badge">${escapeHtml(memoryTriggerLabel(decision.trigger))}</span>
+        <div class="mem-decision-copy">
+          <strong>${escapeHtml(decision.summary)}</strong>
+          <small>目标 ${decision.targetLevel === "low" ? "低占用" : "正常"}档位 · ${
+            decision.changed ? "本次已调整" : "本次未调整"
+          }${cooldown} · 下次评估约 ${decision.nextIntervalSec} 秒后 · ${new Date(decision.at).toLocaleTimeString("zh-CN", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          })}</small>
+        </div>
+      </div>`
+    : `<div class="mem-decision-current is-empty"><div class="mem-decision-copy"><strong>等待下一次策略判定</strong><small>触发检查后会记录判定原因、目标档位与下次评估间隔。</small></div></div>`;
+  return `<div class="settings-card mem-decision">
+    <div class="mem-history-head">算法判定<span>阈值降档 ${status.effectiveLowPercent}% · 恢复 ${status.effectiveRecoverPercent}% · 安全余量 ${formatBytes(status.reserveBytes)}</span></div>
+    ${decisionLine}
+    <ul class="mem-algo-list">
+      <li><strong>压力指数</strong> = 阈值位置 62% + 绝对使用率 14% + 安全余量 12% + 提交内存 12% + 上升趋势加分（最多 12）。</li>
+      <li><strong>趋势预测</strong>：最近 5 分钟采样做线性回归；拟合可信（置信度 ≥35%）且预测 60 秒内越过降档阈值时提前降档。</li>
+      <li><strong>滞回恢复</strong>：使用率回到恢复阈值以下、紧急低内存与提交压力解除，且压力指数 ≤30 才恢复，避免来回切换。</li>
+      <li><strong>自适应与冷却</strong>：压力紧张时每 15 秒评估，偏高 30 秒，平稳 30–60 秒，充裕 120–300 秒；定时切换 15 秒起指数退避，最长 4 分钟。</li>
+    </ul>
+  </div>`;
+}
+
 function memoryTrendCard(): string {
-  const samples = state.memorySamples;
+  const status = state.memoryStatus;
+  const backendSeries = status?.series ?? [];
+  const samples: { at: number; used: number }[] =
+    backendSeries.length >= 2
+      ? backendSeries.map((sample) => ({ at: sample.at, used: sample.used }))
+      : state.memorySamples;
   if (samples.length < 2) {
     return `<div class="mem-trend">
-      <div class="mem-trend-head">内存趋势<span>刷新后开始采样</span></div>
+      <div class="mem-trend-head">内存趋势与预测<span>刷新后开始采样</span></div>
       <div class="mem-trend-empty">刷新一次或等待自动调节，就能看到使用率变化</div>
     </div>`;
   }
   const width = 360;
-  const height = 52;
-  const pad = 4;
+  const height = 68;
+  const pad = 5;
   const values = samples.map((sample) => sample.used);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = Math.max(1, max - min);
+  const low = status?.effectiveLowPercent;
+  const recover = status?.effectiveRecoverPercent;
+  let minVal = Math.min(...values);
+  let maxVal = Math.max(...values);
+  if (low !== undefined) maxVal = Math.max(maxVal, low);
+  if (recover !== undefined) minVal = Math.min(minVal, recover);
+  if (low !== undefined && recover !== undefined) minVal = Math.min(minVal, recover);
+  const lo = Math.max(0, Math.floor(minVal - 4));
+  const hi = Math.min(100, Math.ceil(maxVal + 4));
+  const span = Math.max(1, hi - lo);
+  const yFor = (used: number): number =>
+    height - pad - (Math.max(0, Math.min(100, used - lo)) / span) * (height - pad * 2);
   const step = (width - pad * 2) / (samples.length - 1);
   const points = samples.map((sample, index) => {
     const x = pad + index * step;
-    const y = height - pad - ((sample.used - min) / span) * (height - pad * 2);
+    const y = yFor(sample.used);
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
   const last = samples[samples.length - 1];
+  const lowY = low !== undefined && low >= lo && low <= hi ? yFor(low) : null;
+  const recoverY = recover !== undefined && recover >= lo && recover <= hi ? yFor(recover) : null;
+  const thresholdLines = [
+    lowY !== null
+      ? `<line class="mem-trend-threshold is-low" x1="${pad}" x2="${width - pad}" y1="${lowY.toFixed(1)}" y2="${lowY.toFixed(1)}" />`
+      : "",
+    recoverY !== null
+      ? `<line class="mem-trend-threshold is-recover" x1="${pad}" x2="${width - pad}" y1="${recoverY.toFixed(1)}" y2="${recoverY.toFixed(1)}" />`
+      : "",
+  ].join("");
+  const trendText = status
+    ? status.trend === "rising"
+      ? `上升 +${status.trendSlopePerMin.toFixed(1)}%/分`
+      : status.trend === "falling"
+        ? `下降 ${status.trendSlopePerMin.toFixed(1)}%/分`
+        : "趋势平稳"
+    : "";
+  const sourceText = backendSeries.length >= 2 ? "后台采样" : "本次采样";
+  const legend =
+    low !== undefined || recover !== undefined
+      ? `<span class="mem-trend-legend">${
+          low !== undefined ? `<i class="is-low"></i>降档 ${low}%` : ""
+        }${recover !== undefined ? `<i class="is-recover"></i>恢复 ${recover}%` : ""}</span>`
+      : "";
   return `<div class="mem-trend">
-    <div class="mem-trend-head">内存趋势<span>最近 ${samples.length} 次采样 · 最高 ${max}% · 最低 ${min}%</span></div>
+    <div class="mem-trend-head">内存趋势与预测<span>${sourceText} · 最近 ${samples.length} 个点${trendText ? ` · ${trendText}` : ""}</span></div>
     <svg class="mem-trend-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="内存使用率趋势">
+      ${thresholdLines}
       <polygon class="mem-trend-area" points="${pad},${height - pad} ${points.join(" ")} ${width - pad},${height - pad}" />
       <polyline class="mem-trend-line" points="${points.join(" ")}" />
-      <circle class="mem-trend-dot" cx="${(pad + (samples.length - 1) * step).toFixed(1)}" cy="${
-        height - pad - ((last.used - min) / span) * (height - pad * 2)
-      }" r="2.6" />
+      <circle class="mem-trend-dot" cx="${(pad + (samples.length - 1) * step).toFixed(1)}" cy="${yFor(last.used).toFixed(1)}" r="2.8" />
     </svg>
-    <div class="mem-trend-foot">最新 ${last.used}% · ${new Date(last.at).toLocaleTimeString("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    })}</div>
+    <div class="mem-trend-foot">
+      <span>最新 ${last.used}%${status ? ` · 平滑 ${status.smoothedUsedPercent}% · 预测 ${status.forecastUsedPercent}%（${status.forecastHorizonSec} 秒，拟合 ${status.trendConfidence}%）` : ""}</span>
+      ${legend}
+    </div>
   </div>`;
 }
 
@@ -8089,11 +8278,11 @@ function memoryThresholdCard(): string {
       <div class="setting-control"><button class="ghost-btn" data-settings-action="memory-recommend" data-focus-key="memory-recommend">使用推荐值</button></div>
     </div>
     <div class="setting-row">
-      <div class="setting-copy"><div class="setting-title">降档阈值</div><div class="setting-desc">系统内存使用率达到该值时，启点切到低占用。</div></div>
+      <div class="setting-copy"><div class="setting-title">降档阈值</div><div class="setting-desc">系统内存使用率达到该值时，启点切到低占用；紧急低内存、提交压力与可信的趋势预测可提前触发。</div></div>
       <div class="setting-control"><div class="chips">${chips("memory-low", lowOptions, state.settings.memoryLowPercent, "%")}</div></div>
     </div>
     <div class="setting-row">
-      <div class="setting-copy"><div class="setting-title">恢复阈值</div><div class="setting-desc">内存回落到该值以下后恢复正常档位，两个阈值会保留间隔避免反复切换。</div></div>
+      <div class="setting-copy"><div class="setting-title">恢复阈值</div><div class="setting-desc">内存回落到该值以下且压力指数回落、安全余量达标后恢复正常档位，两个阈值保留间隔避免反复切换。</div></div>
       <div class="setting-control"><div class="chips">${chips("memory-recover", recoverOptions, state.settings.memoryRecoverPercent, "%")}</div></div>
     </div>`;
   const smartRows = `<div class="setting-row">
@@ -8121,7 +8310,7 @@ function memoryThresholdCard(): string {
           <div class="setting-row">
             <div class="setting-copy"><div class="setting-title">自适应检查间隔</div><div class="setting-desc">${
               state.settings.memoryAdaptiveInterval
-                ? `压力高时缩短到 15 秒，压力低时拉长到 120 秒；当前实际约 ${
+                ? `按压力档位动态调整：紧张 15 秒、偏高 30 秒、平稳 30–60 秒、充裕 120–300 秒；当前实际约 ${
                     state.memoryStatus?.effectiveIntervalSec ?? state.settings.memoryIntervalSec
                   } 秒。`
                 : "固定按上面选择的间隔检查，不随压力变化。"
@@ -8164,19 +8353,159 @@ function memoryHistoryCard(): string {
     </div>`;
   }
   const rows = history
-    .slice(0, 5)
+    .slice(0, 6)
     .map(
       (action) => `<div class="mem-event">
         <span class="mem-event-dot${action.level === "low" ? " is-low" : ""}"></span>
         <div class="mem-event-copy"><strong>${escapeHtml(action.reason)}</strong><small>${
           action.level === "low" ? "切到低占用" : "恢复正常"
-        }${action.releasedBytes > 0 ? ` · 释放 ${formatBytes(action.releasedBytes)}` : " · 未释放工作集"}</small></div>
+        }${action.releasedBytes > 0 ? ` · 释放 ${formatBytes(action.releasedBytes)}` : " · 未释放工作集"}${
+          action.detail ? ` · ${escapeHtml(action.detail)}` : ""
+        }</small></div>
       </div>`,
     )
     .join("");
   return `<div class="settings-card mem-history">
-    <div class="mem-history-head">调节记录<span>本次运行 · 最近 ${history.length} 条</span></div>
+    <div class="mem-history-head">调节记录<span>本次运行 · 最近 ${Math.min(history.length, 6)} 条</span></div>
     ${rows}
+  </div>`;
+}
+
+function memoryTrimReportCard(): string {
+  const report = state.memoryStatus?.lastTrim;
+  if (!report) {
+    return `<div class="settings-card mem-history">
+      <div class="mem-history-head">上次释放报告<span>暂无</span></div>
+      <div class="mem-event"><div class="mem-event-copy"><strong>还没有释放报告</strong><small>手动释放或自动触发后，会记录选中应用、跳过原因与实际回收量。</small></div></div>
+    </div>`;
+  }
+  const scopeLabel =
+    report.scope === "system" ? "全部应用" : report.scope === "app" ? "单应用" : "仅启点";
+  const items = report.items
+    .slice(0, 8)
+    .map(
+      (item) => `<div class="mem-app-row">
+        <span class="mem-app-icon">${escapeHtml(memoryAppTitle(item.app).slice(0, 1).toUpperCase())}</span>
+        <div class="mem-app-copy"><strong>${escapeHtml(memoryAppTitle(item.app))}</strong><small>${
+          item.processes
+        } 个进程 · ${formatBytes(item.beforeBytes)} → ${formatBytes(item.afterBytes)}${
+          item.priority > 0 ? ` · 优先级 ${item.priority}` : ""
+        }</small></div>
+        <span class="mem-app-size is-freed">+${formatBytes(item.freedBytes)}</span>
+      </div>`,
+    )
+    .join("");
+  const more =
+    report.items.length > 8
+      ? `<div class="mem-report-more">另有 ${report.items.length - 8} 个应用未展开</div>`
+      : "";
+  return `<div class="settings-card mem-report">
+    <div class="mem-history-head">上次释放报告<span>${escapeHtml(report.source)} · ${scopeLabel} · ${memoryDepthLabel(
+      report.depth,
+    )}力度 · ${new Date(report.at).toLocaleTimeString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    })}</span></div>
+    ${
+      report.limitedReason
+        ? `<div class="mem-report-note">${icon("info")}<span>${escapeHtml(report.limitedReason)}</span></div>`
+        : ""
+    }
+    <div class="mem-report-grid">
+      <div><span>实际回收</span><strong>${formatBytes(report.reclaimedBytes)}</strong><small>${
+        report.expectedBytes > 0 ? `预计 ${formatBytes(report.expectedBytes)}` : "仅启点/单应用"
+      }</small></div>
+      <div><span>选中应用</span><strong>${report.selectedApps} / ${report.budgetApps}</strong><small>目标 ${formatBytes(
+        report.targetBytes,
+      )}</small></div>
+      <div><span>已收缩</span><strong>${report.trimmedApps} 应用</strong><small>${report.trimmedProcesses} 个进程 · 失败 ${report.failedProcesses}</small></div>
+      <div><span>扫描与跳过</span><strong>${report.scannedApps} 个应用</strong><small>保护 ${report.skippedProtected} · 冷却 ${report.skippedCooldown} · 过小 ${report.skippedSmall}</small></div>
+    </div>
+    <div class="mem-report-meta">启点自身 ${formatBytes(report.selfBytes)} · 其它应用 ${formatBytes(
+      report.systemBytes,
+    )} · 合格候选 ${report.eligibleApps} · 耗时 ${report.durationMs} ms</div>
+    ${items || `<div class="mem-event"><div class="mem-event-copy"><strong>本次没有收缩可记录的应用</strong><small>候选可能都在保护名单、冷却中，或工作集已经处于低位。</small></div></div>`}
+    ${more}
+  </div>`;
+}
+
+function memoryCandidatesCard(): string {
+  if (state.memoryCandidatesError && !state.memoryCandidates) {
+    return `<div class="settings-card mem-history">
+      <div class="mem-history-head">释放优先级与候选计划<span>读取失败</span></div>
+      <div class="mem-event"><div class="mem-event-copy"><strong>暂时算不出候选优先级</strong><small>${escapeHtml(
+        state.memoryCandidatesError,
+      )}</small></div></div>
+    </div>`;
+  }
+  const plan = state.memoryCandidates;
+  if (!plan) {
+    return `<div class="settings-card mem-history">
+      <div class="mem-history-head">释放优先级与候选计划<span>${
+        state.memoryCandidatesLoading ? "评分中…" : "暂无数据"
+      }</span></div>
+    </div>`;
+  }
+  const rows = plan.candidates
+    .slice(0, 8)
+    .map((candidate, index) => {
+      const group = state.memoryTop?.find((item) => item.key === candidate.key);
+      const title = group?.title ?? memoryAppTitle(candidate.key);
+      const guarded = candidate.protected;
+      const canTrim = Boolean(group) && !group?.protectedGroup && !state.memoryTrimBusy;
+      const flags = [
+        candidate.selected ? `<span class="mem-pill is-selected">计划选中</span>` : "",
+        candidate.protected ? `<span class="mem-pill is-protected">保护名单</span>` : "",
+        candidate.inCooldown
+          ? `<span class="mem-pill">冷却 ${candidate.cooldownRemainingSec}s</span>`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("");
+      const key = escapeHtml(candidate.key);
+      return `<div class="mem-candidate-row${candidate.selected ? " is-selected" : ""}${
+        candidate.protected ? " is-protected" : ""
+      }">
+        <span class="mem-candidate-rank">${index + 1}</span>
+        <span class="mem-app-icon">${escapeHtml(title.slice(0, 1).toUpperCase())}</span>
+        <div class="mem-app-copy">
+          <strong>${escapeHtml(title)}${flags}</strong>
+          <small>${candidate.processes} 个进程 · 工作集 ${formatBytes(
+            candidate.workingSetBytes,
+          )} · 预计可回收 ${formatBytes(candidate.reclaimableBytes)}（回收率 ${
+            candidate.predictedYieldPercent
+          }%）</small>
+        </div>
+        <div class="mem-priority">
+          <span class="mem-priority-value">${candidate.priority}</span>
+          <span class="mem-priority-bar"><i style="width:${candidate.priority}%"></i></span>
+        </div>
+        <div class="mem-app-actions">
+          <button class="mem-app-btn" data-settings-action="memory-app-trim" data-value="${key}" data-focus-key="memory-candidate-trim-${key}" title="只收缩该应用工作集，不结束应用"${
+            canTrim ? "" : " disabled"
+          }>释放</button>
+          <button class="mem-app-btn is-icon${guarded ? " is-on" : ""}" data-settings-action="memory-skip-key" data-value="${key}" data-focus-key="memory-candidate-skip-${key}" aria-pressed="${guarded}" aria-label="${
+            guarded ? "从释放保护名单移除" : "加入释放保护名单"
+          }" title="${
+            guarded ? "从释放保护名单移除" : "加入释放保护名单：自动批量释放会跳过"
+          }">${icon("shield")}</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+  return `<div class="settings-card mem-candidates">
+    <div class="mem-history-head">释放优先级与候选计划<span>${memoryDepthLabel(
+      plan.depth,
+    )}力度 · 计划 ${plan.selectedCount}/${plan.maxApps} 个应用 · 目标 ${formatBytes(
+      plan.targetBytes,
+    )} · 预计回收 ${formatBytes(plan.estimatedReclaimBytes)}</span></div>
+    <div class="mem-candidates-note">评分 = 工作集规模 60% + 历史回收率 30% + 冷却新鲜度 10%；自动释放按优先级选取，达到数量或目标回收量即停止，同一应用冷却 ${plan.cooldownSec} 秒。</div>
+    ${
+      rows ||
+      `<div class="mem-event"><div class="mem-event-copy"><strong>当前没有可评分的应用</strong><small>受保护进程、前台进程与 pid ≤ 4 的系统进程不会进入候选。</small></div></div>`
+    }
+    <div class="mem-top-foot"><span>仅收缩工作集，不结束应用 · 盾牌 = 自动批量释放跳过</span></div>
   </div>`;
 }
 
@@ -8263,57 +8592,74 @@ function memorySkipCard(): string {
 function memoryPanel(): string {
   const trim = state.settings.memoryTrimWorkingSet;
   const trimScope = state.settings.memoryTrimScope;
-  const pressure = state.memoryStatus?.systemUsedPercent ?? 0;
-  const paused = state.memoryStatus?.fullscreenPaused ?? false;
-  const emergency = state.memoryStatus?.emergencyLow ?? false;
+  const status = state.memoryStatus;
+  const paused = status?.fullscreenPaused ?? false;
+  const emergency = status?.emergencyLow ?? false;
   const emergencyAlert = emergency
     ? `<div class="mem-alert">${icon("info")}<span>可用内存已低于安全线，启点已强制进入低占用；恢复到安全线以上后自动解除。</span></div>`
     : "";
-  const commitAlert = state.memoryStatus?.commitPressure
+  const commitAlert = status?.commitPressure
     ? `<div class="mem-alert">${icon("info")}<span>提交内存接近上限（${
-        state.memoryStatus.systemCommitUsedPercent
+        status.systemCommitUsedPercent
       }%），页面文件也快用满；建议关闭占用高的应用或调大虚拟内存。</span>${backgroundAction(
         "ghost-btn",
         "查看应用",
       )}</div>`
     : "";
   const alert =
-    pressure >= 80
-      ? `<div class="mem-alert">${icon("info")}<span>系统内存压力${pressure >= 90 ? "紧张" : "偏高"}，已用 ${pressure}%。可以先处理占用最高的应用。</span>${backgroundAction("ghost-btn", "查看应用")}</div>`
+    status &&
+    !emergency &&
+    !status.commitPressure &&
+    (status.pressureLevel === "critical" || status.pressureLevel === "strained")
+      ? `<div class="mem-alert">${icon("info")}<span>内存压力${memoryPressureLabel(
+          status.pressureLevel,
+        )}（指数 ${status.pressureScore}），已用 ${status.systemUsedPercent}%，当前可用 ${formatBytes(
+          status.systemAvailBytes,
+        )}。可以先处理占用最高的应用。</span>${backgroundAction("ghost-btn", "查看应用")}</div>`
+      : "";
+  const guardAlert =
+    status?.trendGuard
+      ? `<div class="mem-alert mem-alert-trend">${icon("arrow-up")}<span>内存使用呈上升趋势（+${status.trendSlopePerMin.toFixed(
+          1,
+        )}%/分，拟合 ${status.trendConfidence}%），预计 ${status.forecastHorizonSec} 秒后约 ${status.forecastUsedPercent}%，已达降档阈值 ${status.effectiveLowPercent}%；已提前评估低占用档位。</span></div>`
       : "";
   const pauseAlert = paused
     ? `<div class="mem-alert">${icon("eye-off")}<span>检测到全屏应用，后台释放与图标缓存清理已暂停；退出全屏后自动恢复。</span></div>`
     : "";
   const powerNote =
-    state.memoryStatus?.powerSource === "battery" && state.memoryStatus.powerAware
-      ? `<div class="mem-power">${icon("power")}<span>电池供电，降档阈值临时下调为 ${state.memoryStatus.effectiveLowPercent}%，恢复阈值 ${state.memoryStatus.effectiveRecoverPercent}%。</span></div>`
+    status?.powerSource === "battery" && status.powerAware
+      ? `<div class="mem-power">${icon("power")}<span>电池供电，降档阈值临时下调为 ${status.effectiveLowPercent}%，恢复阈值 ${status.effectiveRecoverPercent}%。</span></div>`
       : "";
+  const depth = state.settings.memoryTrimDepth;
+  const predictive = state.settings.memoryPredictive;
   return `<div class="settings-section">
     <div class="perf-head">
       <div>
         <h3 class="settings-section-title">内存动态管理</h3>
-        <p class="background-lead">默认只调节启点自身；选择“全部应用”时会释放其它程序的空闲工作集，不结束应用。</p>
+        <p class="background-lead">默认只调节启点自身；选择“全部应用”时会按压力评分、候选优先级与力度预算，释放其它程序的空闲工作集，不结束应用。</p>
       </div>
       <button class="ghost-btn" data-settings-action="memory-refresh" data-focus-key="memory-refresh"${
         state.memoryLoading ? " disabled" : ""
       }>${icon("refresh")}刷新</button>
     </div>
+    ${memoryPressureCard()}
     ${memoryMetrics()}
     ${memoryTrendCard()}
     ${
-      state.memoryStatus
+      status
         ? `<div class="mem-summary"><span class="mem-summary-dot"></span>累计释放 ${formatBytes(
-            state.memoryStatus.totalReleasedBytes,
-          )} · 今日释放 ${formatBytes(state.memoryStatus.todayReleasedBytes)}（调节 ${
-            state.memoryStatus.todayAdjustCount
-          } 次）· 今日峰值 ${state.memoryStatus.todayPeakPercent}% · 最低可用 ${formatBytes(
-            state.memoryStatus.todayMinAvailBytes,
+            status.totalReleasedBytes,
+          )} · 今日释放 ${formatBytes(status.todayReleasedBytes)}（调节 ${
+            status.todayAdjustCount
+          } 次）· 今日峰值 ${status.todayPeakPercent}% · 最低可用 ${formatBytes(
+            status.todayMinAvailBytes,
           )}</div>`
         : ""
     }
     ${emergencyAlert}
     ${commitAlert}
     ${alert}
+    ${guardAlert}
     ${pauseAlert}
     ${powerNote}
     <div class="settings-card">
@@ -8324,9 +8670,10 @@ function memoryPanel(): string {
       </div>
     </div>
     ${state.settings.memoryMode === "manual" ? memoryManualCard() : memoryThresholdCard()}
+    ${memoryDecisionCard()}
     <div class="settings-card">
       <div class="setting-row">
-        <div class="setting-copy"><div class="setting-title">隐藏或低内存时释放工作集</div><div class="setting-desc">窗口隐藏或内存紧张时调用 EmptyWorkingSet，按下面的释放范围执行；重新打开时可能多一次载入。</div></div>
+        <div class="setting-copy"><div class="setting-title">隐藏或低内存时释放工作集</div><div class="setting-desc">窗口隐藏或内存紧张时调用 EmptyWorkingSet，按下面的释放范围、力度与候选评分执行；重新打开时可能多一次载入。</div></div>
         <div class="setting-control"><button class="switch" role="switch" aria-checked="${trim}" aria-label="隐藏或低内存时释放工作集，当前${
           trim ? "已开启" : "已关闭"
         }" data-settings-action="memory-trim-toggle" data-focus-key="memory-trim-toggle"></button></div>
@@ -8339,7 +8686,20 @@ function memoryPanel(): string {
         </div></div>
       </div>
       <div class="setting-row">
-        <div class="setting-copy"><div class="setting-title">空闲时自动释放</div><div class="setting-desc">键鼠 5 分钟无操作且内存使用率 ≥60% 时，按释放范围执行一次，最多每 10 分钟一次；全屏时跳过。</div></div>
+        <div class="setting-copy"><div class="setting-title">释放力度</div><div class="setting-desc">控制单次批量释放的应用数量上限、同一应用冷却时间与目标回收量。力度越深覆盖越多，但更多应用需要重新载入。</div></div>
+        <div class="setting-control"><div class="chips">${MEMORY_DEPTH_OPTIONS.map(
+          (option) =>
+            `<button class="chip${depth === option.id ? " is-active" : ""}" data-settings-action="memory-depth" data-value="${option.id}" data-focus-key="memory-depth-${option.id}" title="${option.hint}">${option.label}</button>`,
+        ).join("")}</div></div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy"><div class="setting-title">趋势预测提前降档</div><div class="setting-desc">根据最近 5 分钟采样做线性回归；当预测 60 秒内将越过降档阈值且拟合可信时提前进入低占用，并增加压力评分中的趋势分。</div></div>
+        <div class="setting-control"><button class="switch" role="switch" aria-checked="${predictive}" aria-label="趋势预测提前降档，当前${
+          predictive ? "已开启" : "已关闭"
+        }" data-settings-action="memory-predictive-toggle" data-focus-key="memory-predictive-toggle"></button></div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy"><div class="setting-title">空闲时自动释放</div><div class="setting-desc">键鼠 5 分钟无操作，且压力指数 ≥35 或使用率 ≥60% 时，按释放范围与力度执行一次，最多每 10 分钟一次；全屏时跳过。</div></div>
         <div class="setting-control"><button class="switch" role="switch" aria-checked="${
           state.settings.memoryIdleTrim
         }" aria-label="空闲时自动释放，当前${
@@ -8372,6 +8732,7 @@ function memoryPanel(): string {
       </div>
     </div>
     ${memorySkipCard()}
+    ${memoryCandidatesCard()}
     ${memoryHistoryCard()}
     ${memoryTopCard()}
     <div class="boot-actions">
@@ -8382,7 +8743,8 @@ function memoryPanel(): string {
         state.memoryTrimBusy ? " disabled" : ""
       }>${state.memoryTrimBusy ? "正在释放…" : "释放一次内存"}</button>
     </div>
-    <div class="background-note">${icon("info")}<span>“释放一次内存”只收缩进程工作集，不会关闭应用；上方列表里的“释放”只作用于该应用，盾牌把它加入保护名单后批量释放会跳过。系统级深度清理（待机列表、已修改页面）已移动到「系统优化」插件。自动模式由 Windows 低内存/恢复通知触发，低内存通知会直接降档，恢复通知会直接尝试回升，不依赖使用率是否刚好越过阈值；定时检查的档位切换至少间隔 15 秒，系统通知不受冷却影响。提交内存接近上限时也会直接降档。释放范围默认仅启点，选择全部应用后会影响其它程序的下次载入速度。窗口隐藏时还会挂起 WebView2，显示前自动恢复。今日峰值与最低可用每分钟落盘一次，只保存在本机。</span></div>
+    ${memoryTrimReportCard()}
+    <div class="background-note">${icon("info")}<span>“释放一次内存”只收缩进程工作集，不会关闭应用；释放优先级由工作集规模、历史回收率与冷却新鲜度计算，并按“温和 / 均衡 / 深度”限制应用数量与目标回收量。上方列表里的“释放”只作用于该应用，盾牌把它加入保护名单后自动批量释放会跳过。系统级深度清理（待机列表、已修改页面）已移动到「系统优化」插件。自动模式由 Windows 低内存/恢复通知触发，低内存通知会直接降档，恢复通知会尝试回升；定时检查切换带 15 秒起步的指数退避冷却，紧急低内存与提交压力不受冷却限制。压力指数综合阈值位置、绝对使用率、可用余量、提交内存与趋势；开启预测后，60 秒内将越过降档阈值且拟合可信时会提前降档。释放范围默认仅启点，选择全部应用后会影响其它程序的下次载入速度。窗口隐藏时还会挂起 WebView2，显示前自动恢复。今日峰值与最低可用每分钟落盘一次，只保存在本机。</span></div>
   </div>`;
 }
 
@@ -8408,7 +8770,10 @@ async function loadMemoryStatus(forceTop = false): Promise<void> {
   refreshActive();
   try {
     setMemoryStatus(await api.memoryStatus());
-    if (forceTop || !state.memoryTop) void loadMemoryTop();
+    const tasks: Promise<void>[] = [];
+    if (forceTop || !state.memoryTop) tasks.push(loadMemoryTop());
+    if (forceTop || !state.memoryCandidates) tasks.push(loadMemoryCandidates());
+    if (tasks.length) await Promise.all(tasks);
   } catch (error) {
     state.memoryError = String(error);
   } finally {
@@ -8426,12 +8791,34 @@ async function loadMemoryTop(): Promise<void> {
     const items = await api.listProcesses();
     state.memoryTop = buildProcessGroups(items)
       .sort((a, b) => b.memoryBytes - a.memoryBytes)
-      .slice(0, 4);
+      .slice(0, 120);
   } catch (error) {
     state.memoryTopError = String(error);
   } finally {
     state.memoryTopLoading = false;
     refreshActive();
+  }
+}
+
+let memoryCandidatesSeq = 0;
+
+async function loadMemoryCandidates(): Promise<void> {
+  const seq = ++memoryCandidatesSeq;
+  state.memoryCandidatesLoading = true;
+  state.memoryCandidatesError = null;
+  refreshActive();
+  try {
+    const plan = await api.memoryCandidates();
+    if (seq !== memoryCandidatesSeq) return;
+    state.memoryCandidates = plan;
+  } catch (error) {
+    if (seq !== memoryCandidatesSeq) return;
+    state.memoryCandidatesError = String(error);
+  } finally {
+    if (seq === memoryCandidatesSeq) {
+      state.memoryCandidatesLoading = false;
+      refreshActive();
+    }
   }
 }
 
@@ -8464,6 +8851,7 @@ function patchMemory(patch: Partial<Settings>): void {
     } catch (error) {
       state.memoryError = String(error);
     }
+    void loadMemoryCandidates();
     refreshActive();
   });
 }
@@ -8501,6 +8889,8 @@ async function trimMemoryNow(): Promise<void> {
       freed > 0 ? `已释放 ${formatBytes(freed)} 工作集` : "工作集已在低位，本次没有可释放的部分",
       "success",
     );
+    void loadMemoryTop();
+    void loadMemoryCandidates();
   } catch (error) {
     showToast(`释放内存失败：${String(error)}`, "error");
   } finally {
@@ -8528,6 +8918,7 @@ async function trimMemoryApp(group: ProcessGroup): Promise<void> {
       freed > 0 ? "success" : "info",
     );
     void loadMemoryTop();
+    void loadMemoryCandidates();
   } catch (error) {
     showToast(`释放 ${group.title} 失败：${String(error)}`, "error");
   } finally {
@@ -8565,6 +8956,21 @@ function removeSkipKey(key: string): void {
   if (!key) return;
   const next = (state.settings.memorySkipApps ?? []).filter((item) => item !== key);
   patchMemory({ memorySkipApps: next });
+}
+
+function toggleSkipKey(key: string): void {
+  if (!key) return;
+  const current = state.settings.memorySkipApps ?? [];
+  const guarded = current.includes(key);
+  const next = guarded ? current.filter((item) => item !== key) : [...current, key];
+  patchMemory({ memorySkipApps: next });
+  const title = memoryAppTitle(key);
+  showToast(
+    guarded
+      ? `已把 ${title} 移出释放保护名单`
+      : `已保护 ${title}：「全部应用」与空闲释放会跳过它`,
+    "info",
+  );
 }
 
 async function purgeMemorySystem(): Promise<void> {
@@ -9826,6 +10232,20 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       return;
     case "memory-adaptive-toggle":
       patchMemory({ memoryAdaptiveInterval: !state.settings.memoryAdaptiveInterval });
+      return;
+    case "memory-depth": {
+      const depth = actionEl.dataset.value as MemoryTrimDepth | undefined;
+      if (depth === "gentle" || depth === "balanced" || depth === "deep") {
+        patchMemory({ memoryTrimDepth: depth });
+        showToast(`释放力度已改为${memoryDepthLabel(depth)}`, "info");
+      }
+      return;
+    }
+    case "memory-predictive-toggle":
+      patchMemory({ memoryPredictive: !state.settings.memoryPredictive });
+      return;
+    case "memory-skip-key":
+      toggleSkipKey(actionEl.dataset.value ?? "");
       return;
     case "memory-recommend":
       recommendMemory();

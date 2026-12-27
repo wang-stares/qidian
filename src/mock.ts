@@ -4,8 +4,16 @@ import type {
   BrokenShortcut,
   CreateShortcutSpec,
   HotkeyStatus,
+  MemoryCandidate,
+  MemoryCandidatePlan,
   MemoryLastAction,
+  MemoryPolicyDecision,
+  MemoryPressureComponents,
+  MemorySeriesPoint,
   MemoryStatus,
+  MemoryTrimDepth,
+  MemoryTrimItem,
+  MemoryTrimReport,
   ModuleId,
   ModuleStatus,
   OptimizeItem,
@@ -799,12 +807,12 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "memory",
     name: "内存管理",
-    version: "1.3.0",
-    description: "自动识别物理内存与提交内存，按压力调节 WebView2 档位；支持工作集释放与管理员级的系统缓存、待机列表清理，空闲自动释放，隐藏时挂起并释放工作集。",
-    features: ["自动识别内存", "智能阈值", "动态档位", "工作集释放", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "提交内存", "提交压力", "趋势采样", "隐藏挂起", "调节记录"],
+    version: "1.4.0",
+    description: "综合阈值位置、绝对使用率、可用安全余量、提交内存与增长趋势计算内存压力指数，按 60 秒线性回归预测提前降档；支持自适应检查间隔与指数退避冷却、按规模/回收率/新鲜度评分的候选优先级、温和/均衡/深度释放力度与预算控制、逐次释放报告，以及管理员级系统缓存与待机列表清理。",
+    features: ["自动识别内存", "智能阈值", "多因子压力指数", "趋势预测", "自适应间隔", "自适应冷却", "工作集释放", "候选优先级评分", "释放力度", "释放预算与冷却", "释放报告", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "提交内存", "提交压力", "采样趋势", "隐藏挂起", "调节记录"],
     sizeBytes: 1024,
     dependencies: [],
-    permissions: ["调整本进程内存", "常驻后台线程", "读取系统内存状态"],
+    permissions: ["常驻后台线程", "需要管理员权限", "修改进程工作集", "调整 WebView2 内存档位", "清理系统缓存"],
     resident: true,
   },
   {
@@ -2016,10 +2024,14 @@ const MOCK_TOTAL_MEMORY = (() => {
   const gb = Number.isFinite(value) && value >= 4 && value <= 512 ? value : 32;
   return Math.round(gb * 1024 ** 3);
 })();
+const MOCK_GB = 1024 ** 3;
+const MOCK_MB = 1024 ** 2;
+const MOCK_FOREGROUND_PID = 5620;
 const MOCK_AVAIL_MEMORY = Math.round(MOCK_TOTAL_MEMORY * 0.42);
+let mockAvailMemory = MOCK_AVAIL_MEMORY;
 
 function mockSmartThresholds(total: number): [number, number] {
-  const gb = total / 1024 ** 3;
+  const gb = total / MOCK_GB;
   if (gb <= 8.5) return [80, 50];
   if (gb <= 12.5) return [82, 52];
   if (gb <= 16.5) return [85, 55];
@@ -2028,47 +2040,270 @@ function mockSmartThresholds(total: number): [number, number] {
   if (gb <= 64.5) return [90, 65];
   return [90, 70];
 }
+
 let mockMemoryLow = false;
-let mockWorkingSet = 132 * 1024 ** 2;
+let mockWorkingSet = 132 * MOCK_MB;
 let mockMemoryHistory: MemoryLastAction[] = [];
-let mockMemoryTotalReleased = 184 * 1024 ** 2;
-let mockMemoryTodayReleased = 96 * 1024 ** 2;
+let mockMemoryTotalReleased = 184 * MOCK_MB;
+let mockMemoryTodayReleased = 96 * MOCK_MB;
 let mockMemoryAdjustCount = 7;
+let mockSeries: MemorySeriesPoint[] = [];
+let mockDecision: MemoryPolicyDecision | null = null;
+let mockLastTrim: MemoryTrimReport | null = null;
+const mockTrimHistory = new Map<string, { lastAt: number; yield: number }>();
+
+function mockNormalizeKey(raw: string): string {
+  return raw.trim().replace(/\.exe$/i, "").toLowerCase();
+}
 
 function mockMemorySettings(): Settings {
   try {
     const raw = localStorage.getItem("qidian.settings.v1");
     if (!raw) return cloneSettings(DEFAULT_SETTINGS);
     const incoming = JSON.parse(raw) as Partial<Settings>;
-    return { ...cloneSettings(DEFAULT_SETTINGS), ...incoming };
+    const merged = { ...cloneSettings(DEFAULT_SETTINGS), ...incoming };
+    if (!["gentle", "balanced", "deep"].includes(merged.memoryTrimDepth)) {
+      merged.memoryTrimDepth = "balanced";
+    }
+    merged.memorySkipApps = Array.isArray(merged.memorySkipApps)
+      ? [...new Set(merged.memorySkipApps.map((item) => mockNormalizeKey(String(item))).filter(Boolean))]
+      : [];
+    return merged;
   } catch {
     return cloneSettings(DEFAULT_SETTINGS);
   }
 }
 
+function mockClamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function mockRound1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function mockReserveBytes(total: number): number {
+  if (total <= 0) return 0;
+  return Math.round(mockClamp(total * 0.08, MOCK_GB, 3 * MOCK_GB));
+}
+
+interface MockTrend {
+  slope: number;
+  confidence: number;
+  trend: "rising" | "falling" | "stable";
+  forecast: number;
+}
+
+function mockAnalyzeTrend(now: number, usedNow: number): MockTrend {
+  const cutoff = now - 5 * 60_000;
+  const points = mockSeries.filter((sample) => sample.at >= cutoff && sample.at <= now);
+  if (points.length < 2) {
+    return { slope: 0, confidence: 0, trend: "stable", forecast: Math.round(usedNow) };
+  }
+  const span = (points[points.length - 1].at - points[0].at) / 1000;
+  if (span < 10) {
+    return { slope: 0, confidence: 0, trend: "stable", forecast: Math.round(usedNow) };
+  }
+  const count = points.length;
+  const meanX = points.reduce((sum, point) => sum + point.at / 1000, 0) / count;
+  const meanY = points.reduce((sum, point) => sum + point.used, 0) / count;
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  for (const point of points) {
+    const dx = point.at / 1000 - meanX;
+    const dy = point.used - meanY;
+    sxx += dx * dx;
+    sxy += dx * dy;
+    syy += dy * dy;
+  }
+  if (sxx <= 1e-9) {
+    return { slope: 0, confidence: 0, trend: "stable", forecast: Math.round(usedNow) };
+  }
+  const slope = mockClamp((sxy / sxx) * 60, -30, 30);
+  const confidence =
+    points.length >= 3 && syy > 1e-9
+      ? Math.round(mockClamp((sxy * sxy) / (sxx * syy), 0, 1) * 100)
+      : 0;
+  const trend = slope > 0.6 ? "rising" : slope < -0.6 ? "falling" : "stable";
+  const forecast = Math.round(mockClamp(usedNow + slope, 0, 100));
+  return { slope, confidence, trend, forecast };
+}
+
+interface MockPressure {
+  score: number;
+  level: "ample" | "balanced" | "strained" | "critical";
+  components: MemoryPressureComponents;
+  forecastUsed: number;
+  trendGuard: boolean;
+  canRecover: boolean;
+}
+
+function mockEvaluatePressure(
+  settings: Settings,
+  used: number,
+  low: number,
+  recover: number,
+  commitUsed: number,
+  trend: MockTrend,
+): MockPressure {
+  const reserve = mockReserveBytes(MOCK_TOTAL_MEMORY);
+  const span = Math.max(low - recover, 5);
+  const thresholdRaw = mockClamp(((used - recover) / span) * 100, 0, 100);
+  const absoluteRaw = low > 0 ? mockClamp((used / low) * 100, 0, 100) : 0;
+  const headroomRaw =
+    reserve > 0 ? mockClamp(((reserve - mockAvailMemory) / reserve) * 100, 0, 100) : 0;
+  const commitRaw = mockClamp(((commitUsed - 55) / (92 - 55)) * 100, 0, 100);
+  const predictive = settings.memoryPredictive;
+  const risingReliable = predictive && trend.slope > 0 && trend.confidence >= 35;
+  const trendRaw = risingReliable
+    ? mockClamp(((mockClamp(used + trend.slope, 0, 100) - used) / span) * 12, 0, 12)
+    : 0;
+  let score = Math.round(
+    mockClamp(
+      0.62 * thresholdRaw + 0.14 * absoluteRaw + 0.12 * headroomRaw + 0.12 * commitRaw + trendRaw,
+      0,
+      100,
+    ),
+  );
+  const emergency =
+    MOCK_TOTAL_MEMORY > 0 && mockAvailMemory <= Math.max(MOCK_TOTAL_MEMORY / 20, MOCK_GB);
+  if (used >= low) score = Math.max(score, 76);
+  if (emergency) score = Math.max(score, 90);
+  score = Math.min(score, 100);
+  const level =
+    score >= 75 ? "critical" : score >= 50 ? "strained" : score >= 25 ? "balanced" : "ample";
+  const forecastUsed = Math.round(mockClamp(used + trend.slope, 0, 100));
+  const trendGuard =
+    predictive &&
+    trend.trend === "rising" &&
+    trend.confidence >= 35 &&
+    used < low &&
+    forecastUsed >= low &&
+    used >= recover + span * 0.25;
+  const recovered =
+    !emergency &&
+    mockAvailMemory >= Math.max(MOCK_TOTAL_MEMORY / 12, 1.5 * MOCK_GB) &&
+    used <= recover &&
+    score <= 30;
+  return {
+    score,
+    level,
+    components: {
+      threshold: Math.round(thresholdRaw),
+      absolute: Math.round(absoluteRaw),
+      headroom: Math.round(headroomRaw),
+      commit: Math.round(commitRaw),
+      trend: Math.round(trendRaw),
+    },
+    forecastUsed,
+    trendGuard,
+    canRecover: recovered,
+  };
+}
+
+function mockAdaptiveInterval(
+  settings: Settings,
+  pressure: MockPressure,
+  trend: MockTrend,
+): number {
+  const base = mockClamp(settings.memoryIntervalSec, 15, 300);
+  if (!settings.memoryAdaptiveInterval) return base;
+  if (pressure.score >= 75 || pressure.trendGuard) return 15;
+  if (pressure.score >= 50) return 30;
+  if (pressure.score >= 25) return trend.trend === "rising" ? 30 : mockClamp(base, 30, 60);
+  return trend.trend === "rising" ? mockClamp(base, 30, 60) : mockClamp(base, 120, 300);
+}
+
+function mockEnsureSeries(now: number, used: number, score: number): void {
+  if (!mockSeries.length) {
+    const base = Math.max(0, Math.min(100, used));
+    for (let index = 18; index >= 0; index -= 1) {
+      const at = now - index * 12_000;
+      const wave = Math.sin(index * 0.62) * 1.4 - (index === 0 ? 0 : 0.2 * Math.cos(index * 0.3));
+      const value = Math.round(mockClamp(base + wave, 0, 100));
+      mockSeries.push({ at, used: value, score: Math.max(0, score - (index > 8 ? 2 : 0)) });
+    }
+  }
+  const last = mockSeries[mockSeries.length - 1];
+  if (now - last.at >= 5_000) {
+    mockSeries.push({ at: now, used: Math.round(used), score });
+  } else {
+    last.at = now;
+    last.used = Math.round(used);
+    last.score = score;
+  }
+  const cutoff = now - 5 * 60_000;
+  mockSeries = mockSeries.filter((sample) => sample.at >= cutoff).slice(-96);
+}
+
 export function mockMemoryStatus(): MemoryStatus {
   const settings = mockMemorySettings();
-  const usedPercent = Math.round(((MOCK_TOTAL_MEMORY - MOCK_AVAIL_MEMORY) / MOCK_TOTAL_MEMORY) * 100);
+  const now = Date.now();
+  const total = MOCK_TOTAL_MEMORY;
+  const used = Math.round(((total - mockAvailMemory) / total) * 100);
   const smart = settings.memorySmartThresholds;
   const [effectiveLow, effectiveRecover] = smart
-    ? mockSmartThresholds(MOCK_TOTAL_MEMORY)
+    ? mockSmartThresholds(total)
     : [settings.memoryLowPercent, settings.memoryRecoverPercent];
+  const commitTotal = Math.round(total * 1.6);
+  const commitAvail = Math.round(total * 0.9);
+  const commitUsed = Math.round(((commitTotal - commitAvail) / commitTotal) * 100);
+  const pressure = mockEvaluatePressure(
+    settings,
+    used,
+    effectiveLow,
+    effectiveRecover,
+    commitUsed,
+    { slope: 0, confidence: 0, trend: "stable", forecast: used },
+  );
+  mockEnsureSeries(now, used, pressure.score);
+  const trend = mockAnalyzeTrend(now, used);
+  const evaluated = mockEvaluatePressure(settings, used, effectiveLow, effectiveRecover, commitUsed, trend);
+  const reserve = mockReserveBytes(total);
+  const level: "low" | "normal" =
+    settings.memoryMode === "manual" ? settings.memoryLevel : mockMemoryLow ? "low" : "normal";
+  const depth: MemoryTrimDepth = ["gentle", "balanced", "deep"].includes(settings.memoryTrimDepth)
+    ? settings.memoryTrimDepth
+    : "balanced";
+  if (!mockDecision) {
+    const trigger =
+      used >= effectiveLow
+        ? "threshold"
+        : evaluated.trendGuard
+          ? "predictive"
+          : evaluated.canRecover && level === "low"
+            ? "recovery"
+            : "hold";
+    mockDecision = {
+      at: now,
+      trigger,
+      summary:
+        trigger === "threshold"
+          ? `内存使用率 ${used}% 达到降档阈值 ${effectiveLow}%`
+          : trigger === "predictive"
+            ? `趋势预测 ${60} 秒后使用率约 ${evaluated.forecastUsed}%，提前评估`
+            : trigger === "recovery"
+              ? `使用率 ${used}% 回落到恢复阈值 ${effectiveRecover}% 以内`
+              : `压力指数 ${evaluated.score}，继续观察`,
+      targetLevel: trigger === "threshold" || trigger === "predictive" ? "low" : level,
+      changed: false,
+      blockedByCooldown: false,
+      cooldownRemainingSec: 0,
+      nextIntervalSec: mockAdaptiveInterval(settings, evaluated, trend),
+    };
+  }
   return {
     mode: settings.memoryMode,
-    level: settings.memoryMode === "manual" ? settings.memoryLevel : mockMemoryLow ? "low" : "normal",
+    level,
     monitor:
       settings.memoryMode === "manual" ? "off" : settings.memoryMode === "custom" ? "timer" : "event",
     trimWorkingSet: settings.memoryTrimWorkingSet,
     trimScope: settings.memoryTrimScope,
+    trimDepth: depth,
+    predictive: settings.memoryPredictive,
     idleTrim: settings.memoryIdleTrim,
-    effectiveIntervalSec:
-      settings.memoryMode === "custom" && settings.memoryAdaptiveInterval
-        ? usedPercent >= effectiveLow
-          ? 30
-          : usedPercent <= effectiveRecover
-            ? Math.max(settings.memoryIntervalSec, 120)
-            : settings.memoryIntervalSec
-        : settings.memoryIntervalSec,
+    effectiveIntervalSec: mockAdaptiveInterval(settings, evaluated, trend),
     fullscreenPaused: false,
     powerSource: "ac",
     batteryPercent: null,
@@ -2076,71 +2311,430 @@ export function mockMemoryStatus(): MemoryStatus {
     effectiveLowPercent: effectiveLow,
     effectiveRecoverPercent: effectiveRecover,
     smartThresholds: smart,
-    emergencyLow: false,
-    systemTotalBytes: MOCK_TOTAL_MEMORY,
-    systemAvailBytes: MOCK_AVAIL_MEMORY,
-    systemUsedPercent: usedPercent,
-    systemCommitTotalBytes: Math.round(MOCK_TOTAL_MEMORY * 1.6),
-    systemCommitAvailBytes: Math.round(MOCK_TOTAL_MEMORY * 0.9),
-    systemCommitUsedPercent: 44,
+    emergencyLow: total > 0 && mockAvailMemory <= Math.max(total / 20, MOCK_GB),
+    pressureScore: evaluated.score,
+    pressureLevel: evaluated.level,
+    pressureComponents: evaluated.components,
+    smoothedUsedPercent: used,
+    reserveBytes: reserve,
+    trend: trend.trend,
+    trendSlopePerMin: mockRound1(trend.slope),
+    trendConfidence: trend.confidence,
+    forecastUsedPercent: evaluated.forecastUsed,
+    forecastHorizonSec: 60,
+    trendGuard: evaluated.trendGuard,
+    canRecover: evaluated.canRecover,
+    systemTotalBytes: total,
+    systemAvailBytes: mockAvailMemory,
+    systemUsedPercent: used,
+    systemCommitTotalBytes: commitTotal,
+    systemCommitAvailBytes: commitAvail,
+    systemCommitUsedPercent: commitUsed,
     commitPressure: false,
     userIdleSeconds: 42,
     selfWorkingSetBytes: mockWorkingSet,
     selfPrivateBytes: Math.round(mockWorkingSet * 1.32),
+    series: mockSeries.map((sample) => ({ ...sample })),
+    decision: mockDecision ? { ...mockDecision } : null,
+    lastTrim: mockLastTrim,
     lastAction: mockMemoryHistory[0] ?? null,
     history: mockMemoryHistory,
     totalReleasedBytes: mockMemoryTotalReleased,
     todayReleasedBytes: mockMemoryTodayReleased,
-    todayPeakPercent: Math.max(usedPercent, 82),
-    todayMinAvailBytes: Math.round(MOCK_AVAIL_MEMORY * 0.72),
+    todayPeakPercent: Math.max(used, 82),
+    todayMinAvailBytes: Math.round(mockAvailMemory * 0.72),
     todayAdjustCount: mockMemoryAdjustCount,
     adjustCount: mockMemoryAdjustCount,
   };
 }
 
-function pushMockMemoryAction(reason: string, level: "low" | "normal", released: number): void {
-  mockMemoryHistory.unshift({ reason, at: Date.now(), releasedBytes: released, level });
-  mockMemoryHistory = mockMemoryHistory.slice(0, 6);
+function pushMockMemoryAction(
+  reason: string,
+  level: "low" | "normal",
+  released: number,
+  detail = "",
+): void {
+  mockMemoryHistory.unshift({
+    reason,
+    detail,
+    at: Date.now(),
+    releasedBytes: released,
+    level,
+  });
+  mockMemoryHistory = mockMemoryHistory.slice(0, 8);
   mockMemoryTotalReleased += released;
   mockMemoryTodayReleased += released;
   mockMemoryAdjustCount += 1;
 }
 
+interface MockDepthProfile {
+  maxApps: number;
+  cooldownMs: number;
+  minWorkingSet: number;
+  targetBytes: number;
+}
+
+function mockDepthProfile(depth: MemoryTrimDepth, total: number): MockDepthProfile {
+  const scaled = (fraction: number, min: number, max: number) =>
+    Math.round(mockClamp(Math.max(total, MOCK_GB) * fraction, min, max));
+  if (depth === "gentle") {
+    return {
+      maxApps: 2,
+      cooldownMs: 15 * 60_000,
+      minWorkingSet: 96 * MOCK_MB,
+      targetBytes: scaled(0.025, 128 * MOCK_MB, 768 * MOCK_MB),
+    };
+  }
+  if (depth === "deep") {
+    return {
+      maxApps: 8,
+      cooldownMs: 5 * 60_000,
+      minWorkingSet: 32 * MOCK_MB,
+      targetBytes: scaled(0.1, 512 * MOCK_MB, 3 * MOCK_GB),
+    };
+  }
+  return {
+    maxApps: 4,
+    cooldownMs: 10 * 60_000,
+    minWorkingSet: 64 * MOCK_MB,
+    targetBytes: scaled(0.05, 256 * MOCK_MB, 1.5 * MOCK_GB),
+  };
+}
+
+interface MockCandidateInternal extends MemoryCandidate {
+  pids: number[];
+  eligible: boolean;
+  workingSetBytes: number;
+}
+
+interface MockPlanInternal {
+  depth: MemoryTrimDepth;
+  profile: MockDepthProfile;
+  candidates: MockCandidateInternal[];
+  selected: MockCandidateInternal[];
+  expected: number;
+}
+
+function mockBuildPlan(settings: Settings): MockPlanInternal {
+  const now = Date.now();
+  const depth: MemoryTrimDepth = ["gentle", "balanced", "deep"].includes(settings.memoryTrimDepth)
+    ? settings.memoryTrimDepth
+    : "balanced";
+  const profile = mockDepthProfile(depth, MOCK_TOTAL_MEMORY);
+  const skip = new Set(settings.memorySkipApps ?? []);
+  const grouped = new Map<string, { pids: number[]; workingSet: number }>();
+  for (const process of mockProcesses) {
+    if (process.protected || process.pid <= 4 || process.pid === MOCK_FOREGROUND_PID) continue;
+    const key = mockNormalizeKey(process.name);
+    if (!key || ["system", "idle", "registry"].includes(key)) continue;
+    const entry = grouped.get(key) ?? { pids: [], workingSet: 0 };
+    entry.workingSet += process.memoryBytes;
+    if (!entry.pids.includes(process.pid)) entry.pids.push(process.pid);
+    grouped.set(key, entry);
+  }
+  const scale = mockClamp(MOCK_TOTAL_MEMORY * 0.05, 256 * MOCK_MB, 2 * MOCK_GB);
+  const candidates: MockCandidateInternal[] = [...grouped.entries()].map(([key, group]) => {
+    const record = mockTrimHistory.get(key);
+    const cooldownRemainingMs = record
+      ? Math.max(0, profile.cooldownMs - (now - record.lastAt))
+      : 0;
+    const yieldValue = mockClamp(record?.yield ?? 0.45, 0.08, 0.85);
+    const sizeNorm = Math.sqrt(mockClamp(group.workingSet / scale, 0, 1));
+    const yieldNorm = mockClamp(yieldValue / 0.65, 0, 1);
+    const freshness =
+      profile.cooldownMs > 0 && cooldownRemainingMs > 0
+        ? 0.2 + 0.8 * (1 - mockClamp(cooldownRemainingMs / profile.cooldownMs, 0, 1))
+        : 1;
+    const priority = Math.round(
+      mockClamp((0.6 * sizeNorm + 0.3 * yieldNorm + 0.1 * freshness) * 100, 1, 100),
+    );
+    const reclaimable = Math.round(group.workingSet * yieldValue);
+    const protectedByUser = skip.has(key);
+    const inCooldown = cooldownRemainingMs > 0;
+    return {
+      key,
+      pids: group.pids,
+      processes: group.pids.length,
+      workingSetBytes: group.workingSet,
+      reclaimableBytes: reclaimable,
+      priority,
+      protected: protectedByUser,
+      inCooldown,
+      cooldownRemainingSec: inCooldown ? Math.ceil(cooldownRemainingMs / 1000) : 0,
+      selected: false,
+      predictedYieldPercent: Math.round(yieldValue * 100),
+      eligible:
+        !protectedByUser && !inCooldown && group.workingSet >= profile.minWorkingSet,
+    };
+  });
+  candidates.sort(
+    (left, right) =>
+      right.priority - left.priority ||
+      right.reclaimableBytes - left.reclaimableBytes ||
+      left.key.localeCompare(right.key),
+  );
+  const selected: MockCandidateInternal[] = [];
+  let expected = 0;
+  for (const candidate of candidates) {
+    if (!candidate.eligible) continue;
+    if (selected.length >= profile.maxApps) break;
+    if (selected.length > 0 && expected >= profile.targetBytes) break;
+    candidate.selected = true;
+    selected.push(candidate);
+    expected += candidate.reclaimableBytes;
+  }
+  return { depth, profile, candidates, selected, expected };
+}
+
+export function mockMemoryCandidates(): MemoryCandidatePlan {
+  const settings = mockMemorySettings();
+  const plan = mockBuildPlan(settings);
+  return {
+    depth: plan.depth,
+    maxApps: plan.profile.maxApps,
+    cooldownSec: Math.ceil(plan.profile.cooldownMs / 1000),
+    targetBytes: plan.profile.targetBytes,
+    candidates: plan.candidates.slice(0, 12).map((candidate) => ({
+      key: candidate.key,
+      processes: candidate.processes,
+      workingSetBytes: candidate.workingSetBytes,
+      reclaimableBytes: candidate.reclaimableBytes,
+      priority: candidate.priority,
+      protected: candidate.protected,
+      inCooldown: candidate.inCooldown,
+      cooldownRemainingSec: candidate.cooldownRemainingSec,
+      selected: candidate.selected,
+      predictedYieldPercent: candidate.predictedYieldPercent,
+    })),
+    selectedCount: plan.selected.length,
+    estimatedReclaimBytes: plan.expected,
+  };
+}
+
 export function mockMemoryApply(): MemoryStatus {
   const settings = mockMemorySettings();
-  const used = mockMemoryStatus().systemUsedPercent;
-  const [effectiveLow, effectiveRecover] = settings.memorySmartThresholds
-    ? mockSmartThresholds(MOCK_TOTAL_MEMORY)
-    : [settings.memoryLowPercent, settings.memoryRecoverPercent];
+  const before = mockMemoryStatus();
+  const low = before.effectiveLowPercent;
+  const recover = before.effectiveRecoverPercent;
+  const used = before.systemUsedPercent;
+  let trigger = "hold";
+  let target = mockMemoryLow;
   if (settings.memoryMode === "manual") {
-    mockMemoryLow = settings.memoryLevel === "low";
-  } else if (used >= effectiveLow) {
-    mockMemoryLow = true;
-  } else if (used <= effectiveRecover) {
-    mockMemoryLow = false;
+    trigger = "manual";
+    target = settings.memoryLevel === "low";
+  } else if (before.emergencyLow) {
+    trigger = "emergency";
+    target = true;
+  } else if (used >= low) {
+    trigger = "threshold";
+    target = true;
+  } else if (before.trendGuard) {
+    trigger = "predictive";
+    target = true;
+  } else if (before.canRecover) {
+    trigger = "recovery";
+    target = false;
   }
-  mockWorkingSet = mockMemoryLow ? 76 * 1024 ** 2 : 132 * 1024 ** 2;
-  pushMockMemoryAction("手动检查", mockMemoryLow ? "low" : "normal", 0);
+  const changed = target !== mockMemoryLow;
+  mockMemoryLow = target;
+  mockWorkingSet = mockMemoryLow ? 76 * MOCK_MB : 132 * MOCK_MB;
+  const summary =
+    trigger === "threshold"
+      ? `内存使用率 ${used}% 达到降档阈值 ${low}%，${changed ? "切换到低占用" : "保持低占用"}`
+      : trigger === "predictive"
+        ? `趋势预测 ${before.forecastHorizonSec} 秒后使用率约 ${before.forecastUsedPercent}%，将越过降档阈值 ${low}%，提前${changed ? "切换到低占用" : "保持低占用"}`
+        : trigger === "recovery"
+          ? `使用率 ${used}% 回落到恢复阈值 ${recover}% 以内，安全余量达标，${changed ? "恢复正常档位" : "保持正常档位"}`
+          : trigger === "emergency"
+            ? "可用内存低于紧急安全线，立即切换到低占用"
+            : trigger === "manual"
+              ? `手动模式：${changed ? "切换" : "保持"}${mockMemoryLow ? "低占用" : "正常"}档位`
+              : `压力指数 ${before.pressureScore}（${before.pressureLevel}），继续观察`;
+  mockDecision = {
+    at: Date.now(),
+    trigger,
+    summary,
+    targetLevel: target ? "low" : "normal",
+    changed,
+    blockedByCooldown: false,
+    cooldownRemainingSec: 0,
+    nextIntervalSec: before.effectiveIntervalSec,
+  };
+  pushMockMemoryAction(
+    "手动检查",
+    mockMemoryLow ? "low" : "normal",
+    0,
+    `压力指数 ${before.pressureScore} · 使用率 ${used}% · 降档阈值 ${low}%`,
+  );
   return mockMemoryStatus();
 }
 
 export function mockMemoryTrim(): MemoryStatus {
   const settings = mockMemorySettings();
+  const now = Date.now();
+  const started = performance.now();
   const before = mockWorkingSet;
-  const systemScope = settings.memoryTrimScope === "system";
-  mockWorkingSet = Math.min(before, systemScope ? 48 * 1024 ** 2 : 72 * 1024 ** 2);
-  const extra = systemScope ? 420 * 1024 ** 2 : 0;
+  const depth: MemoryTrimDepth = ["gentle", "balanced", "deep"].includes(settings.memoryTrimDepth)
+    ? settings.memoryTrimDepth
+    : "balanced";
+  const systemRequested = settings.memoryTrimScope === "system";
+  const plan = mockBuildPlan(settings);
+  mockWorkingSet = Math.min(before, systemRequested ? 48 * MOCK_MB : 72 * MOCK_MB);
+  const selfFreed = Math.max(0, before - mockWorkingSet);
+  let systemBytes = 0;
+  const items: MemoryTrimItem[] = [];
+  let trimmedProcesses = 0;
+  let trimmedApps = 0;
+  if (systemRequested) {
+    plan.selected.forEach((candidate, index) => {
+      const ratio = mockClamp(
+        ((candidate.predictedYieldPercent / 100) * (0.78 + ((index * 7) % 24) / 100)),
+        0.05,
+        0.85,
+      );
+      const freed = Math.round(candidate.workingSetBytes * ratio);
+      const remaining = Math.max(0, candidate.workingSetBytes - freed);
+      // 同步收缩预览进程的工作集，便于连续释放时看到真实变化。
+      const perProcessRatio = candidate.workingSetBytes > 0 ? remaining / candidate.workingSetBytes : 1;
+      for (const process of mockProcesses) {
+        if (candidate.pids.includes(process.pid)) {
+          process.memoryBytes = Math.round(process.memoryBytes * perProcessRatio);
+        }
+      }
+      systemBytes += freed;
+      trimmedProcesses += candidate.processes;
+      trimmedApps += 1;
+      const record = mockTrimHistory.get(candidate.key);
+      const prior = record?.yield ?? 0.45;
+      mockTrimHistory.set(candidate.key, {
+        lastAt: now,
+        yield: mockClamp(prior * 0.6 + ratio * 0.4, 0.08, 0.85),
+      });
+      items.push({
+        app: candidate.key,
+        processes: candidate.processes,
+        beforeBytes: candidate.workingSetBytes,
+        afterBytes: remaining,
+        freedBytes: freed,
+        priority: candidate.priority,
+      });
+    });
+  }
+  const reclaimed = selfFreed + systemBytes;
+  if (reclaimed > 0) {
+    mockAvailMemory = Math.min(MOCK_TOTAL_MEMORY, mockAvailMemory + reclaimed);
+  }
+  mockLastTrim = {
+    at: now,
+    scope: systemRequested ? "system" : "self",
+    source: "手动释放",
+    depth,
+    selfBytes: selfFreed,
+    systemBytes,
+    reclaimedBytes: reclaimed,
+    expectedBytes: systemRequested ? plan.expected : 0,
+    scannedApps: systemRequested ? plan.candidates.length : 0,
+    eligibleApps: systemRequested ? plan.candidates.filter((candidate) => candidate.eligible).length : 0,
+    skippedProtected: systemRequested
+      ? plan.candidates.filter((candidate) => candidate.protected).length
+      : 0,
+    skippedCooldown: systemRequested
+      ? plan.candidates.filter((candidate) => !candidate.protected && candidate.inCooldown).length
+      : 0,
+    skippedSmall: systemRequested
+      ? plan.candidates.filter(
+          (candidate) =>
+            !candidate.protected &&
+            !candidate.inCooldown &&
+            candidate.workingSetBytes < plan.profile.minWorkingSet,
+        ).length
+      : 0,
+    selectedApps: systemRequested ? plan.selected.length : 0,
+    trimmedApps,
+    trimmedProcesses,
+    failedProcesses: 0,
+    budgetApps: plan.profile.maxApps,
+    targetBytes: plan.profile.targetBytes,
+    durationMs: Math.max(1, Math.round(performance.now() - started)),
+    limitedReason: null,
+    items,
+  };
   pushMockMemoryAction(
     "手动释放",
     mockMemoryLow ? "low" : "normal",
-    Math.max(0, before - mockWorkingSet) + extra,
+    reclaimed,
+    `释放力度 ${depth} · 选中 ${plan.selected.length} 个应用 · 释放 ${Math.round(reclaimed / MOCK_MB)} MB`,
   );
   return mockMemoryStatus();
 }
 
-/** 预览环境：按进程数模拟释放，单个进程约 60–120 MB。 */
+/** 预览环境：按进程工作集模拟释放，并记录该应用的回收率。 */
 export function mockMemoryTrimApp(name: string, pids: number[]): MemoryStatus {
-  const freed = pids.length * Math.round((60 + Math.random() * 60) * 1024 ** 2);
-  pushMockMemoryAction(`释放 ${name}`, mockMemoryLow ? "low" : "normal", freed);
+  const settings = mockMemorySettings();
+  const now = Date.now();
+  const started = performance.now();
+  const targets = mockProcesses.filter((process) => pids.includes(process.pid));
+  const before = targets.reduce((sum, process) => sum + process.memoryBytes, 0);
+  const fallbackBefore = pids.length * 90 * MOCK_MB;
+  const totalBefore = before > 0 ? before : fallbackBefore;
+  const ratio = 0.42 + (pids.length % 3) * 0.08;
+  const freed = Math.round(totalBefore * ratio);
+  if (before > 0) {
+    for (const process of targets) {
+      process.memoryBytes = Math.round(process.memoryBytes * (1 - ratio));
+    }
+  }
+  mockAvailMemory = Math.min(MOCK_TOTAL_MEMORY, mockAvailMemory + freed);
+  if (name) {
+    const key = mockNormalizeKey(name);
+    const record = mockTrimHistory.get(key);
+    const prior = record?.yield ?? 0.45;
+    mockTrimHistory.set(key, {
+      lastAt: now,
+      yield: mockClamp(prior * 0.6 + ratio * 0.4, 0.08, 0.85),
+    });
+  }
+  const depth: MemoryTrimDepth = ["gentle", "balanced", "deep"].includes(settings.memoryTrimDepth)
+    ? settings.memoryTrimDepth
+    : "balanced";
+  mockLastTrim = {
+    at: now,
+    scope: "app",
+    source: "单应用释放",
+    depth,
+    selfBytes: 0,
+    systemBytes: freed,
+    reclaimedBytes: freed,
+    expectedBytes: 0,
+    scannedApps: 1,
+    eligibleApps: 1,
+    skippedProtected: 0,
+    skippedCooldown: 0,
+    skippedSmall: 0,
+    selectedApps: 1,
+    trimmedApps: 1,
+    trimmedProcesses: pids.length,
+    failedProcesses: 0,
+    budgetApps: 1,
+    targetBytes: 0,
+    durationMs: Math.max(1, Math.round(performance.now() - started)),
+    limitedReason: null,
+    items: [
+      {
+        app: name,
+        processes: pids.length,
+        beforeBytes: totalBefore,
+        afterBytes: Math.max(0, totalBefore - freed),
+        freedBytes: freed,
+        priority: 0,
+      },
+    ],
+  };
+  pushMockMemoryAction(
+    `释放 ${name}`,
+    mockMemoryLow ? "low" : "normal",
+    freed,
+    `收缩 ${pids.length} 个进程的工作集，应用不会退出`,
+  );
   return mockMemoryStatus();
 }

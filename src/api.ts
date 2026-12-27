@@ -15,6 +15,7 @@ import type {
   LaunchOptions,
   LaunchResult,
   LockedProcess,
+  MemoryCandidatePlan,
   MemoryStatus,
   ModuleId,
   ModuleStatus,
@@ -111,6 +112,26 @@ function normalizeSettings(raw: unknown): Settings {
           )
         : {},
     hidden: Array.isArray(incoming.hidden) ? [...incoming.hidden] : [],
+    memoryTrimDepth:
+      incoming.memoryTrimDepth === "gentle" ||
+      incoming.memoryTrimDepth === "balanced" ||
+      incoming.memoryTrimDepth === "deep"
+        ? incoming.memoryTrimDepth
+        : DEFAULT_SETTINGS.memoryTrimDepth,
+    memoryPredictive:
+      typeof incoming.memoryPredictive === "boolean"
+        ? incoming.memoryPredictive
+        : DEFAULT_SETTINGS.memoryPredictive,
+    memorySkipApps: Array.isArray(incoming.memorySkipApps)
+      ? [
+          ...new Set(
+            incoming.memorySkipApps
+              .filter((item): item is string => typeof item === "string")
+              .map((item) => item.trim().replace(/\.exe$/i, "").toLowerCase())
+              .filter(Boolean),
+          ),
+        ]
+      : [],
     customPalette:
       incoming.customPalette && typeof incoming.customPalette === "object"
         ? { ...DEFAULT_SETTINGS.customPalette, ...incoming.customPalette }
@@ -565,6 +586,12 @@ const mockBridge = {
     return mockMemoryTrimApp(name, pids);
   },
 
+  async memoryCandidates(): Promise<MemoryCandidatePlan> {
+    const { mockMemoryCandidates } = await mockModule();
+    await sleep(160);
+    return mockMemoryCandidates();
+  },
+
   async memoryPurgeSystem(): Promise<number> {
     await sleep(480);
     return Math.round(1.4 * 1024 ** 3);
@@ -932,6 +959,10 @@ const tauriBridge = {
 
   memoryTrimApp(name: string, pids: number[]): Promise<MemoryStatus> {
     return tauriInvoke<MemoryStatus>("memory_trim_app", { name, pids });
+  },
+
+  memoryCandidates(): Promise<MemoryCandidatePlan> {
+    return tauriInvoke<MemoryCandidatePlan>("memory_candidates");
   },
 
   memoryPurgeSystem(): Promise<number> {
