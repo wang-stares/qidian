@@ -1,4 +1,4 @@
-//! 应用更新：只允许用户手动触发检查，绝不在启动时自动联网。
+//! 应用更新：每次启动由前端触发一次自动检查；下载与安装仍需用户手动确认。
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::UpdaterExt;
@@ -12,7 +12,7 @@ pub struct UpdateInfo {
     pub date: String,
 }
 
-/// 手动检查更新；已是最新版本时返回 `None`。
+/// 检查更新；已是最新版本时返回 `None`。
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
     let updater = app.updater().map_err(|error| format!("更新组件不可用：{error}"))?;

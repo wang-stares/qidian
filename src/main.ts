@@ -613,7 +613,7 @@ const SOURCE_LABELS: Record<AppEntry["source"], string> = {
 };
 
 const APP_VERSION = __APP_VERSION__;
-/** 手动下载兜底地址；只有点击「检查更新」后才会访问网络。 */
+/** 手动下载兜底地址；自动检查更新失败或网络受限时可复制到浏览器打开。 */
 const RELEASES_URL = "https://github.com/wang-stares/qidian/releases/latest";
 /** 自定义强调色校验；自定义壁纸在设置文件中的字符上限。 */
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
@@ -977,6 +977,8 @@ async function boot(): Promise<void> {
       }
     }
     if (!launchHidden) await showWindow();
+    // 每次启动自动检查一次更新；发现新版本后提示，窗口在后台时等回到前台再提示。
+    window.setTimeout(() => void autoCheckForUpdates(), 3000);
     void api
       .trayStatus()
       .then((available) => syncCloseHint(available))
@@ -991,6 +993,7 @@ async function boot(): Promise<void> {
         }
       });
       watchAppFocus(() => {
+        if (updatePromptPending) void promptUpdateAvailable();
         if (deferredStartup) void flushDeferredStartup();
         if (warmPending) {
           warmPending = false;
@@ -3549,7 +3552,7 @@ function settingsHtml(): string {
       </div>
     </div>
     <div class="modal-foot">
-      <div class="modal-foot-left">${icon("shield")}<span>数据仅保存在本机 · 默认不联网 · 无遥测</span></div>
+      <div class="modal-foot-left">${icon("shield")}<span>数据仅保存在本机 · 无遥测</span></div>
       <div class="modal-foot-right"><span>v${APP_VERSION}</span></div>
     </div>
   </div>`;
@@ -7573,6 +7576,40 @@ function handleUpdateProgress(progress: UpdateProgress): void {
   refreshActive();
 }
 
+let updatePromptShown = false;
+let updatePromptPending = false;
+
+/** 启动时自动检查一次更新：失败静默，发现新版本时提示一次。 */
+async function autoCheckForUpdates(): Promise<void> {
+  if (state.updateChecking || state.updateInstalling || state.updateChecked) return;
+  try {
+    const info = await api.checkUpdate();
+    state.updateChecked = true;
+    if (!info) return;
+    state.updateInfo = info;
+    if (state.settingsOpen) renderSettings();
+    await promptUpdateAvailable();
+  } catch {
+    // 离线或网络异常时静默；仍可在设置 › 关于里手动检查。
+  }
+}
+
+/** 有可用更新时提示一次；窗口隐藏或最小化时先记下，回到前台再提示。 */
+async function promptUpdateAvailable(): Promise<void> {
+  const info = state.updateInfo;
+  if (!info || updatePromptShown) return;
+  if (!(await windowActive())) {
+    updatePromptPending = true;
+    return;
+  }
+  updatePromptShown = true;
+  updatePromptPending = false;
+  showToast(`发现新版本 v${info.version}`, "info", {
+    label: "查看更新",
+    onClick: () => openSettings("about"),
+  });
+}
+
 async function checkForUpdates(): Promise<void> {
   if (state.updateChecking || state.updateInstalling) return;
   state.updateChecking = true;
@@ -9754,9 +9791,9 @@ function updatesPanel(): string {
           <div class="update-version">v${escapeHtml(APP_VERSION)}</div>
           <div class="update-sub">构建于 ${escapeHtml(__APP_BUILD_DATE__)} · Windows x64</div>
         </div>
-        <span class="update-status">${icon("shield")}默认不联网</span>
+        <span class="update-status">${icon("shield")}启动时检查更新</span>
       </div>
-      <div class="update-note">${icon("info")}<span>启点不会自动检查更新，仅在你点击「检查更新」时联网一次；下载与安装也需要你手动确认。其余时间应用完全离线。</span></div>
+      <div class="update-note">${icon("info")}<span>启点每次启动会自动检查一次是否有新版本，只请求版本信息、不上传任何数据；发现新版本会提示，下载与安装仍需要你手动确认。</span></div>
       ${updateActionResult()}
     </div>
     <div class="settings-section">
