@@ -179,6 +179,10 @@ export interface Settings {
   hotkeyPauseApps: string[];
   closeToTray: boolean;
   trayQuickApps: boolean;
+  /** 托盘快捷启动中明确选择的常用应用（最多 6 个）；为空时回退到固定 / 最近使用。 */
+  trayQuickAppIds: string[];
+  /** 检查到新版本后自动下载并安装。 */
+  autoDownloadUpdates: boolean;
   cleanupRecycleBin: boolean;
   categories: Category[];
   overrides: Record<string, string>;
@@ -633,6 +637,9 @@ export interface PerfMemoryInfo {
   totalBytes: number;
   freeBytes: number;
   usedBytes: number;
+  /** 提交内存（物理内存 + 页面文件）。 */
+  commitUsedBytes: number;
+  commitTotalBytes: number;
 }
 
 export interface PerfDiskInfo {
@@ -697,6 +704,34 @@ export interface PerfIssue {
   points: number;
 }
 
+/** 评分构成：每个维度的得分与满分。 */
+export interface PerfScorePart {
+  id: string;
+  label: string;
+  points: number;
+  maxPoints: number;
+  detail: string;
+}
+
+/** 体检项：逐项列出正常 / 注意 / 异常与建议动作。 */
+export interface PerfCheck {
+  id: string;
+  label: string;
+  status: "ok" | "info" | "warn" | "bad" | string;
+  value: string;
+  detail: string;
+  /** 建议动作：background / temp / optimize / 空 */
+  action: string;
+}
+
+export interface PerfBattery {
+  present: boolean;
+  acOnline: boolean;
+  percent: number | null;
+  charging: boolean;
+  timeRemainingMin: number | null;
+}
+
 export interface PerfSystemInfo {
   memory: PerfMemoryInfo;
   cpu: PerfCpuInfo;
@@ -711,6 +746,9 @@ export interface PerfSystemInfo {
   score: number;
   scoreLabel: string;
   issues: PerfIssue[];
+  scoreParts: PerfScorePart[];
+  checks: PerfCheck[];
+  battery?: PerfBattery | null;
   history: PerfScorePoint[];
   cleanupTotalBytes: number;
   cleanupCount: number;

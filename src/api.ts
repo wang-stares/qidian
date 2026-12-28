@@ -108,6 +108,19 @@ function normalizeSettings(raw: unknown): Settings {
       typeof incoming.trayQuickApps === "boolean"
         ? incoming.trayQuickApps
         : DEFAULT_SETTINGS.trayQuickApps,
+    trayQuickAppIds: Array.isArray(incoming.trayQuickAppIds)
+      ? [
+          ...new Set(
+            incoming.trayQuickAppIds.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0,
+            ),
+          ),
+        ].slice(0, 6)
+      : [],
+    autoDownloadUpdates:
+      typeof incoming.autoDownloadUpdates === "boolean"
+        ? incoming.autoDownloadUpdates
+        : DEFAULT_SETTINGS.autoDownloadUpdates,
     cleanupRecycleBin:
       typeof incoming.cleanupRecycleBin === "boolean"
         ? incoming.cleanupRecycleBin

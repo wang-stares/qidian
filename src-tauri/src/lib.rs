@@ -1754,7 +1754,10 @@ fn tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 })
             })
             .unwrap_or_default();
-        let mut ids = settings.pinned.clone();
+        let mut ids = settings.tray_quick_app_ids.clone();
+        if ids.is_empty() {
+            ids = settings.pinned.clone();
+        }
         if ids.is_empty() {
             ids = settings.recent.iter().take(6).map(|item| item.id.clone()).collect();
         }

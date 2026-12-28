@@ -1,13 +1,17 @@
 {
   "id": "performance",
   "name": "系统体检",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "minAppVersion": "0.15.0",
   "runtime": "in-app",
   "features": [
     "health-score",
+    "score-parts",
+    "health-checks",
     "score-breakdown",
     "report-copy",
+    "commit-memory",
+    "battery-status",
     "cpu-sampling",
     "multi-disk",
     "disk-health",
@@ -15,5 +19,5 @@
     "score-history",
     "clean-stats"
   ],
-  "description": "只做体检不插手优化：系统健康评分（每项扣分可见）、CPU 与多磁盘状态、物理磁盘健康、资源占用排行与评分趋势，并支持一键复制体检报告。清理、一键优化、电源与 DNS 等优化动作已拆分到「系统优化」插件，不常驻后台，不联网。"
+  "description": "只做体检不插手优化：评分构成（内存/CPU/系统盘/启动项/磁盘健康五维）、逐项体检清单（内存、提交内存、CPU、磁盘、磁盘健康、启动项、电源计划、运行时长、系统版本与电池）、物理磁盘健康、资源占用排行与评分趋势，并支持一键复制体检报告。清理、一键优化、电源与 DNS 等优化动作已拆分到「系统优化」插件，不常驻后台，不联网。"
 }

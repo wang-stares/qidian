@@ -348,6 +348,12 @@ pub struct Settings {
     pub hotkey_pause_apps: Vec<String>,
     pub close_to_tray: bool,
     pub tray_quick_apps: bool,
+    /// 托盘快捷启动中明确选择的常用应用（最多 6 个）；为空时回退到固定 / 最近使用。
+    #[serde(default)]
+    pub tray_quick_app_ids: Vec<String>,
+    /// 检查到新版本后是否自动下载并安装。
+    #[serde(default)]
+    pub auto_download_updates: bool,
     pub cleanup_recycle_bin: bool,
     pub categories: Vec<Category>,
     pub overrides: HashMap<String, String>,
@@ -416,6 +422,8 @@ impl Default for Settings {
             hotkey_pause_apps: Vec::new(),
             close_to_tray: true,
             tray_quick_apps: true,
+            tray_quick_app_ids: Vec::new(),
+            auto_download_updates: false,
             cleanup_recycle_bin: true,
             categories: default_categories(),
             overrides: HashMap::new(),

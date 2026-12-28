@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 const MODULE_ID: &str = "performance";
-const MODULE_VERSION: &str = "1.2.0";
+const MODULE_VERSION: &str = "1.6.0";
 /// 垃圾清理规则包：编译期嵌入二进制，运行时不需要任何外部文件。
 const CLEANUP_RULES: &str = include_str!("../resources/rules/cleanup-rules.json");
 const CLEANUP_RULES_SCHEMA_VERSION: u32 = 1;
@@ -39,6 +39,9 @@ pub struct MemoryInfo {
     pub total_bytes: u64,
     pub free_bytes: u64,
     pub used_bytes: u64,
+    /// 提交内存（物理内存 + 页面文件）已使用与总量。
+    pub commit_used_bytes: u64,
+    pub commit_total_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,6 +114,41 @@ pub struct PerfIssue {
     pub points: u32,
 }
 
+/// 评分构成：每个维度的得分与满分，方便看清分数从哪里来。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScorePart {
+    pub id: String,
+    pub label: String,
+    pub points: u32,
+    pub max_points: u32,
+    pub detail: String,
+}
+
+/// 体检项：逐项列出正常 / 注意 / 异常与建议动作。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfCheck {
+    pub id: String,
+    pub label: String,
+    /// ok / info / warn / bad
+    pub status: String,
+    pub value: String,
+    pub detail: String,
+    /// 建议动作：background / temp / optimize / 空
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatteryInfo {
+    pub present: bool,
+    pub ac_online: bool,
+    pub percent: Option<u32>,
+    pub charging: bool,
+    pub time_remaining_min: Option<u32>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PerfStats {
     #[serde(default)]
@@ -145,6 +183,9 @@ pub struct PerfSystemInfo {
     pub score: u32,
     pub score_label: String,
     pub issues: Vec<PerfIssue>,
+    pub score_parts: Vec<ScorePart>,
+    pub checks: Vec<PerfCheck>,
+    pub battery: Option<BatteryInfo>,
     pub history: Vec<ScorePoint>,
     pub cleanup_total_bytes: u64,
     pub cleanup_count: u64,
@@ -546,102 +587,652 @@ fn probe_physical_disks() -> Vec<PhysicalDiskInfo> {
     Vec::new()
 }
 
-fn health_score(
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+struct HealthFacts {
     memory_percent: u32,
+    memory_used: u64,
+    memory_total: u64,
+    memory_free: u64,
+    commit_percent: u32,
+    commit_used: u64,
+    commit_total: u64,
     disk_percent: u32,
+    system_drive: String,
+    disk_free: u64,
+    disk_total: u64,
+    other_disks: Vec<(String, u32)>,
+    physical_disks: Vec<PhysicalDiskInfo>,
     cpu_percent: u32,
+    cpu_logical: u32,
+    cpu_name: String,
     startup_total: u32,
     startup_enabled: u32,
-) -> (u32, String, Vec<PerfIssue>) {
-    let mut score = 100i32;
-    let mut issues: Vec<PerfIssue> = Vec::new();
+    power_name: String,
+    power_error: bool,
+    power_saver: bool,
+    uptime_seconds: u64,
+    os_caption: String,
+    os_version: String,
+    os_build: String,
+    battery: Option<BatteryInfo>,
+}
 
-    if memory_percent >= 90 {
-        let points = 30;
-        score -= points as i32;
+fn health_report(
+    facts: &HealthFacts,
+) -> (u32, String, Vec<PerfIssue>, Vec<ScorePart>, Vec<PerfCheck>) {
+    let mut issues: Vec<PerfIssue> = Vec::new();
+    let mut parts: Vec<ScorePart> = Vec::new();
+    let mut checks: Vec<PerfCheck> = Vec::new();
+
+    // 内存：30 分
+    let memory_points = if facts.memory_percent >= 90 {
+        8
+    } else if facts.memory_percent >= 80 {
+        18
+    } else if facts.memory_percent >= 70 {
+        26
+    } else {
+        30
+    };
+    parts.push(ScorePart {
+        id: "memory".to_string(),
+        label: "内存".to_string(),
+        points: memory_points,
+        max_points: 30,
+        detail: format!("已用 {}%", facts.memory_percent),
+    });
+    if facts.memory_percent >= 90 {
         issues.push(PerfIssue {
             id: "memory".to_string(),
             title: "内存接近用满".to_string(),
-            detail: format!("已用 {memory_percent}%，结束暂时不用的应用能立刻缓解。"),
+            detail: format!(
+                "已用 {}%，结束暂时不用的应用能立刻缓解。",
+                facts.memory_percent
+            ),
             severity: "high".to_string(),
-            points,
+            points: 30 - memory_points,
         });
-    } else if memory_percent >= 80 {
-        let points = 16;
-        score -= points as i32;
+    } else if facts.memory_percent >= 80 {
         issues.push(PerfIssue {
             id: "memory".to_string(),
             title: "内存压力偏高".to_string(),
-            detail: format!("已用 {memory_percent}%，可以关掉不用的后台应用。"),
+            detail: format!(
+                "已用 {}%，可以关掉不用的后台应用。",
+                facts.memory_percent
+            ),
             severity: "medium".to_string(),
-            points,
+            points: 30 - memory_points,
+        });
+    }
+    let memory_status = if facts.memory_percent >= 90 {
+        "bad"
+    } else if facts.memory_percent >= 80 {
+        "warn"
+    } else {
+        "ok"
+    };
+    checks.push(PerfCheck {
+        id: "memory".to_string(),
+        label: "内存使用".to_string(),
+        status: memory_status.to_string(),
+        value: format!("{}%", facts.memory_percent),
+        detail: format!(
+            "已用 {} / {}，可用 {}",
+            human_bytes(facts.memory_used),
+            human_bytes(facts.memory_total),
+            human_bytes(facts.memory_free)
+        ),
+        action: "background".to_string(),
+    });
+
+    // 提交内存：反映页面文件压力，不重复扣分，只做提示。
+    let commit_status = if facts.commit_percent >= 95 {
+        "bad"
+    } else if facts.commit_percent >= 85 {
+        "warn"
+    } else {
+        "ok"
+    };
+    checks.push(PerfCheck {
+        id: "commit".to_string(),
+        label: "提交内存".to_string(),
+        status: commit_status.to_string(),
+        value: format!("{}%", facts.commit_percent),
+        detail: format!(
+            "已提交 {} / {}（物理内存 + 页面文件）",
+            human_bytes(facts.commit_used),
+            human_bytes(facts.commit_total)
+        ),
+        action: "background".to_string(),
+    });
+    if facts.commit_percent >= 90 {
+        issues.push(PerfIssue {
+            id: "commit".to_string(),
+            title: "提交内存紧张".to_string(),
+            detail: format!(
+                "提交内存已用 {}%，可能触发页面文件频繁读写，建议关闭部分应用。",
+                facts.commit_percent
+            ),
+            severity: if facts.commit_percent >= 96 {
+                "high".to_string()
+            } else {
+                "medium".to_string()
+            },
+            points: 0,
         });
     }
 
-    if disk_percent >= 92 {
-        let points = 30;
-        score -= points as i32;
-        issues.push(PerfIssue {
-            id: "disk".to_string(),
-            title: "系统盘快满了".to_string(),
-            detail: format!("已用 {disk_percent}%，清理临时文件和回收站可以释放空间。"),
-            severity: "high".to_string(),
-            points,
-        });
-    } else if disk_percent >= 85 {
-        let points = 16;
-        score -= points as i32;
-        issues.push(PerfIssue {
-            id: "disk".to_string(),
-            title: "系统盘空间偏紧".to_string(),
-            detail: format!("已用 {disk_percent}%，建议做一次临时文件清理。"),
-            severity: "medium".to_string(),
-            points,
-        });
-    }
-
-    if cpu_percent >= 90 {
-        let points = 16;
-        score -= points as i32;
+    // CPU：20 分
+    let cpu_points = if facts.cpu_percent >= 90 {
+        4
+    } else if facts.cpu_percent >= 75 {
+        12
+    } else if facts.cpu_percent >= 60 {
+        17
+    } else {
+        20
+    };
+    parts.push(ScorePart {
+        id: "cpu".to_string(),
+        label: "CPU".to_string(),
+        points: cpu_points,
+        max_points: 20,
+        detail: format!("占用 {}%", facts.cpu_percent),
+    });
+    if facts.cpu_percent >= 90 {
         issues.push(PerfIssue {
             id: "cpu".to_string(),
             title: "CPU 占用很高".to_string(),
-            detail: format!("整机 CPU 已用 {cpu_percent}%，可在后台查看占用最高的进程。"),
+            detail: format!(
+                "整机 CPU 已用 {}%，可在后台查看占用最高的进程。",
+                facts.cpu_percent
+            ),
             severity: "high".to_string(),
-            points,
+            points: 20 - cpu_points,
         });
-    } else if cpu_percent >= 75 {
-        let points = 8;
-        score -= points as i32;
+    } else if facts.cpu_percent >= 75 {
         issues.push(PerfIssue {
             id: "cpu".to_string(),
             title: "CPU 占用偏高".to_string(),
-            detail: format!("整机 CPU 已用 {cpu_percent}%，短时占用可忽略，持续偏高建议排查后台应用。"),
+            detail: format!(
+                "整机 CPU 已用 {}%，短时占用可忽略，持续偏高建议排查后台应用。",
+                facts.cpu_percent
+            ),
             severity: "medium".to_string(),
-            points,
+            points: 20 - cpu_points,
+        });
+    }
+    let cpu_status = if facts.cpu_percent >= 90 {
+        "bad"
+    } else if facts.cpu_percent >= 75 {
+        "warn"
+    } else {
+        "ok"
+    };
+    checks.push(PerfCheck {
+        id: "cpu".to_string(),
+        label: "CPU 占用".to_string(),
+        status: cpu_status.to_string(),
+        value: format!("{}%", facts.cpu_percent),
+        detail: format!("{} 线程 · {}", facts.cpu_logical, facts.cpu_name),
+        action: "background".to_string(),
+    });
+
+    // 系统盘：25 分
+    let disk_points = if facts.disk_percent >= 92 {
+        8
+    } else if facts.disk_percent >= 85 {
+        15
+    } else if facts.disk_percent >= 75 {
+        21
+    } else {
+        25
+    };
+    parts.push(ScorePart {
+        id: "disk".to_string(),
+        label: "系统盘".to_string(),
+        points: disk_points,
+        max_points: 25,
+        detail: format!("{} 已用 {}%", facts.system_drive, facts.disk_percent),
+    });
+    if facts.disk_percent >= 92 {
+        issues.push(PerfIssue {
+            id: "disk".to_string(),
+            title: "系统盘快满了".to_string(),
+            detail: format!(
+                "已用 {}%，清理临时文件和回收站可以释放空间。",
+                facts.disk_percent
+            ),
+            severity: "high".to_string(),
+            points: 25 - disk_points,
+        });
+    } else if facts.disk_percent >= 85 {
+        issues.push(PerfIssue {
+            id: "disk".to_string(),
+            title: "系统盘空间偏紧".to_string(),
+            detail: format!(
+                "已用 {}%，建议做一次临时文件清理。",
+                facts.disk_percent
+            ),
+            severity: "medium".to_string(),
+            points: 25 - disk_points,
+        });
+    }
+    let disk_status = if facts.disk_percent >= 92 {
+        "bad"
+    } else if facts.disk_percent >= 85 {
+        "warn"
+    } else {
+        "ok"
+    };
+    checks.push(PerfCheck {
+        id: "disk".to_string(),
+        label: "系统盘空间".to_string(),
+        status: disk_status.to_string(),
+        value: format!("{}%", facts.disk_percent),
+        detail: format!(
+            "{} 可用 {} / {}",
+            facts.system_drive,
+            human_bytes(facts.disk_free),
+            human_bytes(facts.disk_total)
+        ),
+        action: "temp".to_string(),
+    });
+
+    // 其他磁盘：不参与评分，但空间告急时给出提醒。
+    if !facts.other_disks.is_empty() {
+        let worst = facts
+            .other_disks
+            .iter()
+            .max_by_key(|(_, percent)| *percent)
+            .cloned();
+        let status = if let Some((_, percent)) = &worst {
+            if *percent >= 92 {
+                "bad"
+            } else if *percent >= 85 {
+                "warn"
+            } else {
+                "ok"
+            }
+        } else {
+            "ok"
+        };
+        let value = match &worst {
+            Some((drive, percent)) if *percent >= 75 => format!("{drive} {percent}%"),
+            _ => "空间充足".to_string(),
+        };
+        let detail = facts
+            .other_disks
+            .iter()
+            .map(|(drive, percent)| format!("{drive} 已用 {percent}%"))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if let Some((drive, percent)) = &worst {
+            if *percent >= 92 {
+                issues.push(PerfIssue {
+                    id: "other_disk".to_string(),
+                    title: "其他磁盘空间紧张".to_string(),
+                    detail: format!("{drive} 已用 {percent}%，建议清理或转移大文件。"),
+                    severity: "medium".to_string(),
+                    points: 0,
+                });
+            }
+        }
+        checks.push(PerfCheck {
+            id: "other_disks".to_string(),
+            label: "其他磁盘".to_string(),
+            status: status.to_string(),
+            value,
+            detail,
+            action: "temp".to_string(),
         });
     }
 
-    if startup_enabled >= 10 {
-        let points = 12;
-        score -= points as i32;
+    // 物理磁盘健康：10 分
+    let (disk_health_points, disk_health_status, disk_health_value, disk_health_detail) =
+        if facts.physical_disks.is_empty() {
+            (
+                8,
+                "info",
+                "未读取".to_string(),
+                "系统未提供物理磁盘健康接口；分区占用检查仍正常。".to_string(),
+            )
+        } else {
+            let unhealthy: Vec<&PhysicalDiskInfo> = facts
+                .physical_disks
+                .iter()
+                .filter(|disk| disk.health.to_lowercase().contains("unhealthy"))
+                .collect();
+            let warning: Vec<&PhysicalDiskInfo> = facts
+                .physical_disks
+                .iter()
+                .filter(|disk| disk.health.to_lowercase().contains("warning"))
+                .collect();
+            let unknown_count = facts
+                .physical_disks
+                .iter()
+                .filter(|disk| {
+                    let health = disk.health.trim().to_lowercase();
+                    health.is_empty() || health == "unknown"
+                })
+                .count();
+            let names = |list: &[&PhysicalDiskInfo]| {
+                list.iter()
+                    .map(|disk| disk.name.clone())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            };
+            if !unhealthy.is_empty() {
+                (
+                    0,
+                    "bad",
+                    "异常".to_string(),
+                    format!(
+                        "{} 报告不健康，建议尽快备份重要数据并检查硬盘。",
+                        names(&unhealthy)
+                    ),
+                )
+            } else if !warning.is_empty() {
+                (
+                    5,
+                    "warn",
+                    "警告".to_string(),
+                    format!(
+                        "{} 报告警告状态，建议关注温度与寿命。",
+                        names(&warning)
+                    ),
+                )
+            } else if unknown_count == facts.physical_disks.len() {
+                (
+                    8,
+                    "info",
+                    "未知".to_string(),
+                    "无法读取健康状态，但磁盘仍可正常使用。".to_string(),
+                )
+            } else {
+                let all = facts
+                    .physical_disks
+                    .iter()
+                    .map(|disk| disk.name.clone())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                (
+                    10,
+                    "ok",
+                    format!("{} 块正常", facts.physical_disks.len()),
+                    all,
+                )
+            }
+        };
+    parts.push(ScorePart {
+        id: "disk_health".to_string(),
+        label: "磁盘健康".to_string(),
+        points: disk_health_points,
+        max_points: 10,
+        detail: disk_health_value.clone(),
+    });
+    if disk_health_points < 8 {
+        issues.push(PerfIssue {
+            id: "disk_health".to_string(),
+            title: if disk_health_points == 0 {
+                "物理磁盘健康异常".to_string()
+            } else {
+                "物理磁盘健康警告".to_string()
+            },
+            detail: disk_health_detail.clone(),
+            severity: if disk_health_points == 0 {
+                "high".to_string()
+            } else {
+                "medium".to_string()
+            },
+            points: 10 - disk_health_points,
+        });
+    }
+    checks.push(PerfCheck {
+        id: "disk_health".to_string(),
+        label: "物理磁盘健康".to_string(),
+        status: disk_health_status.to_string(),
+        value: disk_health_value,
+        detail: disk_health_detail,
+        action: "".to_string(),
+    });
+
+    // 启动项：15 分
+    let startup_points = if facts.startup_total == 0 {
+        15
+    } else if facts.startup_enabled >= 10 {
+        3
+    } else if facts.startup_enabled >= 6 {
+        9
+    } else if facts.startup_enabled * 2 > facts.startup_total {
+        12
+    } else {
+        15
+    };
+    parts.push(ScorePart {
+        id: "startup".to_string(),
+        label: "启动项".to_string(),
+        points: startup_points,
+        max_points: 15,
+        detail: format!("{} / {} 启用", facts.startup_enabled, facts.startup_total),
+    });
+    if facts.startup_enabled >= 10 {
         issues.push(PerfIssue {
             id: "startup".to_string(),
             title: "开机自启动偏多".to_string(),
-            detail: format!("{startup_enabled} / {startup_total} 项随登录启动，会拖慢开机。"),
+            detail: format!(
+                "{} / {} 项随登录启动，会拖慢开机。",
+                facts.startup_enabled, facts.startup_total
+            ),
             severity: "medium".to_string(),
-            points,
+            points: 15 - startup_points,
         });
-    } else if startup_total > 0 && startup_enabled * 2 > startup_total {
-        let points = 6;
-        score -= points as i32;
+    } else if facts.startup_total > 0 && facts.startup_enabled >= 6 {
+        issues.push(PerfIssue {
+            id: "startup".to_string(),
+            title: "启动项偏多".to_string(),
+            detail: format!(
+                "{} / {} 项随登录启动，可按需关闭。",
+                facts.startup_enabled, facts.startup_total
+            ),
+            severity: "medium".to_string(),
+            points: 15 - startup_points,
+        });
+    } else if facts.startup_total > 0 && facts.startup_enabled * 2 > facts.startup_total {
         issues.push(PerfIssue {
             id: "startup".to_string(),
             title: "多数启动项已开启".to_string(),
-            detail: format!("{startup_enabled} / {startup_total} 项启用，可按需关闭。"),
+            detail: format!(
+                "{} / {} 项启用，可按需关闭。",
+                facts.startup_enabled, facts.startup_total
+            ),
             severity: "low".to_string(),
-            points,
+            points: 15 - startup_points,
         });
+    }
+    let startup_status = if facts.startup_enabled >= 10 {
+        "bad"
+    } else if facts.startup_enabled >= 6 {
+        "warn"
+    } else {
+        "ok"
+    };
+    checks.push(PerfCheck {
+        id: "startup".to_string(),
+        label: "开机启动项".to_string(),
+        status: startup_status.to_string(),
+        value: format!("{} / {} 启用", facts.startup_enabled, facts.startup_total),
+        detail: if facts.startup_total == 0 {
+            "未检测到随登录启动的应用".to_string()
+        } else {
+            "登录 Windows 时自动启动的应用数量".to_string()
+        },
+        action: "background".to_string(),
+    });
+
+    // 电源计划：只做提示，不扣分。
+    if facts.power_error {
+        checks.push(PerfCheck {
+            id: "power".to_string(),
+            label: "电源计划".to_string(),
+            status: "info".to_string(),
+            value: "读取受限".to_string(),
+            detail: "未能读取当前电源计划，可在系统优化中查看。".to_string(),
+            action: "optimize".to_string(),
+        });
+    } else {
+        checks.push(PerfCheck {
+            id: "power".to_string(),
+            label: "电源计划".to_string(),
+            status: if facts.power_saver { "info" } else { "ok" }.to_string(),
+            value: facts.power_name.clone(),
+            detail: if facts.power_saver {
+                "当前为省电计划，可能限制性能；需要性能时可在系统优化中切换。".to_string()
+            } else {
+                "均衡 / 高性能计划适合日常使用。".to_string()
+            },
+            action: "optimize".to_string(),
+        });
+        if facts.power_saver {
+            issues.push(PerfIssue {
+                id: "power".to_string(),
+                title: "当前为省电电源计划".to_string(),
+                detail: "省电计划会降低性能，需要性能时可在系统优化中切换。".to_string(),
+                severity: "low".to_string(),
+                points: 0,
+            });
+        }
+    }
+
+    // 运行时长：只做提示，不扣分。
+    let days = facts.uptime_seconds / 86_400;
+    let hours = (facts.uptime_seconds % 86_400) / 3600;
+    let uptime_value = if days >= 1 {
+        format!("{days} 天 {hours} 小时")
+    } else {
+        format!("{hours} 小时")
+    };
+    let uptime_status = if days >= 14 {
+        "warn"
+    } else if days >= 7 {
+        "info"
+    } else {
+        "ok"
+    };
+    checks.push(PerfCheck {
+        id: "uptime".to_string(),
+        label: "系统运行时长".to_string(),
+        status: uptime_status.to_string(),
+        value: uptime_value,
+        detail: if days >= 7 {
+            "已连续运行较久，重启一次可释放内核与驱动缓存。".to_string()
+        } else {
+            "近期重启过，系统缓存处于较新状态。".to_string()
+        },
+        action: "".to_string(),
+    });
+    if days >= 14 {
+        issues.push(PerfIssue {
+            id: "uptime".to_string(),
+            title: format!("系统已连续运行 {days} 天"),
+            detail: "重启一次可以清理内核与驱动缓存，建议保存工作后重启。".to_string(),
+            severity: "low".to_string(),
+            points: 0,
+        });
+    }
+
+    // 系统版本：只做提示，不扣分。
+    let build_number = facts.os_build.parse::<u32>().unwrap_or(0);
+    let os_label = format!("{} {}", facts.os_caption, facts.os_version)
+        .trim()
+        .to_string();
+    let windows10 = facts.os_caption.to_lowercase().contains("windows 10");
+    let os_status = if windows10 || (build_number > 0 && build_number < 19045) {
+        "warn"
+    } else if facts.os_caption.to_lowercase().contains("windows 11") {
+        "ok"
+    } else {
+        "info"
+    };
+    checks.push(PerfCheck {
+        id: "os".to_string(),
+        label: "系统版本".to_string(),
+        status: os_status.to_string(),
+        value: os_label.clone(),
+        detail: if windows10 {
+            "Windows 10 已停止支持，建议升级到 Windows 11 以获得安全更新。".to_string()
+        } else if build_number > 0 {
+            format!("构建 {build_number}，可继续接收系统更新。")
+        } else {
+            "未能读取系统构建号。".to_string()
+        },
+        action: "".to_string(),
+    });
+    if windows10 {
+        issues.push(PerfIssue {
+            id: "os".to_string(),
+            title: "Windows 10 已停止支持".to_string(),
+            detail: "建议升级到 Windows 11 以获得安全更新与性能改进。".to_string(),
+            severity: "low".to_string(),
+            points: 0,
+        });
+    }
+
+    // 电池：仅笔记本存在电池时显示。
+    if let Some(battery) = &facts.battery {
+        if battery.present {
+            let percent = battery.percent.unwrap_or(0);
+            let status = if battery.ac_online {
+                "ok"
+            } else if percent <= 20 && !battery.charging {
+                "bad"
+            } else if percent <= 40 && !battery.charging {
+                "warn"
+            } else {
+                "ok"
+            };
+            let detail = if battery.ac_online {
+                "已接通电源".to_string()
+            } else if battery.charging {
+                "正在充电".to_string()
+            } else {
+                match battery.time_remaining_min {
+                    Some(minutes) => format!("使用电池供电，预计还可使用 {minutes} 分钟"),
+                    None => "使用电池供电".to_string(),
+                }
+            };
+            if status == "bad" {
+                issues.push(PerfIssue {
+                    id: "battery".to_string(),
+                    title: "电量偏低".to_string(),
+                    detail: format!("当前电量 {percent}%，请尽快接通电源避免工作丢失。"),
+                    severity: "medium".to_string(),
+                    points: 0,
+                });
+            }
+            checks.push(PerfCheck {
+                id: "battery".to_string(),
+                label: "电池状态".to_string(),
+                status: status.to_string(),
+                value: format!("{percent}%"),
+                detail,
+                action: "".to_string(),
+            });
+        }
     }
 
     if issues.is_empty() {
@@ -654,7 +1245,8 @@ fn health_score(
         });
     }
 
-    let score = score.clamp(0, 100) as u32;
+    let total: u32 = parts.iter().map(|part| part.points).sum();
+    let score = total.min(100);
     let label = if score >= 90 {
         "运行良好"
     } else if score >= 80 {
@@ -664,7 +1256,48 @@ fn health_score(
     } else {
         "建议清理"
     };
-    (score, label.to_string(), issues)
+    (score, label.to_string(), issues, parts, checks)
+}
+
+#[cfg(windows)]
+fn battery_info() -> Option<BatteryInfo> {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+    let mut status = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+    // BatteryFlag：128 = 没有电池，255 = 未知。
+    if status.BatteryFlag == 128 || status.BatteryFlag == 255 {
+        return Some(BatteryInfo {
+            present: false,
+            ac_online: status.ACLineStatus == 1,
+            percent: None,
+            charging: false,
+            time_remaining_min: None,
+        });
+    }
+    let percent = if status.BatteryLifePercent <= 100 {
+        Some(status.BatteryLifePercent as u32)
+    } else {
+        None
+    };
+    let charging = status.BatteryFlag & 8 != 0;
+    let time_remaining_min = if status.BatteryLifeTime != u32::MAX && status.BatteryLifeTime > 0 {
+        Some(status.BatteryLifeTime / 60)
+    } else {
+        None
+    };
+    Some(BatteryInfo {
+        present: true,
+        ac_online: status.ACLineStatus == 1,
+        percent,
+        charging,
+        time_remaining_min,
+    })
+}
+
+#[cfg(not(windows))]
+fn battery_info() -> Option<BatteryInfo> {
+    None
 }
 
 #[cfg(windows)]
@@ -684,24 +1317,27 @@ fn system_info_windows(base: &Path) -> Result<PerfSystemInfo, String> {
 
     let stats_snapshot = load_stats(base);
     let hw_due = hardware_cache_due(&stats_snapshot);
-    // CPU 采样（约 300ms）、电源计划、启动项与磁盘型号探测（首次会启动 PowerShell）
+    // CPU 采样（约 300ms）、电源计划、启动项、电池与磁盘型号探测（首次会启动 PowerShell）
     // 互相独立，并行执行，打开体检页的等待时间取决于最慢的一项而不是累加。
-    let (sample, power_result, app_startups, hardware_disks) = std::thread::scope(|scope| {
-        let cpu = scope.spawn(|| crate::processes::sample_resources(6));
-        let power = scope.spawn(power_info);
-        let startups = scope.spawn(crate::startup::list_app_startup);
-        let hardware =
-            scope.spawn(move || if hw_due { Some(probe_physical_disks()) } else { None });
-        (
-            cpu.join().unwrap_or_else(|_| crate::processes::ResourceSample {
-                cpu_percent: 0,
-                items: Vec::new(),
-            }),
-            power.join().ok(),
-            startups.join().unwrap_or_default(),
-            hardware.join().ok().flatten(),
-        )
-    });
+    let (sample, power_result, app_startups, hardware_disks, battery) =
+        std::thread::scope(|scope| {
+            let cpu = scope.spawn(|| crate::processes::sample_resources(6));
+            let power = scope.spawn(power_info);
+            let startups = scope.spawn(crate::startup::list_app_startup);
+            let hardware =
+                scope.spawn(move || if hw_due { Some(probe_physical_disks()) } else { None });
+            let battery = scope.spawn(battery_info);
+            (
+                cpu.join().unwrap_or_else(|_| crate::processes::ResourceSample {
+                    cpu_percent: 0,
+                    items: Vec::new(),
+                }),
+                power.join().ok(),
+                startups.join().unwrap_or_default(),
+                hardware.join().ok().flatten(),
+                battery.join().ok().flatten(),
+            )
+        });
     let logical = std::thread::available_parallelism()
         .map(|value| value.get() as u32)
         .unwrap_or(1);
@@ -748,23 +1384,68 @@ fn system_info_windows(base: &Path) -> Result<PerfSystemInfo, String> {
     };
     let startup_total = app_startups.len() as u32;
     let startup_enabled = app_startups.iter().filter(|item| item.enabled).count() as u32;
-    let memory_percent = percent_of(
-        memory.ullTotalPhys.saturating_sub(memory.ullAvailPhys),
-        memory.ullTotalPhys,
-    );
+    let memory_used = memory.ullTotalPhys.saturating_sub(memory.ullAvailPhys);
+    let memory_percent = percent_of(memory_used, memory.ullTotalPhys);
+    let commit_total = memory.ullTotalPageFile;
+    let commit_used = memory
+        .ullTotalPageFile
+        .saturating_sub(memory.ullAvailPageFile);
+    let commit_percent = percent_of(commit_used, commit_total);
     let disk_percent = percent_of(system_disk.used_bytes, system_disk.total_bytes);
-    let (score, score_label, issues) = health_score(
-        memory_percent,
-        disk_percent,
-        cpu.usage_percent,
-        startup_total,
-        startup_enabled,
-    );
+    let uptime_seconds = unsafe { GetTickCount64() } / 1000;
 
     let mut stats = stats_snapshot;
-    let mut dirty = update_history(&mut stats, score);
+    let mut dirty = false;
     if let Some(disks) = hardware_disks {
         apply_hardware_probe(&mut stats, disks);
+        dirty = true;
+    }
+
+    let other_disks = disks
+        .iter()
+        .filter(|disk| !disk.system)
+        .map(|disk| {
+            (
+                disk.drive.clone(),
+                percent_of(disk.used_bytes, disk.total_bytes),
+            )
+        })
+        .collect::<Vec<_>>();
+    let power_error = power.error.is_some();
+    let power_saver = !power_error
+        && (power.guid.eq_ignore_ascii_case(POWER_SAVER)
+            || power.name.contains("省电")
+            || power.name.contains("节能"));
+    let facts = HealthFacts {
+        memory_percent,
+        memory_used,
+        memory_total: memory.ullTotalPhys,
+        memory_free: memory.ullAvailPhys,
+        commit_percent,
+        commit_used,
+        commit_total,
+        disk_percent,
+        system_drive: system_disk.drive.clone(),
+        disk_free: system_disk.free_bytes,
+        disk_total: system_disk.total_bytes,
+        other_disks,
+        physical_disks: stats.physical_disks.clone(),
+        cpu_percent: cpu.usage_percent,
+        cpu_logical: cpu.logical,
+        cpu_name: cpu.name.clone(),
+        startup_total,
+        startup_enabled,
+        power_name: power.name.clone(),
+        power_error,
+        power_saver,
+        uptime_seconds,
+        os_caption: caption.clone(),
+        os_version: version.clone(),
+        os_build: build.clone(),
+        battery: battery.clone(),
+    };
+    let (score, score_label, issues, score_parts, checks) = health_report(&facts);
+    if update_history(&mut stats, score) {
         dirty = true;
     }
     if dirty {
@@ -775,7 +1456,9 @@ fn system_info_windows(base: &Path) -> Result<PerfSystemInfo, String> {
         memory: MemoryInfo {
             total_bytes: memory.ullTotalPhys,
             free_bytes: memory.ullAvailPhys,
-            used_bytes: memory.ullTotalPhys.saturating_sub(memory.ullAvailPhys),
+            used_bytes: memory_used,
+            commit_used_bytes: commit_used,
+            commit_total_bytes: commit_total,
         },
         cpu,
         disk: system_disk,
@@ -787,13 +1470,16 @@ fn system_info_windows(base: &Path) -> Result<PerfSystemInfo, String> {
             caption,
             version,
             build,
-            uptime_seconds: unsafe { GetTickCount64() } / 1000,
+            uptime_seconds,
         },
         startup_total,
         startup_enabled,
         score,
         score_label,
         issues,
+        score_parts,
+        checks,
+        battery,
         history: stats.history.clone(),
         cleanup_total_bytes: stats.freed_bytes,
         cleanup_count: stats.clean_count,

@@ -77,6 +77,7 @@ import type {
   OptimizeOutcome,
   OptimizePreset,
   OptimizeSession,
+  PerfCheck,
   PerfCleanResult,
   PerfDiskInfo,
   PerfHog,
@@ -271,6 +272,8 @@ interface UiState {
   perfSystem: PerfSystemInfo | null;
   perfSystemLoading: boolean;
   perfSystemError: string | null;
+  /** 最近一次体检完成时间。 */
+  perfSystemAt: number | null;
   perfTempScan: PerfTempScan | null;
   perfTempLoading: boolean;
   perfTempError: string | null;
@@ -375,6 +378,9 @@ interface UiState {
   /** 捕获中的组合键草稿，Enter 才写入设置。 */
   hotkeyDraft: string | null;
   hotkeyAppPick: string;
+  /** 应用快捷键 / 托盘快捷应用选择器的搜索词。 */
+  hotkeyAppSearch: string;
+  trayQuickSearch: string;
   doubleCtrlBusy: boolean;
   /** 快捷键避让状态：全屏 / 指定应用在前台时暂停。 */
   hotkeyPause: HotkeyPauseState | null;
@@ -402,6 +408,8 @@ interface UiState {
   /** 下载进度百分比；null 表示尚未收到进度事件。 */
   updateProgress: number | null;
   updateError: string | null;
+  /** 最近一次检查更新的时间。 */
+  updateLastCheckedAt: number | null;
   diagExporting: boolean;
   diagPath: string | null;
   /** 删除/完全清除失败时占用目录的进程，非空时弹确认框。 */
@@ -504,6 +512,7 @@ const state: UiState = {
   perfSystem: null,
   perfSystemLoading: false,
   perfSystemError: null,
+  perfSystemAt: null,
   perfTempScan: null,
   perfTempLoading: false,
   perfTempError: null,
@@ -591,6 +600,8 @@ const state: UiState = {
   hotkeyCapture: null,
   hotkeyDraft: null,
   hotkeyAppPick: "",
+  hotkeyAppSearch: "",
+  trayQuickSearch: "",
   doubleCtrlBusy: false,
   hotkeyPause: null,
   hotkeyWindowApps: [],
@@ -613,6 +624,7 @@ const state: UiState = {
   updateInstalling: false,
   updateProgress: null,
   updateError: null,
+  updateLastCheckedAt: null,
   diagExporting: false,
   diagPath: null,
   lockedPrompt: null,
@@ -871,6 +883,8 @@ let renderRaf = 0;
 let renderScopeAll = true;
 let previousFocus: HTMLElement | null = null;
 let settingsAnimated = false;
+/** 从右键 / Ctrl+K 直达设置某个分区时，渲染完成后滚动到该节点。 */
+let pendingBootSection: string | null = null;
 
 /**
  * 仅 dev 的渲染计时：把最近 20 次「搜索过滤 / 内容渲染」的毫秒数挂到
@@ -1020,7 +1034,11 @@ async function boot(): Promise<void> {
         }
       });
       watchAppFocus(() => {
-        if (updatePromptPending) void promptUpdateAvailable();
+        if (updateAutoPending && state.settings.autoDownloadUpdates && state.updateInfo) {
+          void startAutoUpdate(state.updateInfo);
+        } else if (updatePromptPending) {
+          void promptUpdateAvailable();
+        }
         if (deferredStartup) void flushDeferredStartup();
         if (warmPending) {
           warmPending = false;
@@ -2843,6 +2861,8 @@ type CommandActionId =
   | "reveal"
   | "copy"
   | "pin"
+  | "hotkey"
+  | "trayQuick"
   | "manage"
   | "create"
   | "uninstall";
@@ -2870,10 +2890,17 @@ function shortcutTargetFor(app: AppEntry): string {
 function commandActions(app: AppEntry): CommandAction[] {
   const path = app.installLocation || app.shortcutPath || "";
   const pinned = state.settings.pinned.includes(app.id);
+  const inTrayQuick = (state.settings.trayQuickAppIds ?? []).includes(app.id);
   const canReveal = app.source !== "uwp" && path.length > 0;
   return [
     { id: "launch", label: "打开", glyph: "arrow-up-right", disabled: !app.launchable },
     { id: "admin", label: "以管理员身份运行", glyph: "shield", disabled: !app.launchable },
+    { id: "hotkey", label: "设置启动快捷键…", glyph: "zap" },
+    {
+      id: "trayQuick",
+      label: inTrayQuick ? "移出托盘快捷启动" : "加入托盘快捷启动",
+      glyph: "pin",
+    },
     { id: "reveal", label: "打开所在文件夹", glyph: "folder", disabled: !canReveal },
     { id: "copy", label: "复制应用路径", glyph: "doc", disabled: !path },
     { id: "pin", label: pinned ? "取消固定" : "固定到常用", glyph: "pin" },
@@ -3112,6 +3139,14 @@ function executeCommandAction(id: CommandActionId): void {
   }
   if (action.id === "pin") {
     togglePinned(app);
+    return;
+  }
+  if (action.id === "hotkey") {
+    openAppHotkeySetup(app);
+    return;
+  }
+  if (action.id === "trayQuick") {
+    toggleTrayQuickApp(app.id);
     return;
   }
   if (action.id === "uninstall") {
@@ -5214,22 +5249,22 @@ function perfState(message: string, error = false, action = "perf-refresh"): str
 }
 
 function performanceInstallCard(): string {
-  const version = state.perfStatus?.availableVersion ?? "1.4.0";
+  const version = state.perfStatus?.availableVersion ?? "1.6.0";
   return `<div class="perf-install-card">
     <div class="perf-hero">
       <div class="perf-hero-icon">${icon("monitor")}</div>
       <div class="perf-hero-copy">
         <h3>系统体检</h3>
-        <p>只体检不优化：健康评分、CPU 与磁盘状态、资源排行与趋势。安装前不运行、不常驻内存。</p>
+        <p>只体检不优化：五维评分构成、逐项体检清单、提交内存与电池状态、CPU 与磁盘状态、资源排行与趋势。安装前不运行、不常驻内存。</p>
       </div>
       <span class="perf-version">v${escapeHtml(version)}</span>
     </div>
     <div class="perf-feature-grid">
-      <div class="perf-feature">${icon("monitor")}<div><strong>健康评分</strong><span>CPU、内存、磁盘、启动项综合评分与最近 7 天趋势。</span></div></div>
-      <div class="perf-feature">${icon("hard-drive")}<div><strong>磁盘健康</strong><span>所有固定磁盘占用与物理磁盘健康、介质类型。</span></div></div>
-      <div class="perf-feature">${icon("cpu")}<div><strong>资源排行</strong><span>0.3 秒采样，列出占用最高的进程与应用。</span></div></div>
+      <div class="perf-feature">${icon("monitor")}<div><strong>评分与体检项</strong><span>内存、CPU、系统盘、磁盘健康、启动项五维评分，逐项给出正常 / 注意 / 异常。</span></div></div>
+      <div class="perf-feature">${icon("hard-drive")}<div><strong>磁盘与系统状态</strong><span>所有固定磁盘占用、物理磁盘健康、提交内存、电源计划、运行时长与电池。</span></div></div>
+      <div class="perf-feature">${icon("cpu")}<div><strong>资源排行</strong><span>0.3 秒采样，列出占用最高的进程与应用，并记录 30 天评分趋势。</span></div></div>
     </div>
-    <div class="perf-note">${icon("info")}<span>清理、一键优化、电源计划与 DNS 等优化动作已拆分到「系统优化」插件，避免把体检和优化混在一起。模块由启点主程序内置，点击安装时才写入本地模块清单，不联网、0 常驻内存。</span></div>
+    <div class="perf-note">${icon("info")}<span>清理、一键优化、电源计划与 DNS 等优化动作已拆分到「系统优化」插件，避免把体检和优化混在一起；体检项里的建议动作会直接跳转到对应页面。模块由启点主程序内置，点击安装时才写入本地模块清单，不联网、0 常驻内存。</span></div>
     <div class="perf-install-actions">
       <button class="primary-btn" data-settings-action="perf-install" data-focus-key="perf-install"${
         state.perfInstalling ? " disabled" : ""
@@ -5290,6 +5325,10 @@ function performanceMetrics(): string {
   const disks = info.disks.length > 0 ? info.disks : [info.disk];
   const diskFree = disks.reduce((sum, disk) => sum + disk.freeBytes, 0);
   const diskTotal = disks.reduce((sum, disk) => sum + disk.totalBytes, 0);
+  const commitPercent =
+    info.memory.commitTotalBytes > 0
+      ? Math.min(100, (info.memory.commitUsedBytes / info.memory.commitTotalBytes) * 100)
+      : null;
   const power = info.power;
   let advice = "";
   let adviceAction = "";
@@ -5300,8 +5339,8 @@ function performanceMetrics(): string {
     advice = `内存使用较高（${Math.round(memoryPercent)}%），可前往后台关闭暂时不用的应用。`;
     adviceAction = backgroundAction("control-link", "打开后台管理 →");
   } else if (diskPercent >= 90) {
-    advice = `系统盘空间偏紧（已用 ${Math.round(diskPercent)}%），可用下方临时文件清理释放空间。`;
-    adviceAction = `<button class="control-link" data-settings-action="perf-temp-scan" data-focus-key="perf-scan">扫描清理项 →</button>`;
+    advice = `系统盘空间偏紧（已用 ${Math.round(diskPercent)}%），可前往系统优化清理临时文件释放空间。`;
+    adviceAction = perfOptimizeLink("前往系统优化清理 →");
   }
   return `<div class="perf-metrics">
       <div class="perf-metric">
@@ -5322,7 +5361,9 @@ function performanceMetrics(): string {
           info.memory.totalBytes,
         )}</div>
         <div class="perf-meter"><span style="width:${memoryPercent.toFixed(1)}%" class="${meterTone(memoryPercent)}"></span></div>
-        <div class="perf-metric-sub">可用 ${formatBytes(info.memory.freeBytes)}</div>
+        <div class="perf-metric-sub">可用 ${formatBytes(info.memory.freeBytes)}${
+          commitPercent === null ? "" : ` · 提交 ${Math.round(commitPercent)}%`
+        }</div>
       </div>
       <div class="perf-metric">
         <div class="perf-metric-head">${icon("hard-drive")}<span>系统盘 ${escapeHtml(
@@ -5362,17 +5403,98 @@ function performanceMetrics(): string {
     ${advice ? `<div class="perf-advice">${icon("info")}<span>${escapeHtml(advice)}</span>${adviceAction}</div>` : ""}`;
 }
 
+function perfOptimizeLink(label: string): string {
+  if (moduleReady("optimize")) {
+    return `<button class="control-link" data-surface="optimize">${label}</button>`;
+  }
+  return `<span class="surface-missing">安装系统优化后可处理</span>`;
+}
+
 function perfIssueAction(id: string): string {
-  if (id === "memory" || id === "startup" || id === "cpu") {
+  if (id === "memory" || id === "startup" || id === "cpu" || id === "commit") {
     return backgroundAction(
       "control-link",
       id === "startup" ? "管理启动项 →" : "去后台管理 →",
     );
   }
-  if (id === "disk") {
-    return `<button class="control-link" data-settings-action="perf-temp-scan" data-focus-key="perf-scan">扫描清理项 →</button>`;
+  if (id === "disk" || id === "other_disk") {
+    return perfOptimizeLink("前往系统优化清理 →");
+  }
+  if (id === "power") {
+    return perfOptimizeLink("打开系统优化 →");
   }
   return "";
+}
+
+function perfCheckAction(check: PerfCheck): string {
+  if (check.action === "background") {
+    return backgroundAction("control-link", "去后台管理 →");
+  }
+  if (check.action === "temp") {
+    return perfOptimizeLink("前往系统优化清理 →");
+  }
+  if (check.action === "optimize") {
+    return perfOptimizeLink("打开系统优化 →");
+  }
+  return "";
+}
+
+function performanceChecksCard(): string {
+  const info = state.perfSystem;
+  if (!info) return "";
+  const checks = info.checks ?? [];
+  if (checks.length === 0) return "";
+  const counts = { ok: 0, info: 0, warn: 0, bad: 0 };
+  for (const check of checks) {
+    if (check.status === "bad") counts.bad += 1;
+    else if (check.status === "warn") counts.warn += 1;
+    else if (check.status === "info") counts.info += 1;
+    else counts.ok += 1;
+  }
+  const summary = [
+    `<span class="perf-check-summary is-ok">${counts.ok} 项正常</span>`,
+    counts.info > 0 ? `<span class="perf-check-summary is-info">${counts.info} 项提示</span>` : "",
+    counts.warn > 0 ? `<span class="perf-check-summary is-warn">${counts.warn} 项注意</span>` : "",
+    counts.bad > 0 ? `<span class="perf-check-summary is-bad">${counts.bad} 项异常</span>` : "",
+  ].join("");
+  return `<div class="perf-card">
+    <div class="perf-card-head">
+      <div class="perf-card-title">${icon("shield")}<div><strong>体检项清单</strong><p>逐项检查内存、CPU、磁盘、启动项与系统状态；每项给出当前值与建议动作，只读不改。</p></div></div>
+      <div class="perf-check-summary-row">${summary}</div>
+    </div>
+    <div class="perf-check-grid">
+      ${checks
+        .map((check) => {
+          const action = perfCheckAction(check);
+          const statusLabel =
+            check.status === "bad"
+              ? "异常"
+              : check.status === "warn"
+                ? "注意"
+                : check.status === "info"
+                  ? "提示"
+                  : "正常";
+          const glyph =
+            check.status === "ok"
+              ? "check"
+              : check.status === "info"
+                ? "info"
+                : check.status === "warn"
+                  ? "zap"
+                  : "close";
+          return `<div class="perf-check-row is-${escapeHtml(check.status)}">
+            <span class="perf-check-icon" aria-hidden="true">${icon(glyph)}</span>
+            <div class="perf-check-copy">
+              <div class="perf-check-title"><strong>${escapeHtml(check.label)}</strong><span class="perf-check-badge">${statusLabel}</span></div>
+              <small>${escapeHtml(check.detail)}</small>
+            </div>
+            <span class="perf-check-value">${escapeHtml(check.value)}</span>
+            ${action}
+          </div>`;
+        })
+        .join("")}
+    </div>
+  </div>`;
 }
 
 /** 把当前体检结果整理成可粘贴求助的纯文本报告。 */
@@ -5388,6 +5510,13 @@ function buildPerformanceReport(): string {
   lines.push(`运行时长：${Math.floor(info.os.uptimeSeconds / 3600)} 小时`);
   lines.push(`健康评分：${info.score} 分（${info.scoreLabel}）`);
   lines.push("");
+  if (info.scoreParts.length > 0) {
+    lines.push(
+      `评分构成：${info.scoreParts
+        .map((part) => `${part.label} ${part.points}/${part.maxPoints}`)
+        .join(" · ")}`,
+    );
+  }
   lines.push(`CPU：${info.cpu.name} · ${info.cpu.logical} 线程 · 占用 ${info.cpu.usagePercent}%`);
   lines.push(
     `内存：${formatBytes(info.memory.usedBytes)} / ${formatBytes(info.memory.totalBytes)}（${percent(
@@ -5395,6 +5524,13 @@ function buildPerformanceReport(): string {
       info.memory.totalBytes,
     )}）`,
   );
+  if (info.memory.commitTotalBytes > 0) {
+    lines.push(
+      `提交内存：${formatBytes(info.memory.commitUsedBytes)} / ${formatBytes(
+        info.memory.commitTotalBytes,
+      )}（${percent(info.memory.commitUsedBytes, info.memory.commitTotalBytes)}）`,
+    );
+  }
   for (const disk of info.disks) {
     lines.push(
       `磁盘 ${disk.drive}${disk.system ? "（系统盘）" : ""}：${formatBytes(
@@ -5409,10 +5545,32 @@ function buildPerformanceReport(): string {
       )} · 健康 ${physical.health || "未知"}`,
     );
   }
+  if (info.battery?.present) {
+    lines.push(
+      `电池：${info.battery.percent ?? "未知"}% · ${
+        info.battery.acOnline ? "已接通电源" : info.battery.charging ? "正在充电" : "使用电池"
+      }`,
+    );
+  }
   lines.push(`启动项：${info.startupEnabled} / ${info.startupTotal} 项启用`);
   lines.push(`电源计划：${info.power.name}`);
   lines.push("");
-  lines.push(info.issues.length > 0 ? "扣分项：" : "扣分项：无");
+  if (info.checks.length > 0) {
+    lines.push("体检项：");
+    for (const check of info.checks) {
+      const status =
+        check.status === "bad"
+          ? "异常"
+          : check.status === "warn"
+            ? "注意"
+            : check.status === "info"
+              ? "提示"
+              : "正常";
+      lines.push(`· [${status}] ${check.label}：${check.value}（${check.detail}）`);
+    }
+    lines.push("");
+  }
+  lines.push(info.issues.length > 0 ? "扣分项与提示：" : "扣分项：无");
   for (const issue of info.issues) {
     lines.push(
       `· ${issue.title}${issue.points > 0 ? `（-${issue.points} 分）` : ""}：${issue.detail}`,
@@ -5453,6 +5611,22 @@ function performanceScoreCard(): string {
   const offset = circumference * (1 - info.score / 100);
   const scoreTone = info.score >= 90 ? " is-good" : info.score >= 65 ? "" : " is-bad";
   const lost = info.issues.reduce((sum, issue) => sum + (issue.points ?? 0), 0);
+  const parts = info.scoreParts ?? [];
+  const partsHtml =
+    parts.length > 0
+      ? `<div class="perf-parts">${parts
+          .map((part) => {
+            const pct =
+              part.maxPoints > 0 ? Math.min(100, Math.round((part.points / part.maxPoints) * 100)) : 0;
+            const tone = pct >= 90 ? " is-good" : pct >= 65 ? "" : " is-bad";
+            return `<div class="perf-part" title="${escapeHtml(part.detail)}">
+              <span class="perf-part-label">${escapeHtml(part.label)}</span>
+              <span class="perf-part-bar"><i style="width:${pct}%" class="${tone.trim()}"></i></span>
+              <span class="perf-part-points">${part.points}/${part.maxPoints}</span>
+            </div>`;
+          })
+          .join("")}</div>`
+      : "";
   return `<div class="perf-score">
     <div class="perf-score-ring">
       <svg viewBox="0 0 72 72" aria-hidden="true">
@@ -5467,6 +5641,7 @@ function performanceScoreCard(): string {
       <div class="perf-score-title"><strong>${escapeHtml(info.scoreLabel)}</strong><span>性能体检${
         lost > 0 ? ` · 共扣 ${lost} 分` : ""
       }</span></div>
+      ${partsHtml}
       <div class="perf-issues">${info.issues
         .map(
           (issue) => `<div class="perf-issue is-${escapeHtml(issue.severity)}">
@@ -6370,11 +6545,20 @@ function optimizeMemoryCard(): string {
 }
 
 function performanceDashboard(): string {
+  const updatedAt = state.perfSystemAt
+    ? new Intl.DateTimeFormat("zh-CN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      }).format(state.perfSystemAt)
+    : "";
   return `<div class="settings-section perf-shell">
     <div class="perf-head">
       <div>
         <h3 class="settings-section-title">系统体检</h3>
-        <p class="background-lead">模块已安装 · 只体检不优化 · 按需读取 · 无后台进程</p>
+        <p class="background-lead">模块已安装 · 只体检不优化 · 按需读取 · 无后台进程${
+          updatedAt ? ` · 上次体检 ${updatedAt}` : ""
+        }</p>
       </div>
       <div class="perf-head-actions">
         ${performancePrivilegeBadge()}
@@ -6388,6 +6572,7 @@ function performanceDashboard(): string {
     </div>
     ${performanceMetrics()}
     ${performanceScoreCard()}
+    ${performanceChecksCard()}
     ${performanceDiskCard()}
     ${performanceHogsCard()}
     ${performanceHistoryCard()}
@@ -6470,6 +6655,7 @@ async function loadPerformanceStatus(): Promise<void> {
     if (!status.installed) {
       state.perfSystem = null;
       state.perfSystemError = null;
+      state.perfSystemAt = null;
       state.perfTempScan = null;
       state.perfLastClean = null;
       state.perfTempSelected = new Set<string>();
@@ -6497,6 +6683,7 @@ async function loadPerformanceSystem(): Promise<void> {
   refreshActive();
   try {
     state.perfSystem = await api.performanceSystemInfo();
+    state.perfSystemAt = Date.now();
   } catch (error) {
     state.perfSystemError = String(error);
   } finally {
@@ -6544,6 +6731,7 @@ async function uninstallPerformance(): Promise<void> {
   try {
     state.perfStatus = await api.performanceModuleUninstall();
     state.perfSystem = null;
+    state.perfSystemAt = null;
     state.perfTempScan = null;
     state.perfTempSelected = new Set<string>();
     state.perfLastClean = null;
@@ -7840,20 +8028,40 @@ function handleUpdateProgress(progress: UpdateProgress): void {
 
 let updatePromptShown = false;
 let updatePromptPending = false;
+let updateAutoPending = false;
 
-/** 启动时自动检查一次更新：失败静默，发现新版本时提示一次。 */
+/** 启动时自动检查一次更新：失败静默；开启自动下载时直接安装，否则只提示一次。 */
 async function autoCheckForUpdates(): Promise<void> {
   if (state.updateChecking || state.updateInstalling || state.updateChecked) return;
   try {
     const info = await api.checkUpdate();
     state.updateChecked = true;
+    state.updateLastCheckedAt = Date.now();
     if (!info) return;
     state.updateInfo = info;
     if (state.settingsOpen) renderSettings();
-    await promptUpdateAvailable();
+    if (state.settings.autoDownloadUpdates) {
+      await startAutoUpdate(info);
+    } else {
+      await promptUpdateAvailable();
+    }
   } catch {
     // 离线或网络异常时静默；仍可在设置 › 关于里手动检查。
   }
+}
+
+/** 自动更新：窗口在后台时先记下，回到前台再下载安装，避免悄悄重启打断使用。 */
+async function startAutoUpdate(info: UpdateInfo): Promise<void> {
+  if (state.updateInstalling) return;
+  if (!(await windowActive())) {
+    updateAutoPending = true;
+    return;
+  }
+  updateAutoPending = false;
+  updatePromptShown = true;
+  updatePromptPending = false;
+  showToast(`发现新版本 v${info.version}，正在自动下载安装`, "info");
+  void startUpdateInstall(true);
 }
 
 /** 有可用更新时提示一次；窗口隐藏或最小化时先记下，回到前台再提示。 */
@@ -7880,8 +8088,10 @@ async function checkForUpdates(): Promise<void> {
   try {
     const info = await api.checkUpdate();
     state.updateChecked = true;
+    state.updateLastCheckedAt = Date.now();
     state.updateInfo = info;
     if (!info) showToast("已是最新版本", "info");
+    else if (state.settings.autoDownloadUpdates) await startAutoUpdate(info);
   } catch (error) {
     state.updateError = String(error);
     showToast(`检查更新失败：${String(error)}`, "error");
@@ -7891,7 +8101,7 @@ async function checkForUpdates(): Promise<void> {
   }
 }
 
-async function startUpdateInstall(): Promise<void> {
+async function startUpdateInstall(auto = false): Promise<void> {
   if (!state.updateInfo || state.updateInstalling) return;
   state.updateInstalling = true;
   state.updateProgress = null;
@@ -7913,7 +8123,9 @@ async function startUpdateInstall(): Promise<void> {
     state.updateProgress = null;
     state.updateError = String(error);
     showToast(
-      `更新安装失败：${String(error)}；可复制下方手动下载地址安装`,
+      auto
+        ? `自动更新失败：${String(error)}；可稍后在关于页手动重试或复制下载地址`
+        : `更新安装失败：${String(error)}；可复制下方手动下载地址安装`,
       "error",
     );
   } finally {
@@ -9468,6 +9680,101 @@ function hotkeyOverviewRows(settings: Settings): string {
     .join("");
 }
 
+/** 快捷功能选择器：按名称 / 拼音 / 发布者 / 路径搜索应用，排除已选项。 */
+function pickerApps(
+  query: string,
+  exclude: Set<string>,
+  limit = 40,
+): { apps: AppEntry[]; total: number } {
+  const pool = state.apps.filter((app) => !exclude.has(app.id));
+  const phrase = normalizeText(query);
+  if (!phrase) {
+    const sorted = [...pool].sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN"));
+    return { apps: sorted.slice(0, limit), total: sorted.length };
+  }
+  const tokens = phrase.split(/\s+/).filter(Boolean);
+  const strict: { app: AppEntry; score: number }[] = [];
+  const fuzzy: { app: AppEntry; score: number }[] = [];
+  for (const app of pool) {
+    const index = searchIndex(app);
+    const exact = matchScore(index, tokens, phrase);
+    if (exact !== null) {
+      strict.push({ app, score: exact });
+      continue;
+    }
+    const loose = fuzzyMatchScore(index, tokens, phrase);
+    if (loose !== null) fuzzy.push({ app, score: loose });
+  }
+  const ranked = (strict.length > 0 ? strict : fuzzy).sort(
+    (a, b) => b.score - a.score || a.app.name.localeCompare(b.app.name, "zh-Hans-CN"),
+  );
+  return { apps: ranked.slice(0, limit).map((item) => item.app), total: ranked.length };
+}
+
+function pickerRow(app: AppEntry, action: string, selected = false, disabled = false): string {
+  const sub = app.publisher?.trim() || app.installLocation || "应用";
+  return `<button class="picker-row${selected ? " is-selected" : ""}" data-settings-action="${action}" data-id="${escapeHtml(
+    app.id,
+  )}"${disabled ? " disabled" : ""}>
+    <span class="picker-icon"${iconHostAttr(app)}>${renderIconMarkup(app)}</span>
+    <span class="picker-copy"><strong>${escapeHtml(app.name)}</strong><small>${escapeHtml(
+      sub,
+    )}</small></span>
+    ${selected ? `<span class="picker-check">${icon("check")}</span>` : ""}
+  </button>`;
+}
+
+function hotkeyPickerHtml(): string {
+  const bound = new Set(Object.keys(state.settings.appHotkeys));
+  const { apps, total } = pickerApps(state.hotkeyAppSearch, bound);
+  if (apps.length === 0) {
+    return `<div class="picker-empty">${
+      state.apps.length === 0
+        ? "还没有可绑定快捷键的应用，请先扫描应用"
+        : total === 0 && state.hotkeyAppSearch.trim()
+          ? "没有匹配的应用，换个关键词试试"
+          : "所有应用都已绑定快捷键"
+    }</div>`;
+  }
+  const more =
+    total > apps.length
+      ? `<div class="picker-more">共 ${total} 个匹配，仅显示前 ${apps.length} 个，可输入更精确的关键词</div>`
+      : "";
+  return `${apps
+    .map((app) => pickerRow(app, "boot-hotkey-app-select", app.id === state.hotkeyAppPick))
+    .join("")}${more}`;
+}
+
+function trayQuickPickerHtml(): string {
+  const picked = state.settings.trayQuickAppIds ?? [];
+  const exclude = new Set(picked);
+  const full = picked.length >= 6;
+  const { apps, total } = pickerApps(state.trayQuickSearch, exclude);
+  if (apps.length === 0) {
+    return `<div class="picker-empty">${
+      state.apps.length === 0
+        ? "还没有应用，请先扫描应用"
+        : total === 0 && state.trayQuickSearch.trim()
+          ? "没有匹配的应用，换个关键词试试"
+          : "已选完所有应用"
+    }</div>`;
+  }
+  const more =
+    total > apps.length ? `<div class="picker-more">共 ${total} 个匹配，仅显示前 ${apps.length} 个</div>` : "";
+  return `${
+    full ? `<div class="picker-more">已达 6 个上限，移除后再添加</div>` : ""
+  }${apps.map((app) => pickerRow(app, "boot-tray-app-add", false, full)).join("")}${more}`;
+}
+
+function refreshBootPickerRegion(kind: "hotkey" | "tray"): void {
+  const region = document.getElementById(
+    kind === "hotkey" ? "boot-hotkey-app-list" : "boot-tray-quick-list",
+  );
+  if (!region) return;
+  region.innerHTML = kind === "hotkey" ? hotkeyPickerHtml() : trayQuickPickerHtml();
+  observeIconHosts();
+}
+
 function bootPanel(): string {
   if (state.bootError) {
     return perfState(`读取启动设置失败：${state.bootError}`, true, "boot-refresh");
@@ -9524,14 +9831,25 @@ function bootPanel(): string {
         }>${escapeHtml(app.exe)}.exe · ${escapeHtml(app.title.slice(0, 28))}</option>`,
     )
     .join("");
-  const appOptions = availableApps
-    .map(
-      (app) =>
-        `<option value="${escapeHtml(app.id)}"${
-          state.hotkeyAppPick === app.id ? " selected" : ""
-        }>${escapeHtml(app.name)}</option>`,
-    )
-    .join("");
+  const pickedApp = state.hotkeyAppPick
+    ? state.apps.find((app) => app.id === state.hotkeyAppPick)
+    : undefined;
+  const trayQuickIds = (settings.trayQuickAppIds ?? []).filter((id) =>
+    state.apps.some((app) => app.id === id),
+  );
+  const trayQuickChips =
+    trayQuickIds.length === 0
+      ? `<div class="hotkey-empty-note">${icon("info")}<span>还没有指定托盘快捷应用；未指定时会自动显示固定到常用的应用，没有固定则显示最近使用。</span></div>`
+      : `<div class="hotkey-pause-list tray-quick-list">${trayQuickIds
+          .map((id) => {
+            const app = state.apps.find((item) => item.id === id);
+            return `<span class="hotkey-pause-chip tray-quick-chip">${escapeHtml(
+              app?.name ?? id,
+            )}<button class="hotkey-pause-remove" data-settings-action="boot-tray-app-remove" data-id="${escapeHtml(
+              id,
+            )}" aria-label="移除 ${escapeHtml(app?.name ?? id)}">${icon("close")}</button></span>`;
+          })
+          .join("")}</div>`;
 
   return `<div class="settings-section">
     <div class="perf-head">
@@ -9692,30 +10010,43 @@ function bootPanel(): string {
       </div>
     </div>
 
-    <div class="perf-head">
+    <div class="perf-head" id="boot-app-hotkeys">
       <div>
         <h3 class="settings-section-title">应用快捷键</h3>
-        <p class="background-lead">最多 20 个；按下后直接启动对应应用。点击“录入”后按组合键、Enter 写入，Backspace 可清除。</p>
+        <p class="background-lead">最多 20 个；按下后直接启动对应应用。也可以直接在应用上右键或按 Ctrl+K 选择“设置启动快捷键”，一步直达。</p>
       </div>
     </div>
     <div class="settings-card">
-      <div class="hotkey-add">
-        <select class="hotkey-select" data-hotkey-app-pick aria-label="选择要绑定快捷键的应用"${
-          capture ? " disabled" : ""
-        }>
-          <option value="">选择应用…</option>
-          ${appOptions}
-        </select>
-        <button class="ghost-btn" data-settings-action="boot-hotkey-app-add"${
-          capture || bindings.length >= 20 || availableApps.length === 0
-            ? " disabled"
-            : ""
-        }>${bindings.length >= 20 ? "已达上限" : "录制快捷键"}</button>
+      <div class="picker-toolbar">
+        <div class="picker-selected">
+          ${
+            pickedApp
+              ? `<span class="picker-selected-app"><span class="picker-icon"${iconHostAttr(
+                  pickedApp,
+                )}>${renderIconMarkup(pickedApp)}</span><span><strong>${escapeHtml(
+                  pickedApp.name,
+                )}</strong><small>已选择，点击右侧按钮录制快捷键</small></span></span>`
+              : `<span class="picker-selected-empty">${icon("search")}从下方搜索并选择一个应用</span>`
+          }
+        </div>
+        <button class="primary-btn" data-settings-action="boot-hotkey-app-add"${
+          capture || bindings.length >= 20 || !pickedApp ? " disabled" : ""
+        }>${bindings.length >= 20 ? "已达上限" : capture ? "录制中…" : "录制快捷键"}</button>
       </div>
+      <div class="picker-search-wrap">
+        <label class="picker-search">
+          ${icon("search")}
+          <input type="search" placeholder="搜索应用名称、拼音或发布者，如 weixin / wx / 微信" value="${escapeHtml(
+            state.hotkeyAppSearch,
+          )}" data-hotkey-app-search aria-label="搜索要绑定快捷键的应用"${capture ? " disabled" : ""} />
+        </label>
+        <span class="picker-count">${availableApps.length} 个可选</span>
+      </div>
+      <div class="picker-list" id="boot-hotkey-app-list">${hotkeyPickerHtml()}</div>
       ${capture?.kind === "app" ? hotkeyCaptureBar(captureApp?.name ?? "该应用") : ""}
       ${
         bindings.length === 0
-          ? `<div class="hotkey-empty-note">${icon("info")}<span>还没有应用快捷键。选择应用后点击“录制快捷键”，按下组合键即可。</span></div>`
+          ? `<div class="hotkey-empty-note">${icon("info")}<span>还没有应用快捷键。搜索并选择应用后点击“录制快捷键”，按下组合键即可。</span></div>`
           : `<div class="hotkey-list">${bindings
               .map(([appId, accelerator]) => hotkeyBindingRow(appId, accelerator))
               .join("")}</div>`
@@ -9773,7 +10104,7 @@ function bootPanel(): string {
               ? "浏览器预览无托盘菜单；桌面版可在右键菜单顶部直接启动常用应用。"
               : state.trayAvailable === false
                 ? "系统托盘不可用，无法显示快捷启动菜单。"
-                : "右键菜单顶部列出常用应用（最多 6 个）；未固定任何应用时显示最近使用。"
+                : "右键菜单顶部列出你选择的常用应用（最多 6 个）；未选择时自动显示固定的常用应用或最近使用。"
           }</div>
         </div>
         <div class="setting-control">
@@ -9782,6 +10113,26 @@ function bootPanel(): string {
           }></button>
         </div>
       </div>
+      ${
+        settings.trayQuickApps
+          ? `<div class="tray-quick-panel">
+              <div class="tray-quick-head">
+                <div class="setting-title">托盘快捷应用</div>
+                <span class="hotkey-pause-count">${trayQuickIds.length} / 6</span>
+              </div>
+              ${trayQuickChips}
+              <div class="picker-search-wrap">
+                <label class="picker-search">
+                  ${icon("search")}
+                  <input type="search" placeholder="搜索应用名称、拼音或发布者，点击加入托盘菜单" value="${escapeHtml(
+                    state.trayQuickSearch,
+                  )}" data-tray-quick-search aria-label="搜索要加入托盘快捷启动的应用" />
+                </label>
+              </div>
+              <div class="picker-list picker-list-compact" id="boot-tray-quick-list">${trayQuickPickerHtml()}</div>
+            </div>`
+          : ""
+      }
     </div>
     <div class="boot-actions">
       <button class="ghost-btn" data-settings-action="boot-hide" data-focus-key="boot-hide"${
@@ -9826,11 +10177,8 @@ async function loadBootState(): Promise<void> {
     if (!windowApps.some((app) => app.exe === state.hotkeyPausePick)) {
       state.hotkeyPausePick = "";
     }
-    if (!state.hotkeyAppPick) {
-      const first = state.apps.find(
-        (app) => !(app.id in state.settings.appHotkeys),
-      );
-      state.hotkeyAppPick = first?.id ?? "";
+    if (state.hotkeyAppPick && !state.apps.some((app) => app.id === state.hotkeyAppPick)) {
+      state.hotkeyAppPick = "";
     }
     syncCloseHint(trayAvailable);
   } catch (error) {
@@ -10158,6 +10506,61 @@ function toggleTrayQuickApps(): void {
   );
 }
 
+/** 把应用加入 / 移出托盘快捷启动列表（最多 6 个）。 */
+function toggleTrayQuickApp(appId: string): void {
+  if (isTauri && state.trayAvailable === false) {
+    showToast("系统托盘不可用，无法设置托盘快捷启动", "error");
+    return;
+  }
+  const app = state.apps.find((item) => item.id === appId);
+  if (!app) return;
+  const current = state.settings.trayQuickAppIds ?? [];
+  const exists = current.includes(appId);
+  if (!exists && current.length >= 6) {
+    showToast("托盘快捷启动最多 6 个应用，请先在设置里移除一个", "info");
+    return;
+  }
+  const next = exists ? current.filter((id) => id !== appId) : [...current, appId];
+  patchSettings({ trayQuickAppIds: next });
+  if (!state.settings.trayQuickApps) patchSettings({ trayQuickApps: true });
+  showToast(
+    exists ? `已将「${app.name}」移出托盘快捷启动` : `已将「${app.name}」加入托盘快捷启动`,
+    "success",
+  );
+}
+
+function addTrayQuickApp(appId: string): void {
+  const app = state.apps.find((item) => item.id === appId);
+  if (!app) return;
+  const current = state.settings.trayQuickAppIds ?? [];
+  if (current.includes(appId)) return;
+  if (current.length >= 6) {
+    showToast("托盘快捷启动最多 6 个应用", "info");
+    return;
+  }
+  patchSettings({ trayQuickAppIds: [...current, appId] });
+  showToast(`已将「${app.name}」加入托盘快捷启动`, "success");
+  refreshBootPickerRegion("tray");
+}
+
+function removeTrayQuickApp(appId: string): void {
+  const current = state.settings.trayQuickAppIds ?? [];
+  if (!current.includes(appId)) return;
+  const app = state.apps.find((item) => item.id === appId);
+  patchSettings({ trayQuickAppIds: current.filter((id) => id !== appId) });
+  showToast(`已将「${app?.name ?? "应用"}」移出托盘快捷启动`, "info");
+  refreshBootPickerRegion("tray");
+}
+
+/** 从应用右键 / Ctrl+K 直达：打开启动设置并立即为这个应用录制快捷键。 */
+function openAppHotkeySetup(app: AppEntry): void {
+  state.hotkeyAppPick = app.id;
+  state.hotkeyAppSearch = "";
+  openSettings("boot");
+  pendingBootSection = "boot-app-hotkeys";
+  startHotkeyCapture({ kind: "app", appId: app.id });
+}
+
 async function hideToTray(): Promise<void> {
   if (!isTauri) {
     showToast("预览模式不会隐藏窗口；桌面版会隐藏到系统托盘", "info");
@@ -10266,7 +10669,14 @@ function updateActionResult(): string {
       }${state.updateChecking ? "检查中…" : "检查更新"}</button>
       ${
         state.updateChecked
-          ? `<span class="update-sub">已是最新版本（v${escapeHtml(APP_VERSION)}）</span>`
+          ? `<span class="update-sub">已是最新版本（v${escapeHtml(APP_VERSION)}）${
+              state.updateLastCheckedAt
+                ? ` · 上次检查 ${new Intl.DateTimeFormat("zh-CN", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }).format(state.updateLastCheckedAt)}`
+                : ""
+            }</span>`
           : ""
       }
     </div>
@@ -10290,9 +10700,28 @@ function updatesPanel(): string {
           <div class="update-version">v${escapeHtml(APP_VERSION)}</div>
           <div class="update-sub">构建于 ${escapeHtml(__APP_BUILD_DATE__)} · Windows x64</div>
         </div>
-        <span class="update-status">${icon("shield")}启动时检查更新</span>
+        <span class="update-status">${icon("shield")}${
+          state.settings.autoDownloadUpdates ? "自动下载并安装" : "启动时检查更新"
+        }</span>
       </div>
-      <div class="update-note">${icon("info")}<span>启点每次启动会自动检查一次是否有新版本，只请求版本信息、不上传任何数据；发现新版本会提示，下载与安装仍需要你手动确认。</span></div>
+      <div class="settings-card update-auto-card">
+        <div class="setting-row">
+          <div class="setting-copy">
+            <div class="setting-title">自动下载并安装更新</div>
+            <div class="setting-desc">${
+              state.settings.autoDownloadUpdates
+                ? "已开启：每次启动检查到新版本后会自动下载并安装，完成后自动重启启点；窗口在后台时会等你回到前台再执行。"
+                : "关闭时只提示有新版本，由你点击“下载并安装”；开启后无需确认，发现新版本直接下载安装。"
+            }</div>
+          </div>
+          <div class="setting-control">
+            <button class="switch" role="switch" aria-checked="${state.settings.autoDownloadUpdates}" aria-label="自动下载并安装更新，当前${
+              state.settings.autoDownloadUpdates ? "已开启" : "已关闭"
+            }" data-settings-action="update-auto-download" data-focus-key="update-auto-download"></button>
+          </div>
+        </div>
+      </div>
+      <div class="update-note">${icon("info")}<span>启点每次启动会自动检查一次是否有新版本，只请求版本信息、不上传任何数据；关闭自动下载时，发现新版本只会提示，下载与安装由你手动确认。</span></div>
       ${updateActionResult()}
     </div>
     <div class="settings-section">
@@ -10409,6 +10838,13 @@ function renderSettings(): void {
   settingsAnimated = true;
   const body = els.modalLayer.querySelector<HTMLElement>(".modal-body");
   if (body) body.scrollTop = previousScroll;
+  if (pendingBootSection) {
+    const section = els.modalLayer.querySelector<HTMLElement>(`#${pendingBootSection}`);
+    if (section) {
+      pendingBootSection = null;
+      window.requestAnimationFrame(() => section.scrollIntoView({ block: "start" }));
+    }
+  }
 
   if (activeKey) {
     const target = els.modalLayer.querySelector<HTMLElement>(`[data-focus-key="${activeKey}"]`);
@@ -10470,6 +10906,7 @@ function closeSettings(): void {
   state.hotkeyCapture = null;
   state.hotkeyDraft = null;
   state.relocatePrompt = null;
+  pendingBootSection = null;
   renderAll();
   queueSave();
   if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
@@ -10673,10 +11110,17 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       if (exe) void removeHotkeyPauseApp(exe);
       return;
     }
+    case "boot-hotkey-app-select": {
+      const appId = actionEl.dataset.id;
+      if (!appId) return;
+      state.hotkeyAppPick = appId;
+      refreshActive();
+      return;
+    }
     case "boot-hotkey-app-add": {
       const appId = state.hotkeyAppPick;
       if (!appId) {
-        showToast("请先选择要绑定快捷键的应用", "info");
+        showToast("请先搜索并选择要绑定快捷键的应用", "info");
         return;
       }
       if (!state.apps.some((app) => app.id === appId)) {
@@ -10686,6 +11130,16 @@ async function onModalClick(event: MouseEvent): Promise<void> {
         return;
       }
       startHotkeyCapture({ kind: "app", appId });
+      return;
+    }
+    case "boot-tray-app-add": {
+      const appId = actionEl.dataset.id;
+      if (appId) addTrayQuickApp(appId);
+      return;
+    }
+    case "boot-tray-app-remove": {
+      const appId = actionEl.dataset.id;
+      if (appId) removeTrayQuickApp(appId);
       return;
     }
     case "boot-hotkey-app-edit": {
@@ -11310,6 +11764,20 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       void startUpdateInstall();
       return;
     }
+    case "update-auto-download": {
+      const next = !state.settings.autoDownloadUpdates;
+      patchSettings({ autoDownloadUpdates: next });
+      showToast(
+        next
+          ? "已开启自动下载更新，发现新版本会自动下载并安装"
+          : "已关闭自动下载更新，发现新版本时只提示",
+        "info",
+      );
+      if (next && state.updateInfo && !state.updateInstalling) {
+        void startUpdateInstall(true);
+      }
+      return;
+    }
     case "diag-export": {
       void exportDiagnosticsBundle();
       return;
@@ -11571,6 +12039,16 @@ async function importWallpapers(files: File[]): Promise<void> {
 
 function onModalInput(event: Event): void {
   const target = event.target as HTMLInputElement;
+  if (target.matches("[data-hotkey-app-search]")) {
+    state.hotkeyAppSearch = target.value;
+    refreshBootPickerRegion("hotkey");
+    return;
+  }
+  if (target.matches("[data-tray-quick-search]")) {
+    state.trayQuickSearch = target.value;
+    refreshBootPickerRegion("tray");
+    return;
+  }
   if (target.matches("[data-hotkey-pause-input]")) {
     state.hotkeyPauseInput = target.value;
   } else if (target.matches("[data-new-category-input]")) {
@@ -11653,6 +12131,31 @@ function onModalKeydown(event: KeyboardEvent): void {
   // 录制快捷键时由全局 keydown 统一处理，避免 Esc 直接关闭设置。
   if (state.hotkeyCapture) return;
   const target = event.target as HTMLElement;
+  if (target.matches("[data-hotkey-app-search]") && event.key === "Enter") {
+    event.preventDefault();
+    event.stopPropagation();
+    const { apps } = pickerApps(
+      state.hotkeyAppSearch,
+      new Set(Object.keys(state.settings.appHotkeys)),
+    );
+    if (apps[0]) {
+      state.hotkeyAppPick = apps[0].id;
+      refreshActive();
+    }
+    return;
+  }
+  if (target.matches("[data-tray-quick-search]") && event.key === "Enter") {
+    event.preventDefault();
+    event.stopPropagation();
+    const picked = state.settings.trayQuickAppIds ?? [];
+    if (picked.length >= 6) {
+      showToast("托盘快捷启动最多 6 个应用", "info");
+      return;
+    }
+    const { apps } = pickerApps(state.trayQuickSearch, new Set(picked));
+    if (apps[0]) addTrayQuickApp(apps[0].id);
+    return;
+  }
   if (target.matches("[data-cat-rename-input]")) {
     if (event.key === "Enter") {
       event.preventDefault();
@@ -11722,12 +12225,17 @@ function renderMenu(): void {
     return;
   }
   const pinned = state.settings.pinned.includes(app.id);
+  const inTrayQuick = (state.settings.trayQuickAppIds ?? []).includes(app.id);
   const canReveal = app.source !== "uwp";
   let contents = "";
 
   if (menu.mode === "main") {
     contents = `<div class="menu-heading">${escapeHtml(app.name)}</div>
       <button class="menu-item" data-menu-action="launch">${icon("arrow-up-right")}启动应用</button>
+      <button class="menu-item" data-menu-action="hotkey">${icon("zap")}设置启动快捷键…</button>
+      <button class="menu-item" data-menu-action="tray-quick">${icon("pin")}${
+        inTrayQuick ? "移出托盘快捷启动" : "加入托盘快捷启动"
+      }</button>
       <button class="menu-item" data-menu-action="inspect">${icon("info")}应用详情</button>
       <button class="menu-item" data-menu-action="reveal"${canReveal ? "" : " disabled"}>${icon(
         "folder",
@@ -11835,6 +12343,16 @@ async function onMenuClick(event: MouseEvent): Promise<void> {
   if (action === "launch") {
     closeMenu();
     await launchApp(app);
+    return;
+  }
+  if (action === "hotkey") {
+    closeMenu();
+    openAppHotkeySetup(app);
+    return;
+  }
+  if (action === "tray-quick") {
+    closeMenu();
+    toggleTrayQuickApp(app.id);
     return;
   }
   if (action === "inspect") {
@@ -12333,12 +12851,6 @@ els.modalLayer.addEventListener("change", (event) => {
   }
   if (target.matches("[data-wallpaper-range]") || target.matches("[data-custom-accent]")) {
     queueSave();
-    return;
-  }
-  const select = target.closest<HTMLSelectElement>("[data-hotkey-app-pick]");
-  if (select) {
-    state.hotkeyAppPick = select.value;
-    refreshActive();
     return;
   }
   const pausePick = target.closest<HTMLSelectElement>("[data-hotkey-pause-pick]");

@@ -1,9 +1,21 @@
 {
   "id": "boot",
   "name": "启动与托盘",
-  "version": "1.2.0",
-  "minAppVersion": "0.9.0",
+  "version": "1.3.0",
+  "minAppVersion": "0.15.0",
   "runtime": "in-app",
-  "features": ["系统托盘", "自定义全局快捷键", "应用快捷键", "全屏/指定应用避让", "托盘快捷启动", "关闭行为可选", "开机自启动", "单实例"],
-  "description": "自定义显示/隐藏快捷键，为常用应用设置全局启动快捷键；全屏或指定应用在前台时自动暂停全部快捷键；托盘右键可直接启动常用应用，关闭窗口可隐藏或退出。"
+  "features": [
+    "tray",
+    "hotkey-toggle",
+    "app-hotkeys",
+    "app-picker-search",
+    "quick-entry",
+    "hotkey-pause",
+    "tray-quick-apps",
+    "tray-quick-pick",
+    "close-behavior",
+    "autostart",
+    "single-instance"
+  ],
+  "description": "自定义显示/隐藏快捷键，为常用应用设置全局启动快捷键（支持名称/拼音/发布者搜索，可从右键菜单与 Ctrl+K 直达）；全屏或指定应用在前台时自动暂停全部快捷键；托盘右键可直接启动自选的常用应用，关闭窗口可隐藏或退出。"
 }

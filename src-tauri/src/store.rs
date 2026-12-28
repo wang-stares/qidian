@@ -455,6 +455,15 @@ pub fn sanitize_settings(settings: &mut Settings) {
     if settings.hotkey_toggle.is_empty() || settings.hotkey_toggle.chars().count() > 64 {
         settings.hotkey_toggle = crate::models::DEFAULT_HOTKEY_TOGGLE.to_string();
     }
+    // 托盘快捷应用去重、去掉空白并限制为 6 个。
+    let mut tray_ids = std::collections::HashSet::new();
+    settings.tray_quick_app_ids = settings
+        .tray_quick_app_ids
+        .iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty() && tray_ids.insert(id.clone()))
+        .take(6)
+        .collect();
     settings.app_hotkeys.retain(|id, accelerator| {
         !id.trim().is_empty()
             && !accelerator.trim().is_empty()
