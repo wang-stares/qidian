@@ -87,6 +87,7 @@ import type {
   Settings,
   ShortcutLocation,
   SortMode,
+  StartupCategory,
   StartupItem,
   StartupSource,
   ThemeId,
@@ -245,6 +246,13 @@ interface UiState {
   startupError: string | null;
   /** 启动项排序：影响优先 / 名称 / 来源。 */
   startupSort: "impact" | "name" | "source";
+  /** 启动项搜索与筛选。 */
+  startupQuery: string;
+  startupFilter: "all" | "suggest" | "keep" | "disabled" | "readonly";
+  /** 进程搜索、筛选与排序。 */
+  processQuery: string;
+  processFilter: "all" | "safe" | "caution" | "system";
+  processSort: "risk" | "memory" | "name" | "count";
   processesError: string | null;
   startupBusyId: string | null;
   expandedGroups: Set<string>;
@@ -467,6 +475,11 @@ const state: UiState = {
   processesLoading: false,
   startupError: null,
   startupSort: "impact",
+  startupQuery: "",
+  startupFilter: "all",
+  processQuery: "",
+  processFilter: "all",
+  processSort: "risk",
   processesError: null,
   startupBusyId: null,
   expandedGroups: new Set<string>(),
@@ -4323,6 +4336,27 @@ function startupSourceLabel(source: StartupSource): string {
   return STARTUP_SOURCE_LABELS[source] ?? "启动项";
 }
 
+const STARTUP_CATEGORY_LABELS: Record<StartupCategory, string> = {
+  security: "安全防护",
+  input: "输入法",
+  driver: "驱动与硬件",
+  chat: "社交通讯",
+  sync: "云同步",
+  gaming: "游戏平台",
+  updater: "更新器",
+  remote: "远程控制",
+  media: "影音娱乐",
+  office: "办公文档",
+  dev: "开发工具",
+  system: "系统组件",
+  other: "其他",
+};
+
+function startupCategoryLabel(category?: StartupCategory | null): string {
+  if (!category) return "其他";
+  return STARTUP_CATEGORY_LABELS[category] ?? "其他";
+}
+
 function startupImpact(item: StartupItem): string {
   if (item.source === "scheduledTask") {
     return "登录或开机时由任务计划程序触发；启点只读展示，请在任务计划程序中修改。";
@@ -4346,7 +4380,20 @@ function startupRow(item: StartupItem): string {
   const busy = state.startupBusyId === item.id;
   const scope = item.scope === "user" ? "当前用户" : "所有用户";
   const readOnly = !item.editable;
-  const lockLabel = item.source === "registry" || item.source === "startupFolder" ? "系统级" : "只读";
+  // 所有用户共用的启动项要写 HKLM，普通权限下先提示需要管理员，而不是让用户点了才报错。
+  const needsAdmin = item.editable && item.scope !== "user" && state.elevated === false;
+  const locked = readOnly || needsAdmin;
+  const lockLabel = readOnly
+    ? item.source === "registry" || item.source === "startupFolder"
+      ? "系统级"
+      : "只读"
+    : "需要管理员";
+  const publisher = item.publisher?.trim();
+  const runningNote =
+    item.source === "service" && item.running !== null && item.running !== undefined
+      ? ` · 服务${item.running ? "运行中" : "已停止"}`
+      : "";
+  const reason = item.reason?.trim() || startupImpact(item);
   const toggleLabel = item.editable
     ? `${item.name} 的自启动，当前${item.enabled ? "已启用" : "已禁用"}，点击${
         item.enabled ? "禁用" : "启用"
@@ -4357,22 +4404,29 @@ function startupRow(item: StartupItem): string {
     <div class="startup-copy">
       <div class="startup-head">
         <span class="startup-name">${escapeHtml(item.name)}</span>
-        <span class="startup-source">${scope} · ${startupSourceLabel(item.source)}</span>
+        <span class="startup-source">${scope} · ${startupSourceLabel(item.source)}${
+          publisher ? ` · ${escapeHtml(publisher)}` : ""
+        }</span>
+        <span class="startup-tag is-category">${escapeHtml(startupCategoryLabel(item.category))}</span>
         ${item.recommendation === "disable" && item.enabled ? `<span class="startup-tag is-disable">建议关闭</span>` : ""}
         ${item.recommendation === "keep" ? `<span class="startup-tag is-keep">建议保留</span>` : ""}
         ${item.impact === "high" && item.enabled ? `<span class="startup-tag is-high">高影响</span>` : ""}
-        ${readOnly ? `<span class="startup-lock">${icon("shield")}${lockLabel}</span>` : ""}
+        ${locked ? `<span class="startup-lock">${icon("shield")}${lockLabel}</span>` : ""}
       </div>
       <div class="startup-command" title="${escapeHtml(item.command)}">${escapeHtml(item.command)}</div>
-      <div class="startup-impact">${startupImpact(item)}</div>
+      <div class="startup-impact">${escapeHtml(reason)}${runningNote}</div>
     </div>
     <button class="switch" role="switch" aria-checked="${item.enabled}" aria-label="${escapeHtml(
       toggleLabel,
     )}" data-settings-action="startup-toggle" data-id="${escapeHtml(
       item.id,
     )}" data-focus-key="startup-${escapeHtml(item.id)}"${
-      readOnly || busy ? " disabled" : ""
-    }${readOnly ? ` title="只读项，请在 Windows 中修改"` : ""}></button>
+      locked || busy ? " disabled" : ""
+    }${
+      locked
+        ? ` title="${readOnly ? "只读项，请在 Windows 中修改" : "需要管理员权限，请以管理员身份重新打开启点"}"`
+        : ""
+    }></button>
   </div>`;
 }
 
@@ -4413,6 +4467,7 @@ function processGroupCard(group: ProcessGroup): string {
         <div class="process-title-row">
           <span class="process-title">${escapeHtml(group.title)}</span>
           <span class="risk-badge risk-${group.level}">${riskLabel(group.level)}</span>
+          <span class="startup-tag is-category">${escapeHtml(group.categoryLabel)}</span>
         </div>
         <div class="process-meta">${group.items.length} 个进程 · ${formatMemory(
           group.memoryBytes,
@@ -4494,6 +4549,124 @@ function setStartupSort(mode: string): void {
   refreshActive();
 }
 
+const STARTUP_FILTER_OPTIONS: { id: UiState["startupFilter"]; label: string }[] = [
+  { id: "all", label: "全部" },
+  { id: "suggest", label: "建议关闭" },
+  { id: "keep", label: "建议保留" },
+  { id: "disabled", label: "已禁用" },
+  { id: "readonly", label: "只读" },
+];
+
+/** 启动项搜索与筛选：多个关键词按空格分隔，需全部命中。 */
+function filteredStartupItems(): StartupItem[] {
+  const terms = state.startupQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return sortedStartupItems().filter((item) => {
+    if (state.startupFilter === "suggest" && !(item.enabled && item.editable && item.recommendation === "disable"))
+      return false;
+    if (state.startupFilter === "keep" && item.recommendation !== "keep") return false;
+    if (state.startupFilter === "disabled" && item.enabled) return false;
+    if (state.startupFilter === "readonly" && item.editable) return false;
+    if (terms.length === 0) return true;
+    const haystack = [
+      item.name,
+      item.command,
+      item.publisher ?? "",
+      item.path ?? "",
+      startupCategoryLabel(item.category),
+      startupSourceLabel(item.source),
+      item.reason ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
+}
+
+function startupListHtml(): string {
+  const items = filteredStartupItems();
+  if (items.length === 0) {
+    return `<div class="background-state">${icon("info")}<div><p>没有符合当前搜索或筛选条件的启动项。</p></div></div>`;
+  }
+  return `<div class="startup-list">${items.map(startupRow).join("")}</div>`;
+}
+
+const PROCESS_FILTER_OPTIONS: { id: UiState["processFilter"]; label: string }[] = [
+  { id: "all", label: "全部" },
+  { id: "safe", label: "可安全结束" },
+  { id: "caution", label: "谨慎结束" },
+  { id: "system", label: "系统保护" },
+];
+
+const PROCESS_SORT_OPTIONS: { id: UiState["processSort"]; label: string }[] = [
+  { id: "risk", label: "默认" },
+  { id: "memory", label: "内存" },
+  { id: "name", label: "名称" },
+  { id: "count", label: "进程数" },
+];
+
+/** 进程分组搜索与筛选：支持名称、PID、路径、发布者、描述与分类。 */
+function filteredProcessGroups(): ProcessGroup[] {
+  const terms = state.processQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let groups = buildProcessGroups(state.processes);
+  if (state.processFilter !== "all") {
+    groups = groups.filter((group) => group.level === state.processFilter);
+  }
+  if (terms.length > 0) {
+    groups = groups.filter((group) => {
+      const haystack = [
+        group.title,
+        group.name,
+        group.publisher,
+        group.explain,
+        group.categoryLabel,
+        ...group.items.map(
+          (item) =>
+            `${item.name} ${item.pid} ${item.path ?? ""} ${item.company ?? ""} ${item.description ?? ""}`,
+        ),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return terms.every((term) => haystack.includes(term));
+    });
+  }
+  if (state.processSort === "memory") {
+    return [...groups].sort((a, b) => b.memoryBytes - a.memoryBytes || collator.compare(a.title, b.title));
+  }
+  if (state.processSort === "name") {
+    return [...groups].sort((a, b) => collator.compare(a.title, b.title));
+  }
+  if (state.processSort === "count") {
+    return [...groups].sort(
+      (a, b) =>
+        b.items.length - a.items.length ||
+        b.memoryBytes - a.memoryBytes ||
+        collator.compare(a.title, b.title),
+    );
+  }
+  return groups;
+}
+
+function processListHtml(): string {
+  const groups = filteredProcessGroups();
+  if (groups.length === 0) {
+    return `<div class="background-state">${icon("cpu")}<div><p>没有符合当前搜索或筛选条件的进程。</p></div></div>`;
+  }
+  return `<div class="process-list">${groups.map(processGroupCard).join("")}</div>`;
+}
+
+function refreshBackgroundListRegion(): void {
+  const region = els.contentBody.querySelector<HTMLElement>("#background-list-region");
+  if (!region) return;
+  const isStartup = state.backgroundSection === "startup";
+  region.innerHTML = isStartup ? startupListHtml() : processListHtml();
+  const hint = els.contentBody.querySelector<HTMLElement>("#background-search-hint");
+  if (hint) {
+    hint.textContent = isStartup
+      ? `显示 ${filteredStartupItems().length} / ${state.startupItems.length} 项`
+      : `显示 ${filteredProcessGroups().length} / ${buildProcessGroups(state.processes).length} 组`;
+  }
+}
+
 function startupContent(): string {
   if (state.startupLoading && state.startupItems.length === 0) {
     return backgroundState("正在读取启动项…");
@@ -4535,6 +4708,15 @@ function startupContent(): string {
     { id: "name", label: "名称" },
     { id: "source", label: "来源" },
   ];
+  const filterCounts: Record<UiState["startupFilter"], number> = {
+    all: state.startupItems.length,
+    suggest: state.startupItems.filter(
+      (item) => item.enabled && item.editable && item.recommendation === "disable",
+    ).length,
+    keep: state.startupItems.filter((item) => item.recommendation === "keep").length,
+    disabled: state.startupItems.filter((item) => !item.enabled).length,
+    readonly: state.startupItems.filter((item) => !item.editable).length,
+  };
   return `<div class="background-summary">
       <span><strong>${enabled}</strong> / ${state.startupItems.length} 个已启用</span>
       <span class="${highImpact > 0 ? "is-warn" : ""}">${
@@ -4565,6 +4747,18 @@ function startupContent(): string {
       <div class="guide-head">${icon("power")}<strong>自启动是什么？</strong></div>
       <p>登录 Windows 后自动运行的程序，来源包括注册表 Run / RunOnce、启动文件夹、第三方计划任务和自动服务。关闭它只取消下次自动启动，不会卸载软件；系统级与只读项需要到 Windows 中修改。</p>
     </div>
+    <div class="background-search-row">
+      <input class="background-search" type="search" data-startup-search data-focus-key="startup-search" placeholder="搜索名称、命令、发布者、路径或分类" value="${escapeHtml(
+        state.startupQuery,
+      )}" aria-label="搜索启动项">
+      <span class="background-search-hint" id="background-search-hint">显示 ${filteredStartupItems().length} / ${state.startupItems.length} 项</span>
+    </div>
+    <div class="background-filters">
+      <div class="chips">${STARTUP_FILTER_OPTIONS.map(
+        (option) =>
+          `<button class="chip${state.startupFilter === option.id ? " is-active" : ""}" data-settings-action="startup-filter" data-value="${option.id}" data-focus-key="startup-filter-${option.id}">${option.label} ${filterCounts[option.id]}</button>`,
+      ).join("")}</div>
+    </div>
     <div class="startup-sort">
       <span>排序</span>
       <div class="chips">${sortOptions
@@ -4574,8 +4768,10 @@ function startupContent(): string {
         )
         .join("")}</div>
     </div>
-    <div class="startup-list">${sortedStartupItems().map(startupRow).join("")}</div>
-    <div class="background-note">${icon("info")}<span>计划任务与自动服务为只读展示；Store 应用的启动项由系统管理，暂不在此列出。开关修改在下次登录时生效。</span></div>`;
+    <div id="background-list-region">${startupListHtml()}</div>
+    <div class="background-note">${icon("info")}<span>计划任务与自动服务为只读展示；Store 应用的启动项由系统管理，暂不在此列出。${
+      state.elevated === false ? "所有用户共用的启动项需要以管理员身份重新打开启点后才能修改。" : ""
+    }开关修改在下次登录时生效。</span></div>`;
 }
 
 function processContent(): string {
@@ -4591,6 +4787,12 @@ function processContent(): string {
   }
   const totalMemory = state.processes.reduce((sum, item) => sum + item.memoryBytes, 0);
   const protectedGroups = groups.filter((group) => group.protectedGroup).length;
+  const filterCounts: Record<UiState["processFilter"], number> = {
+    all: groups.length,
+    safe: groups.filter((group) => group.level === "safe").length,
+    caution: groups.filter((group) => group.level === "caution").length,
+    system: groups.filter((group) => group.level === "system").length,
+  };
   return `<div class="background-guide">
       <div class="guide-head">${icon("info")}<strong>进程是什么？</strong></div>
       <p>进程就是正在运行的一次程序。一个软件可能开多个进程：主程序、标签页或插件、后台更新。结束子进程通常只影响对应功能，结束整组会退出整个应用。</p>
@@ -4606,7 +4808,26 @@ function processContent(): string {
       )}</span>
       <span>${protectedGroups} 个受保护</span>
     </div>
-    <div class="process-list">${groups.map(processGroupCard).join("")}</div>
+    <div class="background-search-row">
+      <input class="background-search" type="search" data-process-search data-focus-key="process-search" placeholder="搜索名称、PID、路径、发布者或用途" value="${escapeHtml(
+        state.processQuery,
+      )}" aria-label="搜索进程">
+      <span class="background-search-hint" id="background-search-hint">显示 ${filteredProcessGroups().length} / ${groups.length} 组</span>
+    </div>
+    <div class="background-filters">
+      <div class="chips">${PROCESS_FILTER_OPTIONS.map(
+        (option) =>
+          `<button class="chip${state.processFilter === option.id ? " is-active" : ""}" data-settings-action="process-filter" data-value="${option.id}" data-focus-key="process-filter-${option.id}">${option.label} ${filterCounts[option.id]}</button>`,
+      ).join("")}</div>
+    </div>
+    <div class="startup-sort">
+      <span>排序</span>
+      <div class="chips">${PROCESS_SORT_OPTIONS.map(
+        (option) =>
+          `<button class="chip${state.processSort === option.id ? " is-active" : ""}" data-settings-action="process-sort" data-value="${option.id}" data-focus-key="process-sort-${option.id}">${option.label}</button>`,
+      ).join("")}</div>
+    </div>
+    <div id="background-list-region">${processListHtml()}</div>
     <div class="background-note">${icon("shield")}<span>结束进程会立即丢失未保存的内容，且不会卸载应用。系统进程和启点自身依赖的进程已被保护，不提供结束按钮。</span></div>`;
 }
 
@@ -4669,6 +4890,17 @@ async function loadProcesses(): Promise<void> {
 
 function loadBackground(): void {
   if (state.workspace !== "background" || !moduleReady("background")) return;
+  if (state.elevated === null) {
+    api
+      .elevatedStatus()
+      .then((elevated) => {
+        state.elevated = elevated;
+        if (state.workspace === "background" && state.settingsOpen) refreshActive();
+      })
+      .catch(() => {
+        state.elevated = false;
+      });
+  }
   void loadStartup();
   void loadProcesses();
 }
@@ -10494,6 +10726,36 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       if (mode) setStartupSort(mode);
       return;
     }
+    case "startup-filter": {
+      const value = actionEl.dataset.value;
+      if (
+        value === "all" ||
+        value === "suggest" ||
+        value === "keep" ||
+        value === "disabled" ||
+        value === "readonly"
+      ) {
+        state.startupFilter = value;
+        refreshActive();
+      }
+      return;
+    }
+    case "process-filter": {
+      const value = actionEl.dataset.value;
+      if (value === "all" || value === "safe" || value === "caution" || value === "system") {
+        state.processFilter = value;
+        refreshActive();
+      }
+      return;
+    }
+    case "process-sort": {
+      const value = actionEl.dataset.value;
+      if (value === "risk" || value === "memory" || value === "name" || value === "count") {
+        state.processSort = value;
+        refreshActive();
+      }
+      return;
+    }
     case "toggle-process-group": {
       const key = actionEl.dataset.group;
       if (!key) return;
@@ -11815,6 +12077,18 @@ els.contentBody.addEventListener("input", (event) => {
   if (optSearch) {
     state.perfOptQuery = optSearch.value;
     refreshOptimizeListRegion();
+    return;
+  }
+  const startupSearch = target.closest<HTMLInputElement>("[data-startup-search]");
+  if (startupSearch) {
+    state.startupQuery = startupSearch.value;
+    refreshBackgroundListRegion();
+    return;
+  }
+  const processSearch = target.closest<HTMLInputElement>("[data-process-search]");
+  if (processSearch) {
+    state.processQuery = processSearch.value;
+    refreshBackgroundListRegion();
   }
 });
 els.contentBody.addEventListener("keydown", (event) => {

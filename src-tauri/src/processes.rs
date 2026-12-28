@@ -443,7 +443,7 @@ fn is_system_path(path: &str) -> bool {
 /// 版本信息对同一文件是稳定的，跨次枚举按路径缓存，
 /// 避免每次刷新都重新解析几百个可执行文件的资源段。
 #[cfg(windows)]
-fn file_meta_cached(path: &str) -> (Option<String>, Option<String>) {
+pub(crate) fn file_meta_cached(path: &str) -> (Option<String>, Option<String>) {
     use std::collections::HashMap;
     use std::sync::OnceLock;
 

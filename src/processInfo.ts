@@ -298,6 +298,57 @@ const KNOWLEDGE: Record<string, Knowledge> = {
   },
 };
 
+export type ProcessCategory =
+  | "browser"
+  | "chat"
+  | "dev"
+  | "game"
+  | "media"
+  | "cloud"
+  | "security"
+  | "office"
+  | "system"
+  | "other";
+
+interface CategoryRule {
+  id: ProcessCategory;
+  label: string;
+  words: string[];
+}
+
+const CATEGORY_RULES: CategoryRule[] = [
+  { id: "security", label: "安全防护", words: ["defender", "msmpeng", "huorong", "火绒", "security", "安全", "antivirus", "360", "kaspersky", "avast"] },
+  { id: "browser", label: "浏览器", words: ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "browser"] },
+  { id: "chat", label: "社交通讯", words: ["wechat", "weixin", "微信", "qq", "telegram", "discord", "slack", "teams", "feishu", "lark", "飞书", "dingtalk", "钉钉", "zoom", "whatsapp"] },
+  { id: "dev", label: "开发工具", words: ["code", "cursor", "devenv", "idea", "pycharm", "webstorm", "goland", "clion", "jetbrains", "docker", "git", "postman", "sublime", "eclipse", "android studio", "adb", "python", "node"] },
+  { id: "game", label: "游戏平台", words: ["steam", "epic", "origin", "wegame", "riot", "battle.net", "blizzard", "uplay", "ubisoft", "xbox", "game"] },
+  { id: "media", label: "影音娱乐", words: ["spotify", "music", "音乐", "cloudmusic", "网易云", "qqmusic", "vlc", "potplayer", "bilibili", "obs", "itunes", "thunder", "迅雷"] },
+  { id: "cloud", label: "云同步", words: ["onedrive", "dropbox", "googledrive", "icloud", "baidunetdisk", "百度网盘", "nutstore", "坚果云", "nextcloud", "sync"] },
+  { id: "office", label: "办公文档", words: ["wps", "office", "winword", "excel", "powerpnt", "acrobat", "adobe", "notion", "onenote", "outlook", "foxmail"] },
+  { id: "system", label: "系统组件", words: ["microsoft", "windows", "svchost", "explorer", "dwm", "lsass", "csrss", "winlogon", "services", "smss", "registry", "system", "idle", "taskhost", "runtimebroker", "ctfmon", "sihost", "audiodg", "securityhealthservice", "searchindexer", "qidian"] },
+];
+
+function containsWord(text: string, word: string): boolean {
+  if (!/^[a-z0-9]+$/.test(word)) return text.includes(word);
+  let from = 0;
+  while (from < text.length) {
+    const pos = text.indexOf(word, from);
+    if (pos < 0) return false;
+    const before = pos === 0 ? "" : text[pos - 1];
+    const after = pos + word.length >= text.length ? "" : text[pos + word.length];
+    if (!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) return true;
+    from = pos + word.length;
+  }
+  return false;
+}
+
+/** 按名称、发布者与描述给进程分组归类，用于后台页展示与筛选。 */
+export function processCategory(name: string, company: string, description: string): CategoryRule {
+  const haystack = `${name} ${company} ${description}`.toLowerCase();
+  const matched = CATEGORY_RULES.find((rule) => rule.words.some((word) => containsWord(haystack, word)));
+  return matched ?? { id: "other", label: "其他", words: [] };
+}
+
 export interface ProcessGroup {
   key: string;
   name: string;
@@ -308,6 +359,8 @@ export interface ProcessGroup {
   memoryBytes: number;
   items: ProcessItem[];
   protectedGroup: boolean;
+  category: ProcessCategory;
+  categoryLabel: string;
 }
 
 function normalizeName(name: string): string {
@@ -356,6 +409,11 @@ export function buildProcessGroups(processes: ProcessItem[]): ProcessGroup[] {
       if (!existing.publisher && item.company) existing.publisher = item.company;
       continue;
     }
+    const category = processCategory(
+      `${item.name} ${knowledge.title}`,
+      item.company ?? "",
+      item.description ?? "",
+    );
     groups.set(key, {
       key,
       name: item.name,
@@ -366,6 +424,8 @@ export function buildProcessGroups(processes: ProcessItem[]): ProcessGroup[] {
       memoryBytes: item.memoryBytes,
       items: [item],
       protectedGroup: item.protected,
+      category: category.id,
+      categoryLabel: category.label,
     });
   }
 

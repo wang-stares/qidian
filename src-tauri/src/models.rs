@@ -123,6 +123,16 @@ pub struct StartupItem {
     pub impact: String,
     /// 建议：keep（建议保留）/ disable（建议关闭）/ optional（可选）。
     pub recommendation: String,
+    /// 可执行文件的发布者（读取版本信息得到），未知时为空。
+    pub publisher: Option<String>,
+    /// 解析出的可执行文件路径，用于分类与说明。
+    pub path: Option<String>,
+    /// 用途分类：security / input / driver / chat / sync / gaming / updater / remote / media / office / dev / system / other。
+    pub category: String,
+    /// 给出建议的原因说明。
+    pub reason: String,
+    /// 自动服务当前是否在运行（仅服务有值）。
+    pub running: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]

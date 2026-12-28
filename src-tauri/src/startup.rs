@@ -39,6 +39,10 @@ struct ProbeTask {
     path: String,
     #[serde(default = "default_true")]
     enabled: bool,
+    #[serde(default)]
+    execute: String,
+    #[serde(default)]
+    arguments: String,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -47,6 +51,10 @@ struct ProbeService {
     name: String,
     #[serde(default)]
     command: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    state: String,
 }
 
 fn default_true() -> bool {
@@ -137,52 +145,324 @@ struct StartupInternal {
     approval: &'static str,
 }
 
-/// 常见良性自启动项关键词：保留（输入法、安全软件、驱动、同步盘、硬件管理等）。
-const KEEP_KEYWORDS: &[&str] = &[
-    "sogou", "搜狗", "pinyin", "输入法", "ime", "firewall", "防火墙", "杀毒",
-    "huorong", "火绒", "defender", "安全", "security", "驱动", "driver",
-    "onedrive", "dns", "显卡", "nvidia", "amd", "intel", "realtek", "声卡",
-    "razer", "logitech", "罗技", "synapse", "engine", "电源", "battery",
-    "zhumu", "zoom", "wechat", "微信", "qq", "alipay", "支付宝", "hotkey",
-    "launchpad", "显卡", "nahimic", "sound", "audio", "bluetooth", "蓝牙",
-    "wifi", "wireless", "网络", "ethernet",
+/// 启动项用途分类：按发布者、名称、路径与描述综合判断，不只看名称。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartupCategory {
+    Security,
+    Input,
+    Driver,
+    Chat,
+    Sync,
+    Gaming,
+    Updater,
+    Remote,
+    Media,
+    Office,
+    Dev,
+    System,
+    Other,
+}
+
+impl StartupCategory {
+    fn id(self) -> &'static str {
+        match self {
+            StartupCategory::Security => "security",
+            StartupCategory::Input => "input",
+            StartupCategory::Driver => "driver",
+            StartupCategory::Chat => "chat",
+            StartupCategory::Sync => "sync",
+            StartupCategory::Gaming => "gaming",
+            StartupCategory::Updater => "updater",
+            StartupCategory::Remote => "remote",
+            StartupCategory::Media => "media",
+            StartupCategory::Office => "office",
+            StartupCategory::Dev => "dev",
+            StartupCategory::System => "system",
+            StartupCategory::Other => "other",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            StartupCategory::Security => "安全防护",
+            StartupCategory::Input => "输入法",
+            StartupCategory::Driver => "驱动与硬件",
+            StartupCategory::Chat => "社交通讯",
+            StartupCategory::Sync => "云同步",
+            StartupCategory::Gaming => "游戏平台",
+            StartupCategory::Updater => "更新器",
+            StartupCategory::Remote => "远程控制",
+            StartupCategory::Media => "影音娱乐",
+            StartupCategory::Office => "办公文档",
+            StartupCategory::Dev => "开发工具",
+            StartupCategory::System => "系统组件",
+            StartupCategory::Other => "其他",
+        }
+    }
+}
+
+const SECURITY_WORDS: &[&str] = &[
+    "huorong", "火绒", "defender", "msmpeng", "security", "安全", "杀毒",
+    "antivirus", "firewall", "防火墙", "kaspersky", "avast", "avira", "eset",
+    "bitdefender", "norton", "mcafee", "360tray", "360safe", "zhudongfangyu",
+    "kingsoft", "金山",
+];
+const INPUT_WORDS: &[&str] = &[
+    "输入法", "ime", "sogou", "搜狗", "pinyin", "wubi", "五笔", "rime", "fcitx",
+    "textinputhost", "ctfmon", "qqpinyin", "baidupinyin",
+];
+const DRIVER_WORDS: &[&str] = &[
+    "driver", "驱动", "nvidia", "amd", "amdgpu", "realtek", "intel", "synapse",
+    "razer", "logitech", "罗技", "audio", "声卡", "bluetooth", "蓝牙", "wifi",
+    "wireless", "ethernet", "nahimic", "dolby", "rivetuner", "armoury", "asus",
+    "msi", "gigabyte", "aorus", "icue", "corsair", "steelseries", "wacom",
+    "synaptics", "elan", "touchpad", "触摸板", "rtkaudioservice", "rtkngui",
+];
+const UPDATER_WORDS: &[&str] = &[
+    "update", "更新", "updater", "installer", "install", "升级", "autoupdate",
+    "jusched", "googleupdate", "adobearm", "armsvc", "adobegc", "genuine",
+    "softwareupdate", "upgrade", "patch",
+];
+const REMOTE_WORDS: &[&str] = &[
+    "todesk", "sunlogin", "向日葵", "teamviewer", "anydesk", "remote", "远程",
+    "vnc", "parsec", "rustdesk", "splashtop",
+];
+const SYNC_WORDS: &[&str] = &[
+    "onedrive", "dropbox", "googledrive", "icloud", "baidunetdisk", "百度网盘",
+    "坚果云", "nutstore", "nextcloud", "syncthing", "sync", "同步", "阿里云盘",
+    "quark", "夸克", "weiyun", "微云", "pcloud", "mega",
+];
+const GAMING_WORDS: &[&str] = &[
+    "steam", "epicgames", "epic", "origin", "eadesktop", "ea", "gog", "wegame",
+    "riot", "battle.net", "blizzard", "ubisoft", "uplay", "game", "游戏", "雷电",
+    "leidian", "mumu", "gameloop", "xbox", "overwolf",
+];
+const CHAT_WORDS: &[&str] = &[
+    "wechat", "微信", "weixin", "qq", "tim", "telegram", "discord", "slack",
+    "teams", "feishu", "飞书", "lark", "dingtalk", "钉钉", "skype", "whatsapp",
+];
+const MEDIA_WORDS: &[&str] = &[
+    "spotify", "music", "音乐", "cloudmusic", "网易云", "qqmusic", "itunes",
+    "foobar", "potplayer", "vlc", "iqiyi", "爱奇艺", "腾讯视频", "bilibili",
+    "哔哩哔哩", "youtube", "netflix", "obs", "quicktime", "thunder", "迅雷",
+];
+const OFFICE_WORDS: &[&str] = &[
+    "wps", "office", "word", "excel", "powerpoint", "acrobat", "notion",
+    "evernote", "印象笔记", "onenote", "outlook", "foxmail", "thunderbird",
+];
+const DEV_WORDS: &[&str] = &[
+    "code", "vscode", "cursor", "visual studio", "idea", "pycharm", "webstorm",
+    "goland", "clion", "jetbrains", "git", "docker", "postman", "sublime",
+    "eclipse", "android studio", "adb", "node", "python", "java",
+];
+const SYSTEM_WORDS: &[&str] = &[
+    "microsoft", "windows", "system32", "syswow64", "svchost", "winlogon",
+    "explorer", "taskhost", "runtimebroker", "securityhealth",
+    "startmenuexperiencehost", "searchhost", "shellexperiencehost",
 ];
 
-/// 常见可关闭的自启动关键词：建议关闭（更新器、浏览器、游戏平台、云盘、远控等）。
-const DISABLE_KEYWORDS: &[&str] = &[
-    "update", "更新", "updater", "auto", "自动", "install", "installer",
-    "web", "browser", "chrome", "edge", "firefox", "spotify", "discord", "steam",
-    "epic", "origin", "game", "游戏", "helper", "assistant", "助手",
-    "cloud", "云", "sync", "backup", "备份", "baidu", "百度", "tencent", "腾讯",
-    "netease", "网易", "jinshan", "金山", "wps", "office", "mi", "xiaomi",
-    "leidian", "雷电", "mumu", "todesk", "向日葵", "sunlogin",
-    "teamviewer", "anydesk", "remote", "远程", "gadget", "widget", "news",
-    "推送", "promo", "adobe", "java", "oracle", "search", "搜索",
-];
+/// ASCII 关键词按单词边界匹配，避免 "mi" 命中 Microsoft、"auto" 命中 AutoHotkey 之类的误伤；
+/// 中文关键词直接包含匹配。
+fn contains_word(text: &str, keyword: &str) -> bool {
+    if !keyword.is_ascii() {
+        return text.contains(keyword);
+    }
+    let bytes = text.as_bytes();
+    let mut from = 0usize;
+    while let Some(pos) = text[from..].find(keyword) {
+        let start = from + pos;
+        let end = start + keyword.len();
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let after_ok = end >= bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
 
-/// 按名称与来源给出影响度（impact）与建议（recommendation）。
-fn startup_assessment(name: &str, source: &str) -> (String, String) {
-    let lower = name.to_lowercase();
+fn matches_any(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| contains_word(text, word))
+}
+
+struct StartupAssessment {
+    impact: String,
+    recommendation: String,
+    category: &'static str,
+    reason: String,
+}
+
+/// 按来源、名称、路径、发布者与描述综合评估影响度、建议与用途分类。
+fn assess_startup(
+    name: &str,
+    source: &str,
+    path: Option<&str>,
+    publisher: Option<&str>,
+    description: Option<&str>,
+) -> StartupAssessment {
+    let haystack = format!(
+        "{}|{}|{}|{}",
+        name.to_lowercase(),
+        path.unwrap_or("").to_lowercase(),
+        publisher.unwrap_or("").to_lowercase(),
+        description.unwrap_or("").to_lowercase(),
+    );
+    let category = if matches_any(&haystack, SECURITY_WORDS) {
+        StartupCategory::Security
+    } else if matches_any(&haystack, INPUT_WORDS) {
+        StartupCategory::Input
+    } else if matches_any(&haystack, DRIVER_WORDS) {
+        StartupCategory::Driver
+    } else if matches_any(&haystack, UPDATER_WORDS) {
+        StartupCategory::Updater
+    } else if matches_any(&haystack, REMOTE_WORDS) {
+        StartupCategory::Remote
+    } else if matches_any(&haystack, SYNC_WORDS) {
+        StartupCategory::Sync
+    } else if matches_any(&haystack, GAMING_WORDS) {
+        StartupCategory::Gaming
+    } else if matches_any(&haystack, CHAT_WORDS) {
+        StartupCategory::Chat
+    } else if matches_any(&haystack, MEDIA_WORDS) {
+        StartupCategory::Media
+    } else if matches_any(&haystack, OFFICE_WORDS) {
+        StartupCategory::Office
+    } else if matches_any(&haystack, DEV_WORDS) {
+        StartupCategory::Dev
+    } else if matches_any(&haystack, SYSTEM_WORDS) {
+        StartupCategory::System
+    } else {
+        StartupCategory::Other
+    };
+
     let impact = match source {
         "service" => "high",
         "scheduledTask" => "medium",
         "registry" => "medium",
         _ => "low",
     };
-    let recommendation = if DISABLE_KEYWORDS
-        .iter()
-        .any(|keyword| lower.contains(keyword))
-    {
-        "disable"
-    } else if KEEP_KEYWORDS
-        .iter()
-        .any(|keyword| lower.contains(keyword))
-    {
-        "keep"
-    } else {
-        "optional"
+    let (recommendation, reason) = match source {
+        "runOnce" => (
+            "optional",
+            "一次性启动项，下次登录执行一次后会自动移除。".to_string(),
+        ),
+        "policy" => (
+            "optional",
+            "由组策略或管理软件写入，通常需要管理员调整。".to_string(),
+        ),
+        _ => match category {
+            StartupCategory::Security | StartupCategory::Input | StartupCategory::Driver => (
+                "keep",
+                format!(
+                    "属于{}，禁用可能影响系统安全、输入或硬件功能，建议保留。",
+                    category.label()
+                ),
+            ),
+            StartupCategory::System => (
+                "keep",
+                "Windows 系统组件，由系统管理，不建议改动。".to_string(),
+            ),
+            StartupCategory::Updater => (
+                "disable",
+                "更新器不需要随登录常驻，关闭后仍可在应用内或手动检查更新。".to_string(),
+            ),
+            StartupCategory::Gaming => (
+                "disable",
+                "游戏平台启动器不随登录启动也能正常使用，需要玩游戏时手动打开即可。".to_string(),
+            ),
+            StartupCategory::Remote => (
+                "disable",
+                "远程控制工具只在被连接时需要运行，关闭自启动可减少后台常驻。".to_string(),
+            ),
+            StartupCategory::Sync => (
+                "optional",
+                "云同步可以在需要时手动打开，关闭自启动可减少登录时的后台占用。".to_string(),
+            ),
+            _ => (
+                "optional",
+                "没有必须随登录启动的必要，关闭可减少后台占用；需要时仍可手动打开。".to_string(),
+            ),
+        },
     };
-    (impact.to_string(), recommendation.to_string())
+    StartupAssessment {
+        impact: impact.to_string(),
+        recommendation: recommendation.to_string(),
+        category: category.id(),
+        reason,
+    }
+}
+
+/// 展开命令里的 %VAR% 环境变量；无法识别的变量原样保留。
+fn expand_env(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let name = &after[..end];
+            if !name.is_empty() {
+                if let Ok(value) = std::env::var(name) {
+                    out.push_str(&value);
+                    rest = &after[end + 1..];
+                    continue;
+                }
+            }
+            out.push('%');
+            rest = after;
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 从命令行中截取可执行文件路径：支持带引号、带参数与常见脚本扩展名。
+fn extract_executable(command: &str) -> String {
+    let lower = command.to_ascii_lowercase();
+    for ext in [".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs"] {
+        if let Some(pos) = lower.find(ext) {
+            return command[..pos + ext.len()].to_string();
+        }
+    }
+    command.split_whitespace().next().unwrap_or("").to_string()
+}
+
+/// 解析启动命令对应的可执行文件路径与发布者；快捷方式会读取其目标。
+#[cfg(windows)]
+fn resolve_command(command: &str) -> (Option<String>, Option<String>) {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let expanded = expand_env(trimmed);
+    let raw = if let Some(rest) = expanded.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("").to_string()
+    } else {
+        extract_executable(&expanded)
+    };
+    let candidate = raw.trim().trim_matches('"').to_string();
+    if candidate.is_empty() {
+        return (None, None);
+    }
+    let path = std::path::Path::new(&candidate);
+    let resolved = if candidate.to_ascii_lowercase().ends_with(".lnk") && path.is_file() {
+        crate::lnk::resolve_lnk_target(path).unwrap_or_else(|_| candidate.clone())
+    } else if path.is_file() {
+        candidate.clone()
+    } else {
+        return (None, None);
+    };
+    let publisher = crate::processes::file_meta_cached(&resolved).0;
+    (Some(resolved), publisher)
+}
+
+#[cfg(not(windows))]
+fn resolve_command(_command: &str) -> (Option<String>, Option<String>) {
+    (None, None)
 }
 
 #[cfg(windows)]
@@ -289,13 +569,15 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
             if !seen.insert(dedupe) {
                 continue;
             }
-            // 只有当前用户的常规 Run 项可以在启点内切换；RunOnce / 组策略项只读展示。
-            let editable = source == "registry" && scope == "user" && approval.starts_with("Run");
+            // 常规 Run 项（当前用户与所有用户）都可以在启点内切换；RunOnce / 组策略项只读展示。
+            let editable = source == "registry" && approval.starts_with("Run");
             let enabled = if editable {
                 approval_state(scope, approval, &name)
             } else {
                 true
             };
+            let (path, publisher) = resolve_command(&command);
+            let assessment = assess_startup(&name, source, path.as_deref(), publisher.as_deref(), None);
             entries.push(StartupInternal {
                 item: StartupItem {
                     id: stable_id(approval, scope, &name),
@@ -305,8 +587,13 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                     scope: scope.to_string(),
                     enabled,
                     editable,
-                    impact: startup_assessment(&name, source).0,
-                    recommendation: startup_assessment(&name, source).1,
+                    impact: assessment.impact,
+                    recommendation: assessment.recommendation,
+                    publisher,
+                    path,
+                    category: assessment.category.to_string(),
+                    reason: assessment.reason,
+                    running: None,
                 },
                 key_name: name.clone(),
                 approval,
@@ -349,17 +636,39 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                 continue;
             }
             let enabled = approval_state(scope, "StartupFolder", &file_name);
+            let command = path.to_string_lossy().to_string();
+            let (resolved, publisher) = if extension == "lnk" {
+                let target = crate::lnk::resolve_lnk_target(&path).ok();
+                let publisher = target
+                    .as_deref()
+                    .and_then(|target| crate::processes::file_meta_cached(target).0);
+                (target, publisher)
+            } else {
+                (Some(command.clone()), None)
+            };
+            let assessment = assess_startup(
+                &display,
+                "startupFolder",
+                resolved.as_deref(),
+                publisher.as_deref(),
+                None,
+            );
             entries.push(StartupInternal {
                 item: StartupItem {
                     id: stable_id("StartupFolder", scope, &file_name),
                     name: display.clone(),
-                    command: path.to_string_lossy().to_string(),
+                    command,
                     source: "startupFolder".to_string(),
                     scope: scope.to_string(),
                     enabled,
-                    editable: scope == "user",
-                    impact: startup_assessment(&display, "startupFolder").0,
-                    recommendation: startup_assessment(&display, "startupFolder").1,
+                    editable: true,
+                    impact: assessment.impact,
+                    recommendation: assessment.recommendation,
+                    publisher,
+                    path: resolved,
+                    category: assessment.category.to_string(),
+                    reason: assessment.reason,
+                    running: None,
                 },
                 key_name: file_name.clone(),
                 approval: "StartupFolder",
@@ -379,17 +688,43 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                     }
                     let path = task.path.trim();
                     let label = format!("{path}{name}");
+                    let execute = task.execute.trim();
+                    let arguments = task.arguments.trim();
+                    let command = if execute.is_empty() {
+                        format!("计划任务：{label}")
+                    } else if arguments.is_empty() {
+                        execute.to_string()
+                    } else {
+                        format!("{execute} {arguments}")
+                    };
+                    let (resolved, publisher) = if execute.is_empty() {
+                        (None, None)
+                    } else {
+                        resolve_command(execute)
+                    };
+                    let assessment = assess_startup(
+                        name,
+                        "scheduledTask",
+                        resolved.as_deref(),
+                        publisher.as_deref(),
+                        None,
+                    );
                     entries.push(StartupInternal {
                         item: StartupItem {
                             id: stable_id("scheduledTask", "machine", &label),
                             name: name.to_string(),
-                            command: format!("计划任务：{label}"),
+                            command,
                             source: "scheduledTask".to_string(),
                             scope: "machine".to_string(),
                             enabled: task.enabled,
                             editable: false,
-                            impact: startup_assessment(&name, "scheduledTask").0,
-                            recommendation: startup_assessment(&name, "scheduledTask").1,
+                            impact: assessment.impact,
+                            recommendation: assessment.recommendation,
+                            publisher,
+                            path: resolved,
+                            category: assessment.category.to_string(),
+                            reason: assessment.reason,
+                            running: None,
                         },
                         key_name: String::new(),
                         approval: "ScheduledTask",
@@ -400,17 +735,33 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                     if name.is_empty() || service.command.trim().is_empty() {
                         continue;
                     }
+                    let command = service.command.trim().to_string();
+                    let (resolved, publisher) = resolve_command(&command);
+                    let description = service.description.trim();
+                    let assessment = assess_startup(
+                        name,
+                        "service",
+                        resolved.as_deref(),
+                        publisher.as_deref(),
+                        (!description.is_empty()).then_some(description),
+                    );
+                    let running = service.state.trim().eq_ignore_ascii_case("running");
                     entries.push(StartupInternal {
                         item: StartupItem {
                             id: stable_id("service", "machine", name),
                             name: name.to_string(),
-                            command: service.command.trim().to_string(),
+                            command,
                             source: "service".to_string(),
                             scope: "machine".to_string(),
                             enabled: true,
                             editable: false,
-                            impact: startup_assessment(name, "service").0,
-                            recommendation: startup_assessment(name, "service").1,
+                            impact: assessment.impact,
+                            recommendation: assessment.recommendation,
+                            publisher,
+                            path: resolved,
+                            category: assessment.category.to_string(),
+                            reason: assessment.reason,
+                            running: Some(running),
                         },
                         key_name: String::new(),
                         approval: "Service",
@@ -450,13 +801,16 @@ fn probe_advanced() -> Option<AdvancedProbe> {
         try { $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { \
             $_.TaskPath -notlike '\\Microsoft\\Windows\\*' -and \
             ($_.Triggers | Where-Object { $_.CimClass.CimClassName -match 'LogonTrigger|BootTrigger' }) \
-        } | ForEach-Object { [pscustomobject]@{ name=$_.TaskName; path=$_.TaskPath; \
-            enabled=($_.State -ne 'Disabled') } }) } catch { $tasksOk=$false }; \
+        } | ForEach-Object { $action = $_.Actions | Select-Object -First 1; \
+            [pscustomobject]@{ name=$_.TaskName; path=$_.TaskPath; \
+            enabled=($_.State -ne 'Disabled'); execute=[string]$action.Execute; \
+            arguments=[string]$action.Arguments } }) } catch { $tasksOk=$false }; \
         $services=@(); \
         try { $services = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue \
             -Filter \"StartMode='Auto'\" | Where-Object { $_.PathName -and \
             $_.PathName -notmatch '(?i)\\\\(Windows\\\\)?(System32|SysWOW64)\\\\' } | \
-            ForEach-Object { [pscustomobject]@{ name=$_.DisplayName; command=$_.PathName } }) \
+            ForEach-Object { [pscustomobject]@{ name=$_.DisplayName; command=$_.PathName; \
+            description=[string]$_.Description; state=[string]$_.State } }) \
         } catch { $servicesOk=$false }; \
         [pscustomobject]@{ tasks=$tasks; services=$services; tasksOk=$tasksOk; \
             servicesOk=$servicesOk } | ConvertTo-Json -Depth 4 -Compress";
@@ -527,7 +881,7 @@ fn approval_subkey(approval: &str) -> &'static str {
 
 #[cfg(windows)]
 fn set_enabled_windows(id: &str, enabled: bool) -> Result<StartupScan, String> {
-    use winreg::enums::{HKEY_CURRENT_USER, REG_BINARY};
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_BINARY};
     use winreg::{RegKey, RegValue};
 
     let (entries, _) = collect(false);
@@ -536,11 +890,23 @@ fn set_enabled_windows(id: &str, enabled: bool) -> Result<StartupScan, String> {
         .find(|entry| entry.item.id == id)
         .ok_or_else(|| "启动项已不存在，请刷新后重试".to_string())?;
     if !entry.item.editable {
-        return Err("这是系统级启动项，需要管理员权限；请使用任务管理器修改".to_string());
+        return Err("这是只读启动项（一次性、组策略、计划任务或服务），请在 Windows 中修改".to_string());
+    }
+    let is_user = entry.item.scope == "user";
+    if !is_user && !crate::optimize::is_elevated() {
+        return Err(
+            "修改所有用户共用的启动项需要管理员权限；请以管理员身份重新打开启点，或在任务管理器中修改"
+                .to_string(),
+        );
     }
 
     let subkey = approval_subkey(entry.approval);
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+    let root = if is_user {
+        HKEY_CURRENT_USER
+    } else {
+        HKEY_LOCAL_MACHINE
+    };
+    let (key, _) = RegKey::predef(root)
         .create_subkey(subkey)
         .map_err(|error| format!("无法写入启动项状态：{error}"))?;
     if enabled {

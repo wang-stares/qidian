@@ -295,7 +295,7 @@ fn inspect_lnk(path: &Path, name: String) -> Option<BrokenShortcut> {
 
 /// 用 IShellLinkW 读取 .lnk 的目标；无法解析时返回错误由上层归类为损坏。
 #[cfg(windows)]
-fn resolve_lnk_target(path: &Path) -> Result<String, String> {
+pub(crate) fn resolve_lnk_target(path: &Path) -> Result<String, String> {
     use windows::core::{Interface, HSTRING};
     use windows::Win32::System::Com::{
         CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM,

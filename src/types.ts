@@ -381,6 +381,21 @@ export type StartupSource =
   | "service";
 export type StartupScope = "user" | "machine";
 
+export type StartupCategory =
+  | "security"
+  | "input"
+  | "driver"
+  | "chat"
+  | "sync"
+  | "gaming"
+  | "updater"
+  | "remote"
+  | "media"
+  | "office"
+  | "dev"
+  | "system"
+  | "other";
+
 export interface StartupItem {
   id: string;
   name: string;
@@ -391,6 +406,16 @@ export interface StartupItem {
   editable: boolean;
   impact: "high" | "medium" | "low";
   recommendation: "keep" | "disable" | "optional";
+  /** 可执行文件的发布者（读取版本信息得到）。 */
+  publisher?: string | null;
+  /** 解析出的可执行文件路径。 */
+  path?: string | null;
+  /** 用途分类。 */
+  category?: StartupCategory;
+  /** 给出建议的原因说明。 */
+  reason?: string;
+  /** 自动服务当前是否正在运行。 */
+  running?: boolean | null;
 }
 
 export interface StartupScan {

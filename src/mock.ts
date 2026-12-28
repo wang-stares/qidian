@@ -31,6 +31,7 @@ import type {
   ProcessItem,
   ProcessTarget,
   Settings,
+  StartupCategory,
   StartupItem,
   StartupScan,
   CleanupApp,
@@ -360,29 +361,67 @@ let mockProcesses: ProcessItem[] = [
   { pid: 4892, name: "Adobe Desktop Service", path: "C:\\Program Files (x86)\\Common Files\\Adobe\\Adobe Desktop Common\\ADS\\Adobe Desktop Service.exe", memoryBytes: 72 * 1024 * 1024, company: "Adobe Inc.", description: "Adobe Desktop Service", protected: false },
 ];
 
-/** 前端 mock 也复用一个轻量评估：按名称关键词给出建议。 */
+/** 前端 mock 也复用一个轻量评估：按名称关键词给出分类、建议与原因。 */
 function mockStartupAssessment(
   name: string,
   source: string,
-): { impact: "high" | "medium" | "low"; recommendation: "keep" | "disable" | "optional" } {
+): {
+  impact: "high" | "medium" | "low";
+  recommendation: "keep" | "disable" | "optional";
+  category: StartupCategory;
+  reason: string;
+  publisher: string | null;
+} {
   const lower = name.toLowerCase();
-  const keepWords = ["onedrive", "wechat", "微信", "输入法", "火绒", "sogou", "安全", "防御", "huorong"];
-  const disableWords = ["update", "更新", "updater", "steam", "云音乐", "网盘", "会议", "adobe", "acrobat", "team", "teams"];
+  const category: StartupCategory = /update|更新|updater|acrobat/.test(lower)
+    ? "updater"
+    : /火绒|安全|defender/.test(lower)
+      ? "security"
+      : /输入法|sogou|搜狗/.test(lower)
+        ? "input"
+        : /onedrive|网盘|云/.test(lower)
+          ? "sync"
+          : /steam|游戏/.test(lower)
+            ? "gaming"
+            : /迅雷|music|音乐/.test(lower)
+              ? "media"
+              : /teams|微信|qq/.test(lower)
+                ? "chat"
+                : "other";
   const impact: "high" | "medium" | "low" =
-    source === "service" ? "high" : source === "scheduledTask" ? "medium" : source === "registry" ? "medium" : "low";
-  const recommendation = disableWords.some((word) => lower.includes(word))
-    ? "disable"
-    : keepWords.some((word) => lower.includes(word))
+    source === "service"
+      ? "high"
+      : source === "scheduledTask" || source === "registry"
+        ? "medium"
+        : "low";
+  const recommendation: "keep" | "disable" | "optional" =
+    category === "security" || category === "input"
       ? "keep"
-      : "optional";
-  return { impact, recommendation };
+      : category === "updater" || category === "gaming"
+        ? "disable"
+        : "optional";
+  const reason =
+    recommendation === "keep"
+      ? "属于安全或输入相关组件，禁用可能影响使用，建议保留。"
+      : recommendation === "disable"
+        ? "更新器或游戏平台不需要随登录常驻，需要时手动打开即可。"
+        : "没有必须随登录启动的必要，关闭可减少后台占用。";
+  const publisher = /火绒/.test(name)
+    ? "北京火绒网络科技有限公司"
+    : /sogou|搜狗/.test(name)
+      ? "Sogou"
+      : /adobe/i.test(name)
+        ? "Adobe Inc."
+        : /teams/i.test(name)
+          ? "Microsoft Corporation"
+          : /steam/i.test(name)
+            ? "Valve Corporation"
+            : null;
+  return { impact, recommendation, category, reason, publisher };
 }
 
 export function mockStartupItems(): StartupItem[] {
-  return mockStartup.map((item) => {
-    const { impact, recommendation } = mockStartupAssessment(item.name, item.source);
-    return { ...item, impact, recommendation };
-  });
+  return mockStartup.map((item) => ({ ...item, ...mockStartupAssessment(item.name, item.source) }));
 }
 
 export function mockStartupScan(): StartupScan {
@@ -774,12 +813,20 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "background",
     name: "后台管理",
-    version: "1.1.0",
-    description: "管理注册表、启动文件夹、计划任务与自动服务里的自启动，并说明每个进程的用途。",
-    features: ["全量自启动扫描", "来源与只读标识", "进程分组与结束", "进程用途说明", "关键进程保护"],
-    sizeBytes: 1480,
+    version: "2.0.0",
+    description:
+      "管理注册表、启动文件夹、计划任务与自动服务里的自启动，按发布者与路径归类并说明每个进程的用途，支持搜索、筛选与排序。",
+    features: [
+      "全量自启动扫描",
+      "用途分类与建议原因",
+      "发布者与路径解析",
+      "搜索与筛选",
+      "进程分组与结束",
+      "关键进程保护",
+    ],
+    sizeBytes: 1680,
     dependencies: [],
-    permissions: ["读取启动项注册表", "结束进程", "部分操作需要管理员权限"],
+    permissions: ["读取启动项注册表", "结束进程", "修改所有用户启动项需要管理员权限"],
     resident: false,
   },
   {

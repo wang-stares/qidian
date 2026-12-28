@@ -2097,6 +2097,50 @@
   flex-wrap: wrap;
 }
 
+/* 后台管理：搜索与筛选 */
+.background-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.background-search {
+  flex: 1;
+  min-width: 0;
+  height: 27px;
+  padding: 0 10px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 10px;
+  outline: none;
+}
+
+.background-search:focus {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+}
+
+.background-search-hint {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: 9px;
+}
+
+.background-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.background-filters .chips {
+  flex-wrap: wrap;
+}
+
 .background-guide {
   margin-bottom: 10px;
   padding: 12px 14px;
@@ -2309,6 +2353,11 @@
 .startup-tag.is-high {
   background: var(--warn-soft, #fef7e0);
   color: var(--warn, #b06000);
+}
+
+.startup-tag.is-category {
+  background: var(--surface-2);
+  color: var(--text-2);
 }
 
 /* 一键关闭建议项提示条 */
