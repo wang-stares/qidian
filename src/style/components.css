@@ -9429,6 +9429,7 @@ mark {
 
 .mem-gauge-score {
   fill: var(--text);
+  stroke: none;
   font-size: 25px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -9436,6 +9437,7 @@ mark {
 
 .mem-gauge-unit {
   fill: var(--text-3);
+  stroke: none;
   font-size: 8px;
   font-weight: 500;
 }
