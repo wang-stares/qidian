@@ -220,6 +220,8 @@ mod win {
     /// 每 350ms 检查一次前台窗口：命中指定应用或处于全屏时注销全部全局快捷键，
     /// 离开后重新注册；状态变化通过 `hotkeys://pause` 通知前端。
     fn guard_loop(app: AppHandle, wake: Arc<(Mutex<bool>, Condvar)>) {
+        // 缓存「前台窗口句柄 → 进程名」：窗口不变时不再每 350ms 重复 OpenProcess 查询镜像路径。
+        let mut fg_cache: Option<(isize, String)> = None;
         loop {
             {
                 let Ok(running) = wake.0.lock() else {
@@ -238,8 +240,9 @@ mod win {
                 .map(|config| config.clone())
                 .unwrap_or((false, Vec::new()));
             let next = if fullscreen || !apps.is_empty() {
-                detect_pause(fullscreen, &apps)
+                detect_pause(fullscreen, &apps, &mut fg_cache)
             } else {
+                fg_cache = None;
                 HotkeyPauseState::default()
             };
             let changed = {
@@ -264,14 +267,29 @@ mod win {
         }
     }
 
-    fn detect_pause(fullscreen: bool, apps: &[String]) -> HotkeyPauseState {
-        let Some((exe, pid)) = foreground_process() else {
+    fn detect_pause(
+        fullscreen: bool,
+        apps: &[String],
+        cache: &mut Option<(isize, String)>,
+    ) -> HotkeyPauseState {
+        let Some((hwnd, pid)) = foreground_window() else {
             return HotkeyPauseState::default();
         };
         // 启点自身在前台时不暂停，否则在设置里点开窗口就会失去快捷键。
         if pid == std::process::id() {
             return HotkeyPauseState::default();
         }
+        let exe = match cache {
+            Some((cached_hwnd, exe)) if *cached_hwnd == hwnd => exe.clone(),
+            _ => {
+                let Some(exe) = process_exe(pid) else {
+                    *cache = None;
+                    return HotkeyPauseState::default();
+                };
+                *cache = Some((hwnd, exe.clone()));
+                exe
+            }
+        };
         if apps.iter().any(|app| app == &exe) {
             return HotkeyPauseState {
                 paused: true,
@@ -289,7 +307,7 @@ mod win {
         HotkeyPauseState::default()
     }
 
-    fn foreground_process() -> Option<(String, u32)> {
+    fn foreground_window() -> Option<(isize, u32)> {
         use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
         let hwnd = unsafe { GetForegroundWindow() };
@@ -301,7 +319,7 @@ mod win {
         if pid == 0 {
             return None;
         }
-        process_exe(pid).map(|exe| (exe, pid))
+        Some((hwnd.0 as isize, pid))
     }
 
     fn process_exe(pid: u32) -> Option<String> {

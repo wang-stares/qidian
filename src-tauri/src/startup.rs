@@ -8,14 +8,14 @@ const APPROVAL_RUN32: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32";
 const APPROVAL_FOLDER: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
-const PROBE_CACHE_TTL: Duration = Duration::from_secs(20);
+const PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
 
 /// 计划任务与自动服务通过 PowerShell 读取，结果短时间缓存，避免每次刷新和切换开关都重新跑一遍。
 static PROBE_CACHE: Mutex<Option<(Instant, AdvancedProbe)>> = Mutex::new(None);
 
 /// 应用启动项（注册表 Run + 启动文件夹）每次体检刷新都会全量扫描，
 /// 15 秒内复用；后台管理页自身的扫描不走此缓存。
-const APP_STARTUP_CACHE_TTL: Duration = Duration::from_secs(15);
+const APP_STARTUP_CACHE_TTL: Duration = Duration::from_secs(30);
 static APP_STARTUP_CACHE: Mutex<Option<(Instant, Vec<StartupItem>)>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]

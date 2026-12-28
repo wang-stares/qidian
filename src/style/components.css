@@ -10068,3 +10068,25 @@ mark {
     flex-wrap: wrap;
   }
 }
+
+/* 长列表性能：屏幕外的行跳过布局与绘制，降低刷新与滚动开销 */
+.startup-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 68px;
+}
+
+.process-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 88px;
+}
+
+.perf-opt-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+
+.mem-candidate-row,
+.mem-app-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}

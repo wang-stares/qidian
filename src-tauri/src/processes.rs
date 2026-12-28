@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 /// 进程枚举要遍历整张系统快照并读取路径与内存，1.2 秒内复用结果：
 /// 后台页与内存页几乎同时请求时不再重复枚举。结束进程后主动失效。
 #[cfg(windows)]
-const PROCESS_CACHE_TTL: Duration = Duration::from_millis(1200);
+const PROCESS_CACHE_TTL: Duration = Duration::from_millis(3000);
 
 #[cfg(windows)]
 static PROCESS_CACHE: Mutex<Option<(Instant, Vec<ProcessItem>)>> = Mutex::new(None);
@@ -586,11 +586,16 @@ fn terminate_windows(targets: Vec<ProcessTarget>) -> TerminateReport {
         }
     }
 
+    invalidate_cache();
+
+    report
+}
+
+/// 结束进程或释放内存后主动失效进程快照缓存，保证下一次读取拿到最新占用。
+pub(crate) fn invalidate_cache() {
     if let Ok(mut guard) = PROCESS_CACHE.lock() {
         *guard = None;
     }
-
-    report
 }
 
 #[cfg(windows)]

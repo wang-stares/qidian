@@ -1482,6 +1482,18 @@ function refreshActive(): void {
   renderOverlays();
 }
 
+let panelRefreshRaf = 0;
+
+/// 同一帧内的多次状态变化合并成一次重绘：
+/// 后台 / 内存页并行加载多个数据源时不再连续重建整个面板，降低卡顿与渲染占用。
+function schedulePanelRefresh(): void {
+  if (panelRefreshRaf) return;
+  panelRefreshRaf = window.requestAnimationFrame(() => {
+    panelRefreshRaf = 0;
+    refreshActive();
+  });
+}
+
 function setWorkspace(id: WorkspaceTab): void {
   if (id !== "launcher" && state.modulesLoaded && !moduleReady(id as ModuleId)) {
     showToast(`${moduleStatus(id as ModuleId)?.name ?? "该功能"}插件未安装，请在设置 › 插件中安装`, "info");
@@ -4878,7 +4890,7 @@ async function loadStartup(force = false): Promise<void> {
   if (state.startupLoading) return;
   state.startupLoading = true;
   state.startupError = null;
-  refreshActive();
+  schedulePanelRefresh();
   try {
     const scan = await api.listStartup(force);
     state.startupItems = scan.items;
@@ -4887,7 +4899,7 @@ async function loadStartup(force = false): Promise<void> {
     state.startupError = String(error);
   } finally {
     state.startupLoading = false;
-    refreshActive();
+    schedulePanelRefresh();
   }
 }
 
@@ -4895,14 +4907,14 @@ async function loadProcesses(): Promise<void> {
   if (state.processesLoading) return;
   state.processesLoading = true;
   state.processesError = null;
-  refreshActive();
+  schedulePanelRefresh();
   try {
     state.processes = await api.listProcesses();
   } catch (error) {
     state.processesError = String(error);
   } finally {
     state.processesLoading = false;
-    refreshActive();
+    schedulePanelRefresh();
   }
 }
 
@@ -4913,7 +4925,7 @@ function loadBackground(): void {
       .elevatedStatus()
       .then((elevated) => {
         state.elevated = elevated;
-        if (state.workspace === "background" && state.settingsOpen) refreshActive();
+        if (state.workspace === "background" && state.settingsOpen) schedulePanelRefresh();
       })
       .catch(() => {
         state.elevated = false;
@@ -9054,7 +9066,7 @@ async function loadMemoryStatus(forceTop = false): Promise<void> {
   if (state.memoryLoading || !moduleReady("memory")) return;
   state.memoryLoading = true;
   state.memoryError = null;
-  refreshActive();
+  schedulePanelRefresh();
   try {
     setMemoryStatus(await api.memoryStatus());
     const tasks: Promise<void>[] = [];
@@ -9065,7 +9077,7 @@ async function loadMemoryStatus(forceTop = false): Promise<void> {
     state.memoryError = String(error);
   } finally {
     state.memoryLoading = false;
-    refreshActive();
+    schedulePanelRefresh();
   }
 }
 
@@ -9073,7 +9085,7 @@ async function loadMemoryTop(): Promise<void> {
   if (state.memoryTopLoading) return;
   state.memoryTopLoading = true;
   state.memoryTopError = null;
-  refreshActive();
+  schedulePanelRefresh();
   try {
     const items = await api.listProcesses();
     state.memoryTop = buildProcessGroups(items)
@@ -9083,7 +9095,7 @@ async function loadMemoryTop(): Promise<void> {
     state.memoryTopError = String(error);
   } finally {
     state.memoryTopLoading = false;
-    refreshActive();
+    schedulePanelRefresh();
   }
 }
 
@@ -9093,7 +9105,7 @@ async function loadMemoryCandidates(): Promise<void> {
   const seq = ++memoryCandidatesSeq;
   state.memoryCandidatesLoading = true;
   state.memoryCandidatesError = null;
-  refreshActive();
+  schedulePanelRefresh();
   try {
     const plan = await api.memoryCandidates();
     if (seq !== memoryCandidatesSeq) return;
@@ -9104,7 +9116,7 @@ async function loadMemoryCandidates(): Promise<void> {
   } finally {
     if (seq === memoryCandidatesSeq) {
       state.memoryCandidatesLoading = false;
-      refreshActive();
+      schedulePanelRefresh();
     }
   }
 }

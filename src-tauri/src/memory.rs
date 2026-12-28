@@ -1496,6 +1496,7 @@ fn trim_by_scope(settings: &Settings, source: &str) -> TrimOutcome {
         }
     };
     let freed = report.reclaimed_bytes;
+    crate::processes::invalidate_cache();
     if let Ok(mut slot) = LAST_TRIM.lock() {
         *slot = Some(report);
     }
@@ -1787,6 +1788,7 @@ pub fn trim_app(settings: &Settings, label: &str, pids: &[u32]) -> MemoryStatus 
         .map(|item| (item.pid, normalized_key(&item.name)))
         .collect();
     let outcome = trim_pids_detail(pids);
+    crate::processes::invalidate_cache();
     let freed = outcome.before.saturating_sub(outcome.after);
     if outcome.before > 0 {
         let observed = Some(freed as f64 / outcome.before as f64);

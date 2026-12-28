@@ -634,12 +634,8 @@ fn set_memory_level(_window: &tauri::WebviewWindow, _enabled: bool) -> Result<()
 
 #[tauri::command]
 fn set_memory_saver(window: tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
-    if !modules::is_installed(&module_base(window.app_handle()), "memory") {
-        return Err("插件未安装".to_string());
-    }
-    if !MEMORY_ACTIVE.load(Ordering::SeqCst) {
-        return Ok(());
-    }
+    // 这是应用级的 WebView2 内存档位调整：隐藏或最小化时降到 LOW，
+    // 与内存管理插件是否安装无关，保证常驻托盘时自身占用更低。
     set_memory_level(&window, enabled)
 }
 
@@ -1479,6 +1475,7 @@ fn stop_memory_watcher() {}
 
 fn show_main(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        let _ = set_memory_level(&window, false);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -1494,6 +1491,7 @@ fn hide_main(app: &tauri::AppHandle) {
     let settings = settings_snapshot(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
+        let _ = set_memory_level(&window, true);
     }
     if MEMORY_ACTIVE.load(Ordering::SeqCst) {
         memory::on_hidden(app, &settings);

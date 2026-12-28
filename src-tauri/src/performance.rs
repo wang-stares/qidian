@@ -478,20 +478,21 @@ fn update_history(stats: &mut PerfStats, score: u32) -> bool {
 }
 
 /// 物理磁盘型号与健康不常变化，缓存 7 天，避免每次打开性能页都启动 PowerShell。
-fn refresh_hardware(stats: &mut PerfStats) -> bool {
+fn hardware_cache_due(stats: &PerfStats) -> bool {
     let now = now_millis();
-    if stats.hardware_at != 0 && now.saturating_sub(stats.hardware_at) < HARDWARE_CACHE_TTL {
-        return false;
-    }
-    stats.physical_disks = probe_physical_disks();
-    // 读取失败（精简系统、虚拟机）时次日重试，避免连续启动 PowerShell。
-    let ttl = if stats.physical_disks.is_empty() {
+    stats.hardware_at == 0 || now.saturating_sub(stats.hardware_at) >= HARDWARE_CACHE_TTL
+}
+
+/// 把并行探测到的磁盘信息写入统计；读取失败（精简系统、虚拟机）时次日重试。
+fn apply_hardware_probe(stats: &mut PerfStats, disks: Vec<PhysicalDiskInfo>) {
+    let ttl = if disks.is_empty() {
         86_400_000
     } else {
         HARDWARE_CACHE_TTL
     };
-    stats.hardware_at = now.saturating_sub(HARDWARE_CACHE_TTL.saturating_sub(ttl));
-    true
+    stats.physical_disks = disks;
+    stats.hardware_at =
+        now_millis().saturating_sub(HARDWARE_CACHE_TTL.saturating_sub(ttl));
 }
 
 #[cfg(windows)]
@@ -681,7 +682,26 @@ fn system_info_windows(base: &Path) -> Result<PerfSystemInfo, String> {
     unsafe { GlobalMemoryStatusEx(&mut memory) }
         .map_err(|error| format!("无法读取内存状态：{error}"))?;
 
-    let sample = crate::processes::sample_resources(6);
+    let stats_snapshot = load_stats(base);
+    let hw_due = hardware_cache_due(&stats_snapshot);
+    // CPU 采样（约 300ms）、电源计划、启动项与磁盘型号探测（首次会启动 PowerShell）
+    // 互相独立，并行执行，打开体检页的等待时间取决于最慢的一项而不是累加。
+    let (sample, power_result, app_startups, hardware_disks) = std::thread::scope(|scope| {
+        let cpu = scope.spawn(|| crate::processes::sample_resources(6));
+        let power = scope.spawn(power_info);
+        let startups = scope.spawn(crate::startup::list_app_startup);
+        let hardware =
+            scope.spawn(move || if hw_due { Some(probe_physical_disks()) } else { None });
+        (
+            cpu.join().unwrap_or_else(|_| crate::processes::ResourceSample {
+                cpu_percent: 0,
+                items: Vec::new(),
+            }),
+            power.join().ok(),
+            startups.join().unwrap_or_default(),
+            hardware.join().ok().flatten(),
+        )
+    });
     let logical = std::thread::available_parallelism()
         .map(|value| value.get() as u32)
         .unwrap_or(1);
@@ -713,12 +733,19 @@ fn system_info_windows(base: &Path) -> Result<PerfSystemInfo, String> {
         .unwrap_or_else(|| disks[0].clone());
 
     let (caption, version, build) = windows_version();
-    let power = power_info().unwrap_or_else(|error| PowerInfo {
-        guid: String::new(),
-        name: "无法读取电源计划".to_string(),
-        error: Some(error),
-    });
-    let app_startups = crate::startup::list_app_startup();
+    let power = match power_result {
+        Some(Ok(info)) => info,
+        Some(Err(error)) => PowerInfo {
+            guid: String::new(),
+            name: "无法读取电源计划".to_string(),
+            error: Some(error),
+        },
+        None => PowerInfo {
+            guid: String::new(),
+            name: "无法读取电源计划".to_string(),
+            error: Some("读取线程异常".to_string()),
+        },
+    };
     let startup_total = app_startups.len() as u32;
     let startup_enabled = app_startups.iter().filter(|item| item.enabled).count() as u32;
     let memory_percent = percent_of(
@@ -734,9 +761,12 @@ fn system_info_windows(base: &Path) -> Result<PerfSystemInfo, String> {
         startup_enabled,
     );
 
-    let mut stats = load_stats(base);
+    let mut stats = stats_snapshot;
     let mut dirty = update_history(&mut stats, score);
-    dirty |= refresh_hardware(&mut stats);
+    if let Some(disks) = hardware_disks {
+        apply_hardware_probe(&mut stats, disks);
+        dirty = true;
+    }
     if dirty {
         save_stats(base, &stats);
     }
