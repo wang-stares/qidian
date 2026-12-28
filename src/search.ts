@@ -1,5 +1,38 @@
-import { pinyin } from "pinyin-pro";
+import type { pinyin as PinyinFn } from "pinyin-pro";
 import type { AppEntry } from "./types";
+
+/**
+ * 拼音库体积接近主包一半，按需加载：
+ * 首屏不解析拼音字典，搜索框首次输入或空闲时再加载，加载完成后重建索引并刷新结果。
+ */
+let pinyinFn: typeof PinyinFn | null = null;
+let pinyinGeneration = 0;
+let pinyinLoading: Promise<void> | null = null;
+
+export function pinyinLoaded(): boolean {
+  return pinyinFn !== null;
+}
+
+/** 拼音库就绪后自增，供调用方判断是否需要失效已缓存的搜索索引。 */
+export function searchIndexGeneration(): number {
+  return pinyinGeneration;
+}
+
+export function loadPinyin(): Promise<void> {
+  if (pinyinFn) return Promise.resolve();
+  if (!pinyinLoading) {
+    pinyinLoading = import("pinyin-pro")
+      .then((mod) => {
+        pinyinFn = mod.pinyin;
+        pinyinGeneration += 1;
+      })
+      .catch(() => {
+        // 加载失败时退化为无拼音匹配，下次调用仍可重试。
+        pinyinLoading = null;
+      });
+  }
+  return pinyinLoading;
+}
 
 /**
  * 搜索索引：把应用拆成名称、紧凑名、分词、拼音、路径等多个字段，
@@ -47,9 +80,9 @@ function splitCompound(value: string): string {
 }
 
 function pinyinForms(raw: string): { full: string; initials: string } {
-  if (!HAN.test(raw)) return { full: "", initials: "" };
-  const full = pinyin(raw, { toneType: "none", type: "array", nonZh: "removed" }).join("");
-  const initials = pinyin(raw, {
+  if (!pinyinFn || !HAN.test(raw)) return { full: "", initials: "" };
+  const full = pinyinFn(raw, { toneType: "none", type: "array", nonZh: "removed" }).join("");
+  const initials = pinyinFn(raw, {
     toneType: "none",
     type: "array",
     nonZh: "removed",
@@ -63,8 +96,8 @@ function pinyinForms(raw: string): { full: string; initials: string } {
  * 用于 QQ音乐 → qqyinyue、微信 WeChat → weixinwechat 这类中英混排名称。
  */
 function mixedPinyin(raw: string): string {
-  if (!HAN.test(raw)) return "";
-  const parts = pinyin(raw, { toneType: "none", type: "array", nonZh: "consecutive" });
+  if (!pinyinFn || !HAN.test(raw)) return "";
+  const parts = pinyinFn(raw, { toneType: "none", type: "array", nonZh: "consecutive" });
   return normalizeText(parts.join(" ")).replace(/ /g, "");
 }
 

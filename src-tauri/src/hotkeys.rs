@@ -174,19 +174,27 @@ mod win {
 
     static GUARD: Mutex<Option<GuardHandle>> = Mutex::new(None);
 
-    /// 更新避让配置并确保监视线程在运行；全屏与指定应用都关闭时线程仍保留但不再暂停。
+    /// 更新避让配置并确保监视线程在运行；全屏与指定应用都关闭时线程阻塞等待，不再周期轮询。
     pub fn update_guard(app: &AppHandle, fullscreen: bool, apps: &[String]) {
-        if let Ok(mut config) = PAUSE_CONFIG.lock() {
-            *config = (fullscreen, apps.to_vec());
-        }
+        let changed = if let Ok(mut config) = PAUSE_CONFIG.lock() {
+            let changed = config.0 != fullscreen || config.1.as_slice() != apps;
+            if changed {
+                *config = (fullscreen, apps.to_vec());
+            }
+            changed
+        } else {
+            false
+        };
         let Ok(mut slot) = GUARD.lock() else {
             return;
         };
         if let Some(handle) = slot.as_ref() {
-            if let Ok(mut running) = handle.wake.0.lock() {
-                *running = true;
+            if changed {
+                if let Ok(mut running) = handle.wake.0.lock() {
+                    *running = true;
+                }
+                handle.wake.1.notify_all();
             }
-            handle.wake.1.notify_all();
             return;
         }
         let wake = Arc::new((Mutex::new(true), Condvar::new()));
@@ -217,12 +225,16 @@ mod win {
         }
     }
 
-    /// 每 350ms 检查一次前台窗口：命中指定应用或处于全屏时注销全部全局快捷键，
-    /// 离开后重新注册；状态变化通过 `hotkeys://pause` 通知前端。
+    /// 启用避让时每 350ms 检查一次前台窗口：命中指定应用或处于全屏时注销全部全局快捷键，
+    /// 离开后重新注册；全屏与指定应用都关闭时阻塞在条件变量上，不产生周期唤醒。
     fn guard_loop(app: AppHandle, wake: Arc<(Mutex<bool>, Condvar)>) {
         // 缓存「前台窗口句柄 → 进程名」：窗口不变时不再每 350ms 重复 OpenProcess 查询镜像路径。
         let mut fg_cache: Option<(isize, String)> = None;
         loop {
+            let active = PAUSE_CONFIG
+                .lock()
+                .map(|config| config.0 || !config.1.is_empty())
+                .unwrap_or(false);
             {
                 let Ok(running) = wake.0.lock() else {
                     break;
@@ -230,7 +242,11 @@ mod win {
                 if !*running {
                     break;
                 }
-                let _ = wake.1.wait_timeout(running, Duration::from_millis(350));
+                if active {
+                    let _guard = wake.1.wait_timeout(running, Duration::from_millis(350));
+                } else {
+                    let _guard = wake.1.wait(running);
+                }
             }
             if !wake.0.lock().map(|running| *running).unwrap_or(false) {
                 break;

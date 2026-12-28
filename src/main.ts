@@ -23,8 +23,11 @@ import { RELEASES, type Release } from "./changelog";
 import {
   buildSearchIndex,
   fuzzyMatchScore,
+  loadPinyin,
   matchScore,
   normalizeText,
+  pinyinLoaded,
+  searchIndexGeneration,
   type SearchIndex,
 } from "./search";
 import {
@@ -812,6 +815,16 @@ const protocolIconMiss = new Set<string>();
 /** 每个 id 主动重试提取的次数上限，避免一张坏图标无限重试。 */
 const iconRetryCount = new Map<string, number>();
 
+type HighlightMap = {
+  value: string;
+  map: number[];
+  compact: string;
+  compactMap: number[];
+};
+/** 应用名归一化映射缓存：搜索结果每次按键都会重绘，同一名称无需重复做逐字符归一化。 */
+const highlightMapCache = new Map<string, HighlightMap>();
+const HIGHLIGHT_CACHE_LIMIT = 800;
+
 /**
  * 协议图标加载失败时退回占位图：资源错误事件不冒泡，用捕获阶段统一处理，
  * 同时把该 id 交给原有分批 loadIcons 兜底（预热未完成的应用仍能出图标）。
@@ -864,11 +877,31 @@ function cacheIcon(id: string, url: string): void {
     removed += 1;
   }
 }
-const searchIndexCache = new WeakMap<AppEntry, { key: string; index: SearchIndex }>();
+let searchIndexCache = new WeakMap<AppEntry, { key: string; index: SearchIndex }>();
 let visibleCache: { apps: AppEntry[]; hidden: string[]; list: AppEntry[] } | null = null;
 let appMapCache: { apps: AppEntry[]; map: Map<string, AppEntry> } | null = null;
+let sortedVisibleCache: {
+  apps: AppEntry[];
+  hidden: string[];
+  sort: SortMode;
+  recent: Settings["recent"];
+  usage: Settings["usage"];
+  list: AppEntry[];
+} | null = null;
+let categoryMapCache: { categories: Category[]; map: Map<string, Category> } | null = null;
+let effectiveCategoryCache = new WeakMap<
+  AppEntry,
+  { overrides: Record<string, string>; categories: Category[]; id: string }
+>();
+let recentRankCache: { recent: Settings["recent"]; rank: Map<string, number> } | null = null;
+let usageRankCache: { usage: Settings["usage"]; rank: Map<string, number> } | null = null;
+let pinyinRequest: Promise<void> | null = null;
+let searchWarmTimer = 0;
+let searchWarmApps: AppEntry[] | null = null;
+let searchWarmIndex = 0;
 let resultsQuery = "";
 let iconObserver: IntersectionObserver | null = null;
+let observedIconHosts = new WeakSet<Element>();
 let iconFlushTimer = 0;
 let iconInFlight = 0;
 let warmIconsTimer = 0;
@@ -883,6 +916,20 @@ let renderRaf = 0;
 let renderScopeAll = true;
 let previousFocus: HTMLElement | null = null;
 let settingsAnimated = false;
+/** 当前带选中 / 光标样式的节点：只更新这两个节点，避免每次指针移动都遍历全部应用卡片。 */
+let selectedDomNodes: HTMLElement[] = [];
+let cursorDomNodes: HTMLElement[] = [];
+type AppliedWallpaper = {
+  image: string;
+  fit: WallpaperFit;
+  x: number;
+  y: number;
+  zoom: number;
+};
+let appliedWallpaper: AppliedWallpaper | null = null;
+/** 当前激活壁纸的完整图片缓存（只保留一张，避免壁纸库全部以原始分辨率常驻内存）。 */
+let wallpaperFull: { id: string; data: string } | null = null;
+let wallpaperThumbsLoading = false;
 /** 从右键 / Ctrl+K 直达设置某个分区时，渲染完成后滚动到该节点。 */
 let pendingBootSection: string | null = null;
 
@@ -963,6 +1010,10 @@ function squeezeIconMemory(): void {
   iconCache.clear();
   iconQueue.length = 0;
   iconRequested.clear();
+  iconObserver?.disconnect();
+  iconObserver = null;
+  observedIconHosts = new WeakSet<Element>();
+  highlightMapCache.clear();
   state.memorySqueezed = true;
   renderAll();
 }
@@ -1005,6 +1056,8 @@ async function boot(): Promise<void> {
       window.setTimeout(() => void pruneMissingApps(true), 1500);
       window.setTimeout(() => void cleanupLegacyAi(), 9000);
       scheduleWarmIcons(6000);
+      // 拼音字典按需加载：首屏渲染完成后空闲时再引入，避免阻塞启动与常驻内存。
+      window.setTimeout(() => void ensurePinyin(), 1500);
     }
     const refreshHours = state.settings.autoRefreshHours;
     const stale =
@@ -1201,34 +1254,46 @@ function applyWallpaper(settings: Settings): void {
   const image = state.wallpaperData || settings.wallpaperImage;
   const layer = els.app.style;
   if (settings.wallpaper === "custom" && image) {
+    const fit = settings.wallpaperFit;
+    const x = clampNumber(settings.wallpaperX, 0, 100);
+    const y = clampNumber(settings.wallpaperY, 0, 100);
+    const zoom = clampNumber(settings.wallpaperZoom, 100, 200);
+    // 图片 data URL 可能有数 MB：外观未变化时跳过重复写入，避免每次设置保存都触发样式重算。
+    if (
+      appliedWallpaper &&
+      appliedWallpaper.image === image &&
+      appliedWallpaper.fit === fit &&
+      appliedWallpaper.x === x &&
+      appliedWallpaper.y === y &&
+      appliedWallpaper.zoom === zoom
+    ) {
+      return;
+    }
     layer.setProperty("--wallpaper-image", `url("${image}")`);
     const size =
-      settings.wallpaperFit === "contain"
+      fit === "contain"
         ? "contain"
-        : settings.wallpaperFit === "tile"
+        : fit === "tile"
           ? "auto"
-          : settings.wallpaperFit === "stretch"
+          : fit === "stretch"
             ? "100% 100%"
             : "cover";
     layer.setProperty("--wallpaper-size", size);
-    layer.setProperty(
-      "--wallpaper-repeat",
-      settings.wallpaperFit === "tile" ? "repeat" : "no-repeat",
-    );
-    layer.setProperty("--wallpaper-x", `${clampNumber(settings.wallpaperX, 0, 100)}%`);
-    layer.setProperty("--wallpaper-y", `${clampNumber(settings.wallpaperY, 0, 100)}%`);
-    layer.setProperty(
-      "--wallpaper-zoom",
-      String(clampNumber(settings.wallpaperZoom, 100, 200) / 100),
-    );
+    layer.setProperty("--wallpaper-repeat", fit === "tile" ? "repeat" : "no-repeat");
+    layer.setProperty("--wallpaper-x", `${x}%`);
+    layer.setProperty("--wallpaper-y", `${y}%`);
+    layer.setProperty("--wallpaper-zoom", String(zoom / 100));
+    appliedWallpaper = { image, fit, x, y, zoom };
     return;
   }
+  if (!appliedWallpaper) return;
   layer.removeProperty("--wallpaper-image");
   layer.removeProperty("--wallpaper-size");
   layer.removeProperty("--wallpaper-repeat");
   layer.removeProperty("--wallpaper-x");
   layer.removeProperty("--wallpaper-y");
   layer.removeProperty("--wallpaper-zoom");
+  appliedWallpaper = null;
 }
 
 function applyAppearance(): void {
@@ -1290,24 +1355,52 @@ function applyAppearance(): void {
   }
 }
 
+const WALLPAPER_THUMB_SIZE = 480;
+
+/** 把完整壁纸压成卡片缩略图：列表与选择器只用小图，避免多张大图同时解码占用内存。 */
+async function makeWallpaperThumb(dataUrl: string): Promise<string> {
+  try {
+    const image = new Image();
+    image.src = dataUrl;
+    await image.decode();
+    const longest = Math.max(image.naturalWidth, image.naturalHeight);
+    if (longest <= 0) return dataUrl;
+    const scale = Math.min(1, WALLPAPER_THUMB_SIZE / longest);
+    const width = Math.max(1, Math.round(image.naturalWidth * scale));
+    const height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) return dataUrl;
+    context.drawImage(image, 0, 0, width, height);
+    return canvas.toDataURL("image/jpeg", 0.72);
+  } catch {
+    return dataUrl;
+  }
+}
+
+async function readWallpaperFull(id: string): Promise<string> {
+  if (wallpaperFull?.id === id) return wallpaperFull.data;
+  const data = await api.readWallpaper(id);
+  if (data) wallpaperFull = { id, data };
+  return data;
+}
+
 /** 把设置里的壁纸来源（壁纸库 id 或旧版内联图片）同步到运行时缓存。 */
 async function syncWallpaperData(): Promise<void> {
   const settings = state.settings;
+  if (settings.wallpaper !== "custom") {
+    // 非自定义壁纸不需要保留整张图片数据。
+    state.wallpaperData = "";
+    wallpaperFull = null;
+    applyAppearance();
+    return;
+  }
   if (settings.wallpaperAsset) {
-    const cached = state.wallpaperThumbs[settings.wallpaperAsset];
-    if (cached) {
-      state.wallpaperData = cached;
-      applyAppearance();
-      return;
-    }
     try {
-      const data = await api.readWallpaper(settings.wallpaperAsset);
-      if (data) {
-        state.wallpaperThumbs = { ...state.wallpaperThumbs, [settings.wallpaperAsset]: data };
-        state.wallpaperData = data;
-      } else {
-        state.wallpaperData = "";
-      }
+      const data = await readWallpaperFull(settings.wallpaperAsset);
+      state.wallpaperData = data;
     } catch {
       state.wallpaperData = "";
     }
@@ -1318,26 +1411,30 @@ async function syncWallpaperData(): Promise<void> {
   applyAppearance();
 }
 
-/** 打开主题页时补齐壁纸库缩略图，只请求尚未缓存的资源。 */
+/** 打开壁纸页时逐张补齐缩略图：串行读取避免多张大图同时进内存，只保留压缩后的缩略图。 */
 async function ensureWallpaperThumbs(): Promise<void> {
+  if (wallpaperThumbsLoading) return;
   const assets = state.settings.wallpaperLibrary ?? [];
   const missing = assets.filter((asset) => !state.wallpaperThumbs[asset.id]);
   if (missing.length === 0) return;
-  const loaded = await Promise.all(
-    missing.map(async (asset) => {
-      try {
-        return [asset.id, await api.readWallpaper(asset.id)] as const;
-      } catch {
-        return [asset.id, ""] as const;
-      }
-    }),
-  );
+  wallpaperThumbsLoading = true;
   let changed = false;
-  for (const [id, data] of loaded) {
-    if (data && !state.wallpaperThumbs[id]) {
-      state.wallpaperThumbs = { ...state.wallpaperThumbs, [id]: data };
-      changed = true;
+  try {
+    for (const asset of missing) {
+      try {
+        const data = await api.readWallpaper(asset.id);
+        if (!data) continue;
+        const thumb = await makeWallpaperThumb(data);
+        if (thumb && !state.wallpaperThumbs[asset.id]) {
+          state.wallpaperThumbs = { ...state.wallpaperThumbs, [asset.id]: thumb };
+          changed = true;
+        }
+      } catch {
+        // 单张读取失败不影响其它壁纸
+      }
     }
+  } finally {
+    wallpaperThumbsLoading = false;
   }
   if (changed) refreshActive();
 }
@@ -1393,11 +1490,18 @@ function renderQueryChange(): void {
   renderQuickbar();
   renderContent();
   renderPreviewPanel();
-  observeIconHosts();
 }
 
 function renderAll(): void {
   resultsQuery = "";
+  // 设置弹层覆盖整个窗口：此时只需更新弹层与顶层确认框，
+  // 不必重复重建被遮挡的启动台网格、侧栏和预览面板，切设置项时明显更轻。
+  if (state.settingsOpen) {
+    renderSettings();
+    renderScanStatus();
+    renderOverlays();
+    return;
+  }
   renderSurfaceTabs();
   renderRail();
   renderHeader();
@@ -1409,7 +1513,6 @@ function renderAll(): void {
   renderSettings();
   renderOverlays();
   renderWindowControlsState();
-  observeIconHosts();
 }
 
 function installedWorkspaceTabs(): WorkspaceMeta[] {
@@ -1475,6 +1578,7 @@ function renderSurface(): void {
     activeElement instanceof HTMLElement && els.contentBody.contains(activeElement)
       ? activeElement.dataset.focusKey
       : undefined;
+  resetSelectionDom();
   els.contentBody.innerHTML = `<div class="surface-panel">${surfacePanel(state.workspace)}</div>`;
   els.content.scrollTop = shouldReset ? 0 : previousScroll;
   if (activeKey) {
@@ -1486,10 +1590,7 @@ function renderSurface(): void {
 
 function refreshActive(): void {
   if (state.settingsOpen) {
-    renderSurfaceTabs();
-    // 在设置里卸载当前插件时，workspace 会被纠正回启动台，
-    // 这里同步重渲染内容区，避免关闭设置后还残留已卸载页面的 DOM。
-    renderSurface();
+    // 设置打开时底层页面被遮挡，等关闭设置时 renderAll 会统一重建。
     renderSettings();
     renderOverlays();
     return;
@@ -1563,14 +1664,50 @@ function appMap(): Map<string, AppEntry> {
 }
 
 function categoryById(id: string): Category | undefined {
-  return state.settings.categories.find((category) => category.id === id);
+  const categories = state.settings.categories;
+  if (!categoryMapCache || categoryMapCache.categories !== categories) {
+    categoryMapCache = {
+      categories,
+      map: new Map(categories.map((category) => [category.id, category])),
+    };
+  }
+  return categoryMapCache.map.get(id);
 }
 
 function effectiveCategory(app: AppEntry): string {
-  const override = state.settings.overrides[app.id];
-  if (override && categoryById(override)) return override;
-  if (categoryById(app.category)) return app.category;
-  return state.settings.categories.find((category) => category.id === "other")?.id ?? state.settings.categories[0]?.id ?? "other";
+  const overrides = state.settings.overrides;
+  const categories = state.settings.categories;
+  const cached = effectiveCategoryCache.get(app);
+  if (cached && cached.overrides === overrides && cached.categories === categories) {
+    return cached.id;
+  }
+  const override = overrides[app.id];
+  let id: string;
+  if (override && categoryById(override)) id = override;
+  else if (categoryById(app.category)) id = app.category;
+  else id = categoryById("other")?.id ?? categories[0]?.id ?? "other";
+  effectiveCategoryCache.set(app, { overrides, categories, id });
+  return id;
+}
+
+/** 当前排序与筛选下的可见应用列表；设置或排序变化时自动重建，避免每次渲染重复排序。 */
+function sortedVisibleApps(): AppEntry[] {
+  const hidden = state.settings.hidden;
+  const recent = state.settings.recent;
+  const usage = state.settings.usage;
+  if (
+    sortedVisibleCache &&
+    sortedVisibleCache.apps === state.apps &&
+    sortedVisibleCache.hidden === hidden &&
+    sortedVisibleCache.sort === state.sort &&
+    sortedVisibleCache.recent === recent &&
+    sortedVisibleCache.usage === usage
+  ) {
+    return sortedVisibleCache.list;
+  }
+  const list = sortApps(visibleApps());
+  sortedVisibleCache = { apps: state.apps, hidden, sort: state.sort, recent, usage, list };
+  return list;
 }
 
 function categoryCounts(): Map<string, number> {
@@ -1610,18 +1747,24 @@ function pinnedApps(): AppEntry[] {
 }
 
 function recentRank(): Map<string, number> {
+  const recent = state.settings.recent;
+  if (recentRankCache && recentRankCache.recent === recent) return recentRankCache.rank;
   const rank = new Map<string, number>();
-  [...state.settings.recent]
+  [...recent]
     .sort((a, b) => b.at - a.at)
     .forEach((entry, index) => {
       if (!rank.has(entry.id)) rank.set(entry.id, index);
     });
+  recentRankCache = { recent, rank };
   return rank;
 }
 
 function usageRank(): Map<string, number> {
   const usage = state.settings.usage ?? {};
-  return new Map(Object.entries(usage).map(([id, count]) => [id, count]));
+  if (usageRankCache && usageRankCache.usage === usage) return usageRankCache.rank;
+  const rank = new Map(Object.entries(usage).map(([id, count]) => [id, count]));
+  usageRankCache = { usage, rank };
+  return rank;
 }
 
 function sortApps(apps: AppEntry[]): AppEntry[] {
@@ -1818,6 +1961,7 @@ function renderQuickbar(): void {
       </button>`;
     })
     .join("");
+  observeIconHosts(els.quickbarItems);
 }
 
 /* ── icons ────────────────────────────────────────────────────── */
@@ -1849,10 +1993,19 @@ function placeholderIconMarkup(): string {
   return `<div class="mock-icon placeholder-icon">${icon("monitor")}</div>`;
 }
 
-function observeIconHosts(): void {
-  iconObserver?.disconnect();
-  const hosts = document.querySelectorAll<HTMLElement>("[data-icon-host]");
-  if (hosts.length === 0) return;
+/** 复用同一个观察器并只观察新增节点：重复渲染、预览切换时不再整页重建观察器。 */
+function observeIconHostNodes(hosts: Iterable<HTMLElement>): void {
+  let observer: IntersectionObserver | null = null;
+  for (const host of hosts) {
+    if (observedIconHosts.has(host)) continue;
+    observer ??= ensureIconObserver();
+    observedIconHosts.add(host);
+    observer.observe(host);
+  }
+}
+
+function ensureIconObserver(): IntersectionObserver {
+  if (iconObserver) return iconObserver;
   iconObserver = new IntersectionObserver(
     (entries) => {
       const ids = new Set<string>();
@@ -1865,7 +2018,11 @@ function observeIconHosts(): void {
     },
     { root: null, rootMargin: "800px 0px" },
   );
-  hosts.forEach((host) => iconObserver?.observe(host));
+  return iconObserver;
+}
+
+function observeIconHosts(root: ParentNode = els.contentBody): void {
+  observeIconHostNodes(root.querySelectorAll<HTMLElement>("[data-icon-host]"));
 }
 
 /** 分帧追加剩余的分类区块，避免首帧一次性生成几千个 DOM 节点。 */
@@ -1875,8 +2032,11 @@ function flushPendingSections(): void {
     sectionFlushTimer = 0;
     const html = pendingSections.shift();
     if (html === undefined) return;
-    els.contentBody.insertAdjacentHTML("beforeend", html);
-    observeIconHosts();
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const hosts = Array.from(template.content.querySelectorAll<HTMLElement>("[data-icon-host]"));
+    els.contentBody.appendChild(template.content);
+    observeIconHostNodes(hosts);
     if (pendingSections.length > 0) flushPendingSections();
   }, 16);
 }
@@ -1945,6 +2105,7 @@ function flushDeferredStartup(): void {
   window.setTimeout(() => void pruneMissingApps(true), 1200);
   window.setTimeout(() => void cleanupLegacyAi(), 9000);
   scheduleWarmIcons(1500);
+  window.setTimeout(() => void ensurePinyin(), 600);
 }
 
 /** 3.0.0 下线 AI 插件后，清掉旧版本下载的模型与运行时，只在实际存在时提示一次。 */
@@ -2003,6 +2164,8 @@ function updateIconHosts(ids: string[]): void {
     if (!url) return;
     host.innerHTML = `<img src="${url}" alt="" draggable="false" loading="lazy" decoding="async" />`;
     host.removeAttribute("data-icon-host");
+    observedIconHosts.delete(host);
+    iconObserver?.unobserve(host);
   });
 }
 
@@ -2012,17 +2175,72 @@ function searchTokens(): string[] {
   return normalizeText(state.query).split(/\s+/).filter(Boolean);
 }
 
-/** 取应用当前的搜索索引；分类、名称或发布者变化时自动重建。 */
+/** 取应用当前的搜索索引；分类、名称、发布者或拼音库状态变化时自动重建。 */
 function searchIndex(app: AppEntry): SearchIndex {
   const categoryName = categoryById(effectiveCategory(app))?.name ?? "";
-  const key = `${categoryName}\u0001${app.name}\u0001${app.publisher ?? ""}\u0001${
-    app.version ?? ""
-  }`;
+  const key = `${searchIndexGeneration()}\u0001${categoryName}\u0001${app.name}\u0001${
+    app.publisher ?? ""
+  }\u0001${app.version ?? ""}`;
   const cached = searchIndexCache.get(app);
   if (cached && cached.key === key) return cached.index;
   const index = buildSearchIndex(app, categoryName);
   searchIndexCache.set(app, { key, index });
   return index;
+}
+
+/** 按需加载拼音库；加载完成后失效旧索引、刷新当前搜索结果并预热索引。 */
+async function ensurePinyin(): Promise<void> {
+  if (pinyinLoaded()) return;
+  if (!pinyinRequest) {
+    pinyinRequest = loadPinyin().finally(() => {
+      pinyinRequest = null;
+    });
+  }
+  await pinyinRequest;
+  if (!pinyinLoaded()) return;
+  searchIndexCache = new WeakMap();
+  searchWarmApps = null;
+  searchWarmIndex = 0;
+  if (state.query.trim()) {
+    resultsQuery = "";
+    scheduleRender("query");
+  } else if (
+    state.settingsOpen &&
+    state.settingsTab === "boot" &&
+    (state.hotkeyAppSearch.trim() || state.trayQuickSearch.trim())
+  ) {
+    refreshBootPickerRegion(state.hotkeyAppSearch.trim() ? "hotkey" : "tray");
+  }
+  scheduleSearchWarm(120);
+}
+
+/** 空闲时按帧预热搜索索引，避免首次输入关键词时集中做拼音转换造成卡顿。 */
+function scheduleSearchWarm(delay = 400): void {
+  if (!pinyinLoaded() || state.memorySqueezed) return;
+  if (searchWarmApps === state.apps && searchWarmIndex > 0) return;
+  window.clearTimeout(searchWarmTimer);
+  searchWarmTimer = window.setTimeout(() => {
+    searchWarmTimer = 0;
+    warmSearchIndexStep();
+  }, delay);
+}
+
+function warmSearchIndexStep(): void {
+  if (!pinyinLoaded() || state.memorySqueezed) return;
+  if (searchWarmApps !== state.apps) {
+    searchWarmApps = state.apps;
+    searchWarmIndex = 0;
+  }
+  const list = visibleApps();
+  const end = Math.min(list.length, searchWarmIndex + 30);
+  for (let index = searchWarmIndex; index < end; index += 1) {
+    const app = list[index];
+    if (app) searchIndex(app);
+  }
+  searchWarmIndex = end;
+  if (end < list.length) {
+    searchWarmTimer = window.setTimeout(warmSearchIndexStep, 16);
+  }
 }
 
 /**
@@ -2040,7 +2258,7 @@ function collectSearchResults(
   // 避免热门但弱相关的应用被抬到强相关结果前面（跨档反转）。
   const usage = usageRank();
   const recent = recentRank();
-  sortApps(visibleApps()).forEach((app, order) => {
+  sortedVisibleApps().forEach((app, order) => {
     const index = searchIndex(app);
     const score = matchScore(index, tokens, phrase) ??
       (fuzzy ? fuzzyMatchScore(index, tokens, phrase) : null);
@@ -2070,13 +2288,10 @@ function searchResults(tokens = searchTokens()): AppEntry[] {
   return results;
 }
 
-/** 归一化文本并保留每个字符对应的原文下标，用于高亮定位。 */
-function highlightMaps(text: string): {
-  value: string;
-  map: number[];
-  compact: string;
-  compactMap: number[];
-} {
+/** 归一化文本并保留每个字符对应的原文下标，用于高亮定位；按名称缓存避免逐键重复计算。 */
+function highlightMaps(text: string): HighlightMap {
+  const cached = highlightMapCache.get(text);
+  if (cached) return cached;
   let value = "";
   let compact = "";
   const map: number[] = [];
@@ -2099,7 +2314,13 @@ function highlightMaps(text: string): {
       }
     }
   }
-  return { value, map, compact, compactMap };
+  const result: HighlightMap = { value, map, compact, compactMap };
+  if (highlightMapCache.size >= HIGHLIGHT_CACHE_LIMIT) {
+    const oldest = highlightMapCache.keys().next().value;
+    if (oldest !== undefined) highlightMapCache.delete(oldest);
+  }
+  highlightMapCache.set(text, result);
+  return result;
 }
 
 /** 把 token 在归一化串中的所有出现位置换算成原文区间。 */
@@ -2229,6 +2450,7 @@ function renderContent(): void {
     els.contentBody.hidden = true;
     els.contentBody.innerHTML = "";
     pendingSections = [];
+    resetSelectionDom();
     devPerfEnd("renderContent");
     return;
   }
@@ -2302,7 +2524,9 @@ function renderContent(): void {
         : renderApps(pinned, tokens);
   } else if (state.activeNav !== "all") {
     const category = categoryById(state.activeNav);
-    const list = sortApps(visible.filter((app) => effectiveCategory(app) === state.activeNav));
+    const list = sortedVisibleApps().filter(
+      (app) => effectiveCategory(app) === state.activeNav,
+    );
     body =
       list.length === 0
         ? emptyState(
@@ -2317,7 +2541,7 @@ function renderContent(): void {
         : renderApps(list, tokens);
   } else {
     const buckets = new Map<string, AppEntry[]>();
-    for (const app of visible) {
+    for (const app of sortedVisibleApps()) {
       const id = effectiveCategory(app);
       const bucket = buckets.get(id);
       if (bucket) bucket.push(app);
@@ -2325,7 +2549,7 @@ function renderContent(): void {
     }
     const groups = state.settings.categories
       .map((category) => {
-        const list = sortApps(buckets.get(category.id) ?? []);
+        const list = buckets.get(category.id) ?? [];
         return { category, list };
       })
       .filter((group) => group.list.length > 0);
@@ -2362,17 +2586,13 @@ function renderContent(): void {
   }
 
   state.lastResults = resultsForCursor;
+  resetSelectionDom();
   els.contentBody.innerHTML = `${alertHtml}${body}`;
+  adoptSelectionDom();
+  observeIconHosts(els.contentBody);
   if (shouldReset) els.content.scrollTop = 0;
   else els.content.scrollTop = previousScroll;
   if (pendingSections.length > 0) flushPendingSections();
-
-  if (tokens.length > 0 && resultsForCursor.length > 0) {
-    const current = resultsForCursor[state.cursorIndex];
-    els.contentBody.querySelectorAll<HTMLElement>("[data-app-id]").forEach((node) => {
-      node.classList.toggle("is-cursor", node.dataset.appId === current?.id);
-    });
-  }
   devPerfEnd("renderContent");
 }
 
@@ -2435,6 +2655,7 @@ function applyScanResult(
     return { added: 0, removed: 0 };
   }
   state.apps = apps;
+  scheduleSearchWarm(1200);
   forgetRemovedAppIds(removedIds);
   const addedIds = new Set(addedApps.map((app) => app.id));
   const missingIcons = apps
@@ -2645,6 +2866,7 @@ function renderInspector(): void {
         <button class="ghost-btn" data-inspector-action="hide">${icon("eye-off")}隐藏</button>
       </div>
     </div>`;
+  observeIconHosts(els.inspector);
 }
 
 /* ── selection / preview panel (F1) ───────────────────────────── */
@@ -2655,21 +2877,21 @@ function launcherList(): AppEntry[] {
   if (query) {
     return state.lastResults.length > 0 ? state.lastResults : searchResults();
   }
-  const visible = visibleApps();
+  const sorted = sortedVisibleApps();
   if (state.activeNav === "recent") return recentApps();
   if (state.activeNav === "pinned") return pinnedApps();
   if (state.activeNav !== "all") {
-    return sortApps(visible.filter((app) => effectiveCategory(app) === state.activeNav));
+    return sorted.filter((app) => effectiveCategory(app) === state.activeNav);
   }
   // 与「全部应用」的分组渲染顺序保持一致：按分类顺序展开。
   const buckets = new Map<string, AppEntry[]>();
-  for (const app of visible) {
+  for (const app of sorted) {
     const id = effectiveCategory(app);
     const bucket = buckets.get(id);
     if (bucket) bucket.push(app);
     else buckets.set(id, [app]);
   }
-  return state.settings.categories.flatMap((category) => sortApps(buckets.get(category.id) ?? []));
+  return state.settings.categories.flatMap((category) => buckets.get(category.id) ?? []);
 }
 
 function selectedApp(): AppEntry | undefined {
@@ -2684,13 +2906,42 @@ function selectedApp(): AppEntry | undefined {
   return undefined;
 }
 
+function resetSelectionDom(): void {
+  selectedDomNodes = [];
+  cursorDomNodes = [];
+}
+
+/** 整块重建内容区后接管已渲染的选中节点，供后续增量更新复用。 */
+function adoptSelectionDom(): void {
+  selectedDomNodes = Array.from(
+    els.contentBody.querySelectorAll<HTMLElement>("[data-app-id].is-selected"),
+  );
+  cursorDomNodes = Array.from(
+    els.contentBody.querySelectorAll<HTMLElement>("[data-app-id].is-cursor"),
+  );
+}
+
+function findAppNode(id: string): HTMLElement | null {
+  return els.contentBody.querySelector<HTMLElement>(`[data-app-id="${CSS.escape(id)}"]`);
+}
+
 function syncSelectionDom(): void {
   const current = selectedApp();
-  els.contentBody.querySelectorAll<HTMLElement>("[data-app-id]").forEach((node) => {
-    const active = node.dataset.appId === current?.id;
-    node.classList.toggle("is-selected", active);
-    node.classList.toggle("is-cursor", active && state.query.trim().length > 0);
-  });
+  const id = current?.id ?? null;
+  const queryActive = state.query.trim().length > 0;
+  for (const node of selectedDomNodes) node.classList.remove("is-selected");
+  for (const node of cursorDomNodes) node.classList.remove("is-cursor");
+  selectedDomNodes = [];
+  cursorDomNodes = [];
+  if (!id) return;
+  const node = findAppNode(id);
+  if (!node) return;
+  node.classList.add("is-selected");
+  selectedDomNodes = [node];
+  if (queryActive) {
+    node.classList.add("is-cursor");
+    cursorDomNodes = [node];
+  }
 }
 
 function moveSelection(delta: number): void {
@@ -2707,7 +2958,7 @@ function moveSelection(delta: number): void {
     if (cursor >= 0) state.cursorIndex = cursor;
   }
   syncSelectionDom();
-  const node = els.contentBody.querySelector<HTMLElement>(`[data-app-id="${app.id}"]`);
+  const node = findAppNode(app.id);
   node?.scrollIntoView({ block: "nearest" });
   if (state.previewOpen) renderPreviewPanel();
 }
@@ -2793,7 +3044,7 @@ function renderPreviewPanel(): void {
         }</button>
       </div>
     </div>`;
-  observeIconHosts();
+  observeIconHosts(els.preview);
 }
 
 async function copyText(value: string): Promise<boolean> {
@@ -2981,7 +3232,7 @@ function renderCommandPalette(): void {
     <div class="command-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 执行</span><span><kbd>Esc</kbd> 关闭</span></div>
   </div>`;
   els.commandLayer.hidden = false;
-  observeIconHosts();
+  observeIconHosts(els.commandLayer);
 }
 
 /** 创建快捷方式表单：名称、位置与管理员运行，target 固定为应用真实启动路径。 */
@@ -3035,7 +3286,7 @@ function renderShortcutForm(app: AppEntry): void {
     </div>
   </div>`;
   els.commandLayer.hidden = false;
-  observeIconHosts();
+  observeIconHosts(els.commandLayer);
   window.requestAnimationFrame(() => {
     const input = els.commandLayer.querySelector<HTMLInputElement>("[data-shortcut-name]");
     input?.focus({ preventScroll: true });
@@ -3900,8 +4151,14 @@ function wallpaperRangeRow(
 function wallpaperOption(item: (typeof WALLPAPERS)[number]): string {
   const settings = state.settings;
   const selected = settings.wallpaper === item.id;
+  const customThumb = settings.wallpaperAsset
+    ? state.wallpaperThumbs[settings.wallpaperAsset] ?? ""
+    : "";
+  // 壁纸库图片优先用压缩缩略图做卡片预览，避免把完整大图再内联一份到 DOM。
   const customImage =
-    item.id === "custom" ? state.wallpaperData || settings.wallpaperImage : "";
+    item.id === "custom"
+      ? customThumb || (settings.wallpaperAsset ? "" : state.wallpaperData || settings.wallpaperImage)
+      : "";
   const previewClass = [
     "wallpaper-preview",
     item.id === "custom" ? "is-custom" : `wp-${item.id}`,
@@ -3910,7 +4167,8 @@ function wallpaperOption(item: (typeof WALLPAPERS)[number]): string {
     .filter(Boolean)
     .join(" ");
   const style = customImage ? ` style="background-image:url(&quot;${customImage}&quot;)"` : "";
-  const inner = item.id === "custom" && !customImage ? icon("plus") : "";
+  const inner =
+    item.id === "custom" && !customImage && !settings.wallpaperAsset ? icon("plus") : "";
   return `<button class="wallpaper-option${selected ? " is-selected" : ""}" data-settings-action="wallpaper" data-value="${item.id}" aria-pressed="${selected}" data-focus-key="wallpaper-${item.id}">
     <span class="${previewClass}" aria-hidden="true"${style}>${inner}</span>
     <span class="wallpaper-copy">${item.name}<small>${item.note}</small></span>
@@ -9772,7 +10030,7 @@ function refreshBootPickerRegion(kind: "hotkey" | "tray"): void {
   );
   if (!region) return;
   region.innerHTML = kind === "hotkey" ? hotkeyPickerHtml() : trayQuickPickerHtml();
-  observeIconHosts();
+  observeIconHosts(region);
 }
 
 function bootPanel(): string {
@@ -10835,6 +11093,7 @@ function renderSettings(): void {
 
   els.modalLayer.innerHTML = settingsHtml();
   els.modalLayer.hidden = false;
+  observeIconHosts(els.modalLayer);
   settingsAnimated = true;
   const body = els.modalLayer.querySelector<HTMLElement>(".modal-body");
   if (body) body.scrollTop = previousScroll;
@@ -11579,8 +11838,6 @@ async function onModalClick(event: MouseEvent): Promise<void> {
           }
           const latest = library[library.length - 1];
           patchSettings({ wallpaper: "custom", wallpaperAsset: latest.id });
-          state.wallpaperData = state.wallpaperThumbs[latest.id] ?? "";
-          applyAppearance();
           void syncWallpaperData();
           return;
         }
@@ -11598,8 +11855,6 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       const id = actionEl.dataset.id;
       if (!id) return;
       patchSettings({ wallpaper: "custom", wallpaperAsset: id, wallpaperImage: "" });
-      state.wallpaperData = state.wallpaperThumbs[id] ?? "";
-      applyAppearance();
       void syncWallpaperData();
       return;
     }
@@ -11616,6 +11871,7 @@ async function onModalClick(event: MouseEvent): Promise<void> {
         settingsPatch.wallpaperAsset = "";
         settingsPatch.wallpaper = "none";
         state.wallpaperData = "";
+        if (wallpaperFull?.id === id) wallpaperFull = null;
       }
       patchSettings(settingsPatch);
       applyAppearance();
@@ -12008,7 +12264,7 @@ async function importWallpapers(files: File[]): Promise<void> {
       const bytes = await api.saveWallpaper(id, dataUrl);
       const name = (file.name.replace(/\.[^.]+$/, "").trim() || "本地壁纸").slice(0, 24);
       library.push({ id, name, addedAt: Date.now(), bytes });
-      thumbs[id] = dataUrl;
+      thumbs[id] = await makeWallpaperThumb(dataUrl);
       activeId = id;
       activeData = dataUrl;
       added += 1;
@@ -12022,10 +12278,12 @@ async function importWallpapers(files: File[]): Promise<void> {
   library = library.slice(-12);
   for (const asset of evicted) {
     delete thumbs[asset.id];
+    if (wallpaperFull?.id === asset.id) wallpaperFull = null;
     void api.deleteWallpaper(asset.id).catch(() => undefined);
   }
   state.wallpaperThumbs = thumbs;
   state.wallpaperData = activeData;
+  wallpaperFull = { id: activeId, data: activeData };
   patchSettings({
     wallpaperLibrary: library,
     wallpaper: "custom",
@@ -12502,6 +12760,7 @@ function clearSearch(focus = true): void {
 }
 
 function updateSearch(value: string): void {
+  if (value.trim()) void ensurePinyin();
   const previousIds = state.lastResults.map((app) => app.id);
   const previousTokens = searchTokens();
   state.query = value;
@@ -12526,12 +12785,7 @@ function updateSearch(value: string): void {
     // 保留「输入即回到顶部」的语义，并清掉标记，避免后续无关重绘再跳一次。
     els.content.scrollTop = 0;
     state.resetScroll = false;
-    const currentId = state.lastResults[state.cursorIndex]?.id;
-    els.contentBody.querySelectorAll<HTMLElement>("[data-app-id]").forEach((node) => {
-      const active = node.dataset.appId === currentId;
-      node.classList.toggle("is-cursor", active);
-      node.classList.toggle("is-selected", active);
-    });
+    syncSelectionDom();
     if (state.previewOpen) renderPreviewPanel();
     return;
   }
@@ -12546,12 +12800,8 @@ function moveSearchCursor(delta: number): void {
   state.cursorIndex = (state.cursorIndex + delta + results.length) % results.length;
   const current = results[state.cursorIndex];
   state.selectedId = current?.id ?? null;
-  els.contentBody.querySelectorAll<HTMLElement>("[data-app-id]").forEach((node) => {
-    const active = node.dataset.appId === current?.id;
-    node.classList.toggle("is-cursor", active);
-    node.classList.toggle("is-selected", active);
-  });
-  const target = els.contentBody.querySelector<HTMLElement>(`[data-app-id="${current?.id}"]`);
+  syncSelectionDom();
+  const target = current ? findAppNode(current.id) : null;
   target?.scrollIntoView({ block: "nearest" });
   if (state.previewOpen) renderPreviewPanel();
 }
