@@ -10,7 +10,9 @@ import type {
   DiagReport,
   DiskUsageScan,
   DnsStatus,
+  HotkeyPauseState,
   HotkeyStatus,
+  HotkeyWindowApp,
   IconMap,
   LaunchOptions,
   LaunchResult,
@@ -89,6 +91,15 @@ function normalizeSettings(raw: unknown): Settings {
       typeof incoming.doubleCtrlEnabled === "boolean"
         ? incoming.doubleCtrlEnabled
         : DEFAULT_SETTINGS.doubleCtrlEnabled,
+    hotkeyPauseFullscreen:
+      typeof incoming.hotkeyPauseFullscreen === "boolean"
+        ? incoming.hotkeyPauseFullscreen
+        : DEFAULT_SETTINGS.hotkeyPauseFullscreen,
+    hotkeyPauseApps: Array.isArray(incoming.hotkeyPauseApps)
+      ? incoming.hotkeyPauseApps.filter(
+          (item): item is string => typeof item === "string" && item.trim().length > 0,
+        )
+      : [],
     closeToTray:
       typeof incoming.closeToTray === "boolean"
         ? incoming.closeToTray
@@ -614,6 +625,23 @@ const mockBridge = {
     return mockHotkeyStatus(settings);
   },
 
+  async hotkeyPauseState(): Promise<HotkeyPauseState> {
+    await sleep(30);
+    return { paused: false, reason: null, app: null };
+  },
+
+  async hotkeyWindowApps(): Promise<HotkeyWindowApp[]> {
+    await sleep(80);
+    return [
+      { exe: "chrome", title: "百度一下，你就知道 - Google Chrome" },
+      { exe: "msedge", title: "Microsoft Edge" },
+      { exe: "code", title: "qidian - Visual Studio Code" },
+      { exe: "game", title: "Example Game" },
+      { exe: "obs64", title: "OBS Studio" },
+      { exe: "wechat", title: "微信" },
+    ];
+  },
+
   async hotkeyRestoreDefaults(): Promise<void> {
     const settings = await loadMockSettings();
     settings.hotkeyToggle = DEFAULT_SETTINGS.hotkeyToggle;
@@ -977,6 +1005,14 @@ const tauriBridge = {
     return tauriInvoke<HotkeyStatus>("hotkey_status");
   },
 
+  hotkeyPauseState(): Promise<HotkeyPauseState> {
+    return tauriInvoke<HotkeyPauseState>("hotkey_pause_state");
+  },
+
+  hotkeyWindowApps(): Promise<HotkeyWindowApp[]> {
+    return tauriInvoke<HotkeyWindowApp[]>("hotkey_window_apps");
+  },
+
   hotkeyRestoreDefaults(): Promise<void> {
     return tauriInvoke<void>("hotkey_restore_defaults");
   },
@@ -1172,6 +1208,29 @@ async function watchMemoryEvent(name: string, callback: () => void): Promise<() 
   } catch {
     return () => undefined;
   }
+}
+
+/** 监听快捷键避让状态变化（全屏 / 指定应用进入或退出）。 */
+export function watchHotkeyPause(callback: (state: HotkeyPauseState) => void): () => void {
+  if (!TAURI) return () => undefined;
+  let disposed = false;
+  let unlisten: (() => void) | undefined;
+  void (async () => {
+    try {
+      const { listen } = await import("@tauri-apps/api/event");
+      const stop = await listen<HotkeyPauseState>("hotkeys://pause", (event) =>
+        callback(event.payload),
+      );
+      if (disposed) stop();
+      else unlisten = stop;
+    } catch {
+      // 事件接口不可用时静默降级，状态仍可在打开设置页时读取。
+    }
+  })();
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
 }
 
 export function watchMemorySqueeze(callback: () => void): Promise<() => void> {

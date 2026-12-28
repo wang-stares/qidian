@@ -522,6 +522,13 @@ fn save_settings(
             hotkeys::uninstall();
         }
     }
+    if modules::is_installed(&state.paths.base, "boot") {
+        hotkeys::update_guard(
+            &app,
+            settings.hotkey_pause_fullscreen,
+            &settings.hotkey_pause_apps,
+        );
+    }
     refresh_tray_menu(&app);
     if MEMORY_ACTIVE.load(Ordering::SeqCst) {
         memory::apply_policy(&app, &settings, "设置变更");
@@ -545,6 +552,13 @@ fn reset_settings(
     apply_hotkeys(&app, &settings);
     // 默认关闭双击 Ctrl，恢复默认时同步卸载钩子。
     hotkeys::uninstall();
+    if modules::is_installed(&state.paths.base, "boot") {
+        hotkeys::update_guard(
+            &app,
+            settings.hotkey_pause_fullscreen,
+            &settings.hotkey_pause_apps,
+        );
+    }
     refresh_tray_menu(&app);
     if MEMORY_ACTIVE.load(Ordering::SeqCst) {
         memory::apply_policy(&app, &settings, "恢复默认");
@@ -1117,6 +1131,20 @@ fn hotkey_status(state: State<'_, AppState>) -> Result<Vec<hotkeys::HotkeyStatus
     Ok(hotkeys::status())
 }
 
+/// 当前是否因全屏或指定应用在前台而暂停了全局快捷键。
+#[tauri::command]
+fn hotkey_pause_state(state: State<'_, AppState>) -> Result<hotkeys::HotkeyPauseState, String> {
+    require_module(&state, "boot")?;
+    Ok(hotkeys::pause_state())
+}
+
+/// 当前有可见窗口的应用列表，供「避让的应用」选择。
+#[tauri::command]
+fn hotkey_window_apps(state: State<'_, AppState>) -> Result<Vec<hotkeys::WindowApp>, String> {
+    require_module(&state, "boot")?;
+    Ok(hotkeys::window_apps())
+}
+
 /// 把显示/隐藏与应用快捷键恢复为默认值，并立即重新注册。
 #[tauri::command]
 fn hotkey_restore_defaults(
@@ -1539,6 +1567,11 @@ fn apply_hotkeys(
     settings: &Settings,
 ) -> Vec<hotkeys::HotkeyStatus> {
     let shortcuts = app.global_shortcut();
+    if hotkeys::is_paused() {
+        // 避让期间不注册任何全局快捷键；退出全屏或指定应用后由监视线程重新调用本函数恢复。
+        let _ = shortcuts.unregister_all();
+        return hotkeys::status();
+    }
     let _ = shortcuts.unregister_all();
     let mut statuses: Vec<hotkeys::HotkeyStatus> = Vec::new();
 
@@ -1662,6 +1695,11 @@ fn apply_hotkeys(
     }
     hotkeys::set_status(statuses.clone());
     statuses
+}
+
+/// 供快捷键避让监视线程在退出全屏 / 指定应用后恢复注册。
+pub(crate) fn reapply_hotkeys(app: &tauri::AppHandle) {
+    apply_hotkeys(app, &settings_snapshot(app));
 }
 
 fn launch_by_id(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
@@ -1789,7 +1827,13 @@ fn module_install_hook(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
             if !TRAY_OK.load(Ordering::SeqCst) {
                 TRAY_OK.store(setup_tray(app).is_ok(), Ordering::SeqCst);
             }
-            apply_hotkeys(app, &settings_snapshot(app));
+            let snapshot = settings_snapshot(app);
+            apply_hotkeys(app, &snapshot);
+            hotkeys::update_guard(
+                app,
+                snapshot.hotkey_pause_fullscreen,
+                &snapshot.hotkey_pause_apps,
+            );
             refresh_tray_menu(app);
             autostart::repair_command();
             Ok(())
@@ -1844,8 +1888,9 @@ fn module_uninstall_hook(app: &tauri::AppHandle, id: &str) {
             }
             hotkeys::set_status(Vec::new());
             let _ = autostart::set_enabled(false);
-            // 卸载启动插件时停掉双击 Ctrl 钩子，并把开关落盘为关闭，避免幽灵钩子。
+            // 卸载启动插件时停掉双击 Ctrl 钩子与快捷键避让监视线程，并把开关落盘为关闭，避免幽灵钩子。
             stop_double_ctrl(app);
+            hotkeys::stop_guard();
         }
         _ => {}
     }
@@ -2077,7 +2122,13 @@ pub fn run() {
             // 除“启动应用”外的能力都以插件形式存在，只有安装后才初始化对应的常驻逻辑。
             if modules::is_installed(&base, "boot") {
                 TRAY_OK.store(setup_tray(app.handle()).is_ok(), Ordering::SeqCst);
-                apply_hotkeys(app.handle(), &settings_snapshot(app.handle()));
+                let snapshot = settings_snapshot(app.handle());
+                apply_hotkeys(app.handle(), &snapshot);
+                hotkeys::update_guard(
+                    app.handle(),
+                    snapshot.hotkey_pause_fullscreen,
+                    &snapshot.hotkey_pause_apps,
+                );
                 autostart::repair_command();
             } else if autostart::is_enabled() {
                 // 旧版本写入的自启动项在插件未安装时不再保留，避免无声启动。
@@ -2179,6 +2230,8 @@ pub fn run() {
             autostart_status,
             set_autostart,
             hotkey_status,
+            hotkey_pause_state,
+            hotkey_window_apps,
             hotkey_restore_defaults,
             set_double_ctrl,
             started_hidden,

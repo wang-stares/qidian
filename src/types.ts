@@ -173,6 +173,10 @@ export interface Settings {
   appHotkeys: Record<string, string>;
   /** 是否启用「双击 Ctrl 唤出窗口」；与后端 settings.doubleCtrlEnabled 同步。 */
   doubleCtrlEnabled: boolean;
+  /** 全屏（游戏、播放器、演示）时暂停全局快捷键。 */
+  hotkeyPauseFullscreen: boolean;
+  /** 这些应用在前台时暂停全局快捷键（进程名小写，不含 .exe）。 */
+  hotkeyPauseApps: string[];
   closeToTray: boolean;
   trayQuickApps: boolean;
   cleanupRecycleBin: boolean;
@@ -513,6 +517,21 @@ export interface HotkeyStatusEntry {
 }
 
 export type HotkeyStatus = HotkeyStatusEntry[];
+
+/** 快捷键避让状态：全屏或指定应用在前台时暂停全部全局快捷键。 */
+export interface HotkeyPauseState {
+  paused: boolean;
+  /** 触发原因：fullscreen（全屏）或 app（指定应用）。 */
+  reason?: string | null;
+  /** 触发暂停的前台进程名（不含 .exe）。 */
+  app?: string | null;
+}
+
+/** 当前有可见窗口的应用，供选择避让的应用。 */
+export interface HotkeyWindowApp {
+  exe: string;
+  title: string;
+}
 
 /** 失效快捷方式（.lnk / .url）的扫描结果。 */
 export interface BrokenShortcut {

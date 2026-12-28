@@ -23,6 +23,45 @@ pub struct HotkeyStatus {
     pub reason: Option<String>,
 }
 
+/// 快捷键避让状态：全屏或指定应用在前台时暂停全部全局快捷键，把按键交还给前台程序。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyPauseState {
+    pub paused: bool,
+    /// 触发原因："fullscreen"（全屏）或 "app"（指定应用）。
+    pub reason: Option<String>,
+    /// 触发暂停的前台进程名（不含 .exe）。
+    pub app: Option<String>,
+}
+
+/// 当前有可见窗口的应用，供前端选择「避让的应用」。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowApp {
+    pub exe: String,
+    pub title: String,
+}
+
+static PAUSE_STATE: Mutex<HotkeyPauseState> = Mutex::new(HotkeyPauseState {
+    paused: false,
+    reason: None,
+    app: None,
+});
+
+/// (全屏时暂停, 指定应用列表)。
+static PAUSE_CONFIG: Mutex<(bool, Vec<String>)> = Mutex::new((true, Vec::new()));
+
+pub fn pause_state() -> HotkeyPauseState {
+    PAUSE_STATE
+        .lock()
+        .map(|state| state.clone())
+        .unwrap_or_default()
+}
+
+pub fn is_paused() -> bool {
+    PAUSE_STATE.lock().map(|state| state.paused).unwrap_or(false)
+}
+
 /// 最近一次注册结果。
 static STATUS: Mutex<Vec<HotkeyStatus>> = Mutex::new(Vec::new());
 
@@ -102,8 +141,10 @@ impl DoubleCtrlTracker {
 mod win {
     use super::*;
     use std::sync::mpsc;
+    use std::sync::{Arc, Condvar};
     use std::thread::JoinHandle;
-    use tauri_plugin_global_shortcut::{Code, Modifiers};
+    use tauri::Emitter;
+    use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers};
     use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -125,6 +166,246 @@ mod win {
     static HOOK: Mutex<Option<HookHandle>> = Mutex::new(None);
     static HOOK_APP: Mutex<Option<AppHandle>> = Mutex::new(None);
     static TRACKER: Mutex<DoubleCtrlTracker> = Mutex::new(DoubleCtrlTracker::new());
+
+    struct GuardHandle {
+        wake: Arc<(Mutex<bool>, Condvar)>,
+        thread: JoinHandle<()>,
+    }
+
+    static GUARD: Mutex<Option<GuardHandle>> = Mutex::new(None);
+
+    /// 更新避让配置并确保监视线程在运行；全屏与指定应用都关闭时线程仍保留但不再暂停。
+    pub fn update_guard(app: &AppHandle, fullscreen: bool, apps: &[String]) {
+        if let Ok(mut config) = PAUSE_CONFIG.lock() {
+            *config = (fullscreen, apps.to_vec());
+        }
+        let Ok(mut slot) = GUARD.lock() else {
+            return;
+        };
+        if let Some(handle) = slot.as_ref() {
+            if let Ok(mut running) = handle.wake.0.lock() {
+                *running = true;
+            }
+            handle.wake.1.notify_all();
+            return;
+        }
+        let wake = Arc::new((Mutex::new(true), Condvar::new()));
+        let thread_wake = wake.clone();
+        let thread_app = app.clone();
+        if let Ok(thread) = std::thread::Builder::new()
+            .name("qidian-hotkey-guard".to_string())
+            .spawn(move || guard_loop(thread_app, thread_wake))
+        {
+            *slot = Some(GuardHandle { wake, thread });
+        }
+    }
+
+    pub fn stop_guard() {
+        let handle = GUARD.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(handle) = handle {
+            if let Ok(mut running) = handle.wake.0.lock() {
+                *running = false;
+            }
+            handle.wake.1.notify_all();
+            let _ = handle.thread.join();
+        }
+        if let Ok(mut state) = PAUSE_STATE.lock() {
+            *state = HotkeyPauseState::default();
+        }
+        if let Ok(mut config) = PAUSE_CONFIG.lock() {
+            *config = (true, Vec::new());
+        }
+    }
+
+    /// 每 350ms 检查一次前台窗口：命中指定应用或处于全屏时注销全部全局快捷键，
+    /// 离开后重新注册；状态变化通过 `hotkeys://pause` 通知前端。
+    fn guard_loop(app: AppHandle, wake: Arc<(Mutex<bool>, Condvar)>) {
+        loop {
+            {
+                let Ok(running) = wake.0.lock() else {
+                    break;
+                };
+                if !*running {
+                    break;
+                }
+                let _ = wake.1.wait_timeout(running, Duration::from_millis(350));
+            }
+            if !wake.0.lock().map(|running| *running).unwrap_or(false) {
+                break;
+            }
+            let (fullscreen, apps) = PAUSE_CONFIG
+                .lock()
+                .map(|config| config.clone())
+                .unwrap_or((false, Vec::new()));
+            let next = if fullscreen || !apps.is_empty() {
+                detect_pause(fullscreen, &apps)
+            } else {
+                HotkeyPauseState::default()
+            };
+            let changed = {
+                let Ok(mut state) = PAUSE_STATE.lock() else {
+                    break;
+                };
+                if *state == next {
+                    false
+                } else {
+                    *state = next.clone();
+                    true
+                }
+            };
+            if changed {
+                if next.paused {
+                    let _ = app.global_shortcut().unregister_all();
+                } else {
+                    crate::reapply_hotkeys(&app);
+                }
+                let _ = app.emit("hotkeys://pause", &next);
+            }
+        }
+    }
+
+    fn detect_pause(fullscreen: bool, apps: &[String]) -> HotkeyPauseState {
+        let Some((exe, pid)) = foreground_process() else {
+            return HotkeyPauseState::default();
+        };
+        // 启点自身在前台时不暂停，否则在设置里点开窗口就会失去快捷键。
+        if pid == std::process::id() {
+            return HotkeyPauseState::default();
+        }
+        if apps.iter().any(|app| app == &exe) {
+            return HotkeyPauseState {
+                paused: true,
+                reason: Some("app".to_string()),
+                app: Some(exe),
+            };
+        }
+        if fullscreen && crate::memory::fullscreen_active() {
+            return HotkeyPauseState {
+                paused: true,
+                reason: Some("fullscreen".to_string()),
+                app: Some(exe),
+            };
+        }
+        HotkeyPauseState::default()
+    }
+
+    fn foreground_process() -> Option<(String, u32)> {
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == 0 {
+            return None;
+        }
+        process_exe(pid).map(|exe| (exe, pid))
+    }
+
+    fn process_exe(pid: u32) -> Option<String> {
+        use windows::core::PWSTR;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        let mut buffer = vec![0u16; 1024];
+        let mut length = buffer.len() as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buffer.as_mut_ptr()),
+                &mut length,
+            )
+        }
+        .is_ok();
+        let _ = unsafe { CloseHandle(handle) };
+        if !ok {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buffer[..length as usize]);
+        std::path::Path::new(&path)
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_lowercase())
+    }
+
+    /// 枚举当前有可见窗口的应用（按进程名去重），供前端选择要避让的应用。
+    pub fn window_apps() -> Vec<WindowApp> {
+        use windows::Win32::Foundation::{BOOL, HWND, LPARAM, TRUE};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
+        };
+
+        struct Collector {
+            own_pid: u32,
+            seen: Vec<String>,
+            items: Vec<WindowApp>,
+        }
+
+        unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let collector = &mut *(lparam.0 as *mut Collector);
+            if collector.items.len() >= 40 {
+                return TRUE;
+            }
+            if !IsWindowVisible(hwnd).as_bool() {
+                return TRUE;
+            }
+            let length = GetWindowTextLengthW(hwnd);
+            if length <= 0 {
+                return TRUE;
+            }
+            let mut buffer = vec![0u16; (length as usize).min(120) + 1];
+            let copied = GetWindowTextW(hwnd, &mut buffer);
+            if copied <= 0 {
+                return TRUE;
+            }
+            let title = String::from_utf16_lossy(&buffer[..copied as usize])
+                .trim()
+                .to_string();
+            if title.is_empty() {
+                return TRUE;
+            }
+            let mut pid = 0u32;
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                    hwnd,
+                    Some(&mut pid),
+                )
+            };
+            if pid == 0 || pid == collector.own_pid {
+                return TRUE;
+            }
+            let Some(exe) = process_exe(pid) else {
+                return TRUE;
+            };
+            if exe.is_empty() || collector.seen.iter().any(|item| item == &exe) {
+                return TRUE;
+            }
+            collector.seen.push(exe.clone());
+            collector.items.push(WindowApp { exe, title });
+            TRUE
+        }
+
+        let mut collector = Collector {
+            own_pid: std::process::id(),
+            seen: Vec::new(),
+            items: Vec::new(),
+        };
+        unsafe {
+            let _ = EnumWindows(
+                Some(callback),
+                LPARAM(&mut collector as *mut Collector as isize),
+            );
+        }
+        collector.items.sort_by(|a, b| a.exe.cmp(&b.exe));
+        collector.items
+    }
 
     /// 用一次临时注册探测组合键是否已被其他程序占用；注册成功立即注销。
     pub fn hotkey_occupied(shortcut: &Shortcut) -> bool {
@@ -273,7 +554,7 @@ mod win {
                     .lock()
                     .map(|mut tracker| tracker.on_key(is_ctrl, down, Instant::now()))
                     .unwrap_or(false);
-                if triggered {
+                if triggered && !is_paused() {
                     let app = HOOK_APP.lock().ok().and_then(|slot| slot.clone());
                     if let Some(app) = app {
                         let handle = app.clone();
@@ -411,7 +692,9 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{hotkey_occupied, install, uninstall};
+pub use win::{
+    hotkey_occupied, install, stop_guard, uninstall, update_guard, window_apps,
+};
 
 #[cfg(not(windows))]
 #[allow(dead_code)]
@@ -426,6 +709,17 @@ pub fn install(_app: &AppHandle) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn uninstall() {}
+
+#[cfg(not(windows))]
+pub fn update_guard(_app: &AppHandle, _fullscreen: bool, _apps: &[String]) {}
+
+#[cfg(not(windows))]
+pub fn stop_guard() {}
+
+#[cfg(not(windows))]
+pub fn window_apps() -> Vec<WindowApp> {
+    Vec::new()
+}
 
 #[cfg(test)]
 mod tests {

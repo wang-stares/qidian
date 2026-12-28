@@ -15,6 +15,7 @@ import {
   setMemorySaver,
   windowActive,
   watchUpdateProgress,
+  watchHotkeyPause,
 } from "./api";
 import { escapeHtml, icon } from "./icons";
 import rewardQr from "./assets/reward-qrcode.png";
@@ -56,8 +57,10 @@ import type {
   DiagReport,
   DiskUsageScan,
   DnsStatus,
+  HotkeyPauseState,
   HotkeyStatus,
   HotkeyStatusEntry,
+  HotkeyWindowApp,
   LaunchResult,
   LockedProcess,
   MemoryCandidatePlan,
@@ -373,6 +376,12 @@ interface UiState {
   hotkeyDraft: string | null;
   hotkeyAppPick: string;
   doubleCtrlBusy: boolean;
+  /** 快捷键避让状态：全屏 / 指定应用在前台时暂停。 */
+  hotkeyPause: HotkeyPauseState | null;
+  hotkeyWindowApps: HotkeyWindowApp[];
+  hotkeyPausePick: string;
+  hotkeyPauseInput: string;
+  hotkeyPauseBusy: boolean;
   /** 失效快捷方式：扫描结果、选择与忙碌态。 */
   brokenShortcuts: BrokenShortcut[] | null;
   brokenScanLoading: boolean;
@@ -583,6 +592,11 @@ const state: UiState = {
   hotkeyDraft: null,
   hotkeyAppPick: "",
   doubleCtrlBusy: false,
+  hotkeyPause: null,
+  hotkeyWindowApps: [],
+  hotkeyPausePick: "",
+  hotkeyPauseInput: "",
+  hotkeyPauseBusy: false,
   brokenShortcuts: null,
   brokenScanLoading: false,
   brokenScanError: null,
@@ -1026,6 +1040,10 @@ async function boot(): Promise<void> {
       });
       void watchMemorySqueeze(squeezeIconMemory);
       void watchMemoryRestore(restoreIconMemory);
+      watchHotkeyPause((next) => {
+        state.hotkeyPause = next;
+        if (state.settingsOpen && state.settingsTab === "boot") refreshActive();
+      });
       window.setTimeout(() => {
         els.search.focus({ preventScroll: true });
       }, 120);
@@ -9297,15 +9315,48 @@ function bootStatus(value: boolean | null, good: string, bad: string): string {
   return `<span class="boot-status ${value ? "is-good" : "is-bad"}">${value ? good : bad}</span>`;
 }
 
+const HOTKEY_KEY_LABELS: Record<string, string> = {
+  Backquote: "`",
+  Backslash: "\\",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Comma: ",",
+  Period: ".",
+  Semicolon: ";",
+  Slash: "/",
+  Quote: "'",
+  Minus: "-",
+  Equal: "=",
+  NumpadAdd: "Num+",
+  NumpadSubtract: "Num-",
+  NumpadMultiply: "Num*",
+  NumpadDivide: "Num/",
+  NumpadDecimal: "Num.",
+  NumpadEnter: "NumEnter",
+  Numpad0: "Num0",
+  Numpad1: "Num1",
+  Numpad2: "Num2",
+  Numpad3: "Num3",
+  Numpad4: "Num4",
+  Numpad5: "Num5",
+  Numpad6: "Num6",
+  Numpad7: "Num7",
+  Numpad8: "Num8",
+  Numpad9: "Num9",
+};
+
+function hotkeyKeyLabel(part: string): string {
+  if (part.toLowerCase() === "super") return "Win";
+  return HOTKEY_KEY_LABELS[part] ?? part;
+}
+
 function hotkeyKbd(accelerator: string): string {
   if (!accelerator.trim()) return `<span class="hotkey-empty">未设置</span>`;
   return accelerator
     .split("+")
     .map((part) => part.trim())
     .filter(Boolean)
-    .map((part) =>
-      part.toLowerCase() === "super" ? "Win" : part,
-    )
+    .map(hotkeyKeyLabel)
     .map((part) => `<kbd>${escapeHtml(part)}</kbd>`)
     .join(`<i>+</i>`);
 }
@@ -9316,7 +9367,12 @@ function hotkeyStatusEntry(id: string): HotkeyStatusEntry | undefined {
 
 function hotkeyStatusLabel(entry: HotkeyStatusEntry | undefined): string {
   if (!entry) return `<span class="hotkey-state">待应用</span>`;
-  if (entry.ok) return `<span class="hotkey-state is-good">正常</span>`;
+  if (entry.ok) {
+    if (state.hotkeyPause?.paused) {
+      return `<span class="hotkey-state is-paused" title="全屏或指定应用在前台时自动暂停，离开后恢复">已暂停</span>`;
+    }
+    return `<span class="hotkey-state is-good">正常</span>`;
+  }
   const reason = entry.reason?.trim() || "注册失败";
   return `<span class="hotkey-state is-bad" title="${escapeHtml(reason)}">${escapeHtml(
     reason,
@@ -9384,7 +9440,9 @@ function hotkeyOverviewRows(settings: Settings): string {
       const accelerator = entry?.accelerator || row.accelerator;
       const status = entry
         ? entry.ok
-          ? `<span class="hotkey-state is-good">正常</span>`
+          ? state.hotkeyPause?.paused
+            ? `<span class="hotkey-state is-paused" title="全屏或指定应用在前台时自动暂停，离开后恢复">已暂停</span>`
+            : `<span class="hotkey-state is-good">正常</span>`
           : `<span class="hotkey-state is-bad">${
               entry.reason?.trim() ? escapeHtml(entry.reason) : "注册失败"
             }</span>`
@@ -9420,6 +9478,40 @@ function bootPanel(): string {
           state.bootLoading ? " disabled" : ""
         }>恢复默认快捷键</button></div>`
       : "";
+  const pauseApps = settings.hotkeyPauseApps ?? [];
+  const paused = state.hotkeyPause?.paused === true;
+  const pausedApp = state.hotkeyPause?.app?.trim();
+  const pauseReason =
+    state.hotkeyPause?.reason === "fullscreen"
+      ? `全屏应用${pausedApp ? `（${pausedApp}.exe）` : ""}`
+      : `指定应用${pausedApp ? `（${pausedApp}.exe）` : ""}`;
+  const pauseBanner = paused
+    ? `<div class="hotkey-warn is-paused">${icon("zap")}<span>快捷键已暂停：${escapeHtml(
+        pauseReason,
+      )} 在前台，离开后自动恢复。</span></div>`
+    : "";
+  const pauseAppsHtml =
+    pauseApps.length === 0
+      ? `<div class="hotkey-empty-note">${icon("info")}<span>还没有指定应用。全屏避让已覆盖大多数游戏和视频场景，这里可以补充普通窗口的应用。</span></div>`
+      : `<div class="hotkey-pause-list">${pauseApps
+          .map(
+            (exe) =>
+              `<span class="hotkey-pause-chip">${escapeHtml(exe)}.exe<button class="hotkey-pause-remove" data-settings-action="boot-hotkey-pause-remove" data-value="${escapeHtml(
+                exe,
+              )}" aria-label="移除 ${escapeHtml(exe)}.exe"${
+                state.hotkeyPauseBusy ? " disabled" : ""
+              }>${icon("close")}</button></span>`,
+          )
+          .join("")}</div>`;
+  const pauseOptions = state.hotkeyWindowApps
+    .filter((app) => !pauseApps.includes(app.exe))
+    .map(
+      (app) =>
+        `<option value="${escapeHtml(app.exe)}"${
+          state.hotkeyPausePick === app.exe ? " selected" : ""
+        }>${escapeHtml(app.exe)}.exe · ${escapeHtml(app.title.slice(0, 28))}</option>`,
+    )
+    .join("");
   const appOptions = availableApps
     .map(
       (app) =>
@@ -9515,11 +9607,66 @@ function bootPanel(): string {
 
     <div class="perf-head">
       <div>
+        <h3 class="settings-section-title">快捷键避让</h3>
+        <p class="background-lead">全屏或指定应用在前台时自动停用全部全局快捷键（含双击 Ctrl），离开后自动恢复；不改动你的快捷键配置。</p>
+      </div>
+    </div>
+    <div class="settings-card">
+      <div class="setting-row">
+        <div class="setting-copy">
+          <div class="setting-title">全屏时暂停快捷键</div>
+          <div class="setting-desc">游戏、全屏视频、演示时生效，把按键交还给前台程序；退出全屏后自动恢复。</div>
+        </div>
+        <div class="setting-control">
+          <button class="switch" role="switch" aria-checked="${settings.hotkeyPauseFullscreen}" aria-label="全屏时暂停快捷键，当前${
+            settings.hotkeyPauseFullscreen ? "已开启" : "已关闭"
+          }" data-settings-action="boot-hotkey-pause-fullscreen"${
+            state.hotkeyPauseBusy || state.bootLoading ? " disabled" : ""
+          }></button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <div class="setting-title">指定应用在前台时暂停</div>
+          <div class="setting-desc">这些应用处于前台时暂停全部全局快捷键；适合游戏、远程桌面、OBS 等。${
+            paused ? `当前已暂停（${escapeHtml(pauseReason)}）。` : ""
+          }</div>
+        </div>
+        <div class="setting-control">
+          <span class="hotkey-pause-count">${pauseApps.length} / 30</span>
+        </div>
+      </div>
+      ${pauseAppsHtml}
+      <div class="hotkey-add hotkey-pause-add">
+        <select class="hotkey-select" data-hotkey-pause-pick aria-label="选择正在运行的应用"${
+          state.hotkeyPauseBusy ? " disabled" : ""
+        }>
+          <option value="">选择正在运行的应用…</option>
+          ${pauseOptions}
+        </select>
+        <button class="ghost-btn" data-settings-action="boot-hotkey-pause-add-pick"${
+          state.hotkeyPauseBusy || !state.hotkeyPausePick || pauseApps.length >= 30 ? " disabled" : ""
+        }>添加</button>
+      </div>
+      <div class="hotkey-add">
+        <input class="hotkey-pause-input" type="text" data-hotkey-pause-input placeholder="或输入进程名，如 game.exe" maxlength="64" value="${escapeHtml(
+          state.hotkeyPauseInput,
+        )}" aria-label="输入要避让的进程名"${state.hotkeyPauseBusy ? " disabled" : ""}>
+        <button class="ghost-btn" data-settings-action="boot-hotkey-pause-add-input"${
+          state.hotkeyPauseBusy || pauseApps.length >= 30 ? " disabled" : ""
+        }>添加进程</button>
+      </div>
+      <div class="hotkey-empty-note">${icon("info")}<span>在前台窗口切换时约 0.3 秒内生效；全屏判断与「内存管理」的全屏检测一致。浏览器预览仅演示界面，桌面版才会真正暂停。</span></div>
+    </div>
+
+    <div class="perf-head">
+      <div>
         <h3 class="settings-section-title">快捷键一览</h3>
         <p class="background-lead">查看所有全局快捷键的注册状态；失败时原配置会保留。</p>
       </div>
     </div>
     <div class="settings-card">
+      ${pauseBanner}
       ${hotkeyWarn}
       <div class="hotkey-table">
         <div class="hotkey-table-head">
@@ -9652,14 +9799,21 @@ async function loadBootState(): Promise<void> {
   state.bootError = null;
   refreshActive();
   try {
-    const [autoStart, hotkey, trayAvailable] = await Promise.all([
+    const [autoStart, hotkey, trayAvailable, pause, windowApps] = await Promise.all([
       api.autostartStatus(),
       api.hotkeyStatus(),
       api.trayStatus(),
+      api.hotkeyPauseState().catch(() => null),
+      api.hotkeyWindowApps().catch(() => [] as HotkeyWindowApp[]),
     ]);
     state.autoStart = autoStart;
     state.hotkeyStatus = hotkey;
     state.trayAvailable = trayAvailable;
+    if (pause) state.hotkeyPause = pause;
+    state.hotkeyWindowApps = windowApps;
+    if (!windowApps.some((app) => app.exe === state.hotkeyPausePick)) {
+      state.hotkeyPausePick = "";
+    }
     if (!state.hotkeyAppPick) {
       const first = state.apps.find(
         (app) => !(app.id in state.settings.appHotkeys),
@@ -9743,6 +9897,24 @@ function acceleratorFromEvent(event: KeyboardEvent): string | null {
   else if (event.key === "ArrowDown") name = "Down";
   else if (event.key === "ArrowLeft") name = "Left";
   else if (event.key === "ArrowRight") name = "Right";
+  else if (event.code === "Minus") name = "Minus";
+  else if (event.code === "Equal") name = "Equal";
+  else if (event.code === "BracketLeft") name = "BracketLeft";
+  else if (event.code === "BracketRight") name = "BracketRight";
+  else if (event.code === "Backslash") name = "Backslash";
+  else if (event.code === "Semicolon") name = "Semicolon";
+  else if (event.code === "Quote") name = "Quote";
+  else if (event.code === "Comma") name = "Comma";
+  else if (event.code === "Period") name = "Period";
+  else if (event.code === "Slash") name = "Slash";
+  else if (event.code === "Backquote") name = "Backquote";
+  else if (/^Numpad[0-9]$/.test(event.code)) name = event.code;
+  else if (event.code === "NumpadAdd") name = "NumpadAdd";
+  else if (event.code === "NumpadSubtract") name = "NumpadSubtract";
+  else if (event.code === "NumpadMultiply") name = "NumpadMultiply";
+  else if (event.code === "NumpadDivide") name = "NumpadDivide";
+  else if (event.code === "NumpadDecimal") name = "NumpadDecimal";
+  else if (event.code === "NumpadEnter") name = "NumpadEnter";
 
   if (!name) return null;
   // 与现有格式一致：必须带 Ctrl / Alt（F1-F24 可单独使用），Shift 只作叠加。
@@ -9867,6 +10039,89 @@ async function toggleDoubleCtrl(): Promise<void> {
     showToast(`设置失败：${String(error)}`, "error");
   } finally {
     state.doubleCtrlBusy = false;
+    refreshActive();
+  }
+}
+
+/** 规范化用户输入的进程名：去引号、小写、去掉 .exe 后缀。 */
+function normalizePauseExe(raw: string): string {
+  const cleaned = raw.trim().replace(/^"|"$/g, "").toLowerCase();
+  const stem = cleaned.endsWith(".exe") ? cleaned.slice(0, -4) : cleaned;
+  return stem.trim();
+}
+
+async function saveHotkeyPauseApps(next: string[], toast: string): Promise<void> {
+  state.settings = { ...state.settings, hotkeyPauseApps: next };
+  refreshActive();
+  await queueSaveAndWait();
+  showToast(toast, "success");
+}
+
+async function addHotkeyPauseApp(raw: string): Promise<void> {
+  if (state.hotkeyPauseBusy) return;
+  const exe = normalizePauseExe(raw);
+  if (!exe) {
+    showToast("请先选择或输入要避让的应用进程名", "error");
+    return;
+  }
+  if (!/^[a-z0-9_.\- ]{1,64}$/.test(exe)) {
+    showToast("进程名只能包含字母、数字、点、下划线和连字符", "error");
+    return;
+  }
+  const current = state.settings.hotkeyPauseApps ?? [];
+  if (current.includes(exe)) {
+    showToast("这个应用已经在避让列表里", "info");
+    return;
+  }
+  if (current.length >= 30) {
+    showToast("避让列表最多 30 个应用", "error");
+    return;
+  }
+  state.hotkeyPauseBusy = true;
+  state.hotkeyPausePick = "";
+  state.hotkeyPauseInput = "";
+  try {
+    await saveHotkeyPauseApps([...current, exe], `已添加避让应用：${exe}.exe`);
+  } catch (error) {
+    showToast(`保存失败：${String(error)}`, "error");
+  } finally {
+    state.hotkeyPauseBusy = false;
+    refreshActive();
+  }
+}
+
+async function removeHotkeyPauseApp(exe: string): Promise<void> {
+  if (state.hotkeyPauseBusy) return;
+  const current = state.settings.hotkeyPauseApps ?? [];
+  if (!current.includes(exe)) return;
+  state.hotkeyPauseBusy = true;
+  try {
+    await saveHotkeyPauseApps(
+      current.filter((item) => item !== exe),
+      `已移除避让应用：${exe}.exe`,
+    );
+  } catch (error) {
+    showToast(`保存失败：${String(error)}`, "error");
+  } finally {
+    state.hotkeyPauseBusy = false;
+    refreshActive();
+  }
+}
+
+async function toggleHotkeyPauseFullscreen(): Promise<void> {
+  if (state.hotkeyPauseBusy) return;
+  const next = !state.settings.hotkeyPauseFullscreen;
+  state.hotkeyPauseBusy = true;
+  state.settings = { ...state.settings, hotkeyPauseFullscreen: next };
+  refreshActive();
+  try {
+    await queueSaveAndWait();
+    showToast(next ? "已开启全屏时暂停快捷键" : "已关闭全屏时暂停快捷键", "info");
+  } catch (error) {
+    state.settings = { ...state.settings, hotkeyPauseFullscreen: !next };
+    showToast(`保存失败：${String(error)}`, "error");
+  } finally {
+    state.hotkeyPauseBusy = false;
     refreshActive();
   }
 }
@@ -10392,6 +10647,20 @@ async function onModalClick(event: MouseEvent): Promise<void> {
     case "boot-double-ctrl":
       void toggleDoubleCtrl();
       return;
+    case "boot-hotkey-pause-fullscreen":
+      void toggleHotkeyPauseFullscreen();
+      return;
+    case "boot-hotkey-pause-add-pick":
+      if (state.hotkeyPausePick) void addHotkeyPauseApp(state.hotkeyPausePick);
+      return;
+    case "boot-hotkey-pause-add-input":
+      void addHotkeyPauseApp(state.hotkeyPauseInput);
+      return;
+    case "boot-hotkey-pause-remove": {
+      const exe = actionEl.dataset.value;
+      if (exe) void removeHotkeyPauseApp(exe);
+      return;
+    }
     case "boot-hotkey-app-add": {
       const appId = state.hotkeyAppPick;
       if (!appId) {
@@ -11290,7 +11559,9 @@ async function importWallpapers(files: File[]): Promise<void> {
 
 function onModalInput(event: Event): void {
   const target = event.target as HTMLInputElement;
-  if (target.matches("[data-new-category-input]")) {
+  if (target.matches("[data-hotkey-pause-input]")) {
+    state.hotkeyPauseInput = target.value;
+  } else if (target.matches("[data-new-category-input]")) {
     state.newCategoryDraft = target.value;
   } else if (target.matches("[data-cat-rename-input]")) {
     state.renameDraft = target.value;
@@ -12053,9 +12324,16 @@ els.modalLayer.addEventListener("change", (event) => {
     return;
   }
   const select = target.closest<HTMLSelectElement>("[data-hotkey-app-pick]");
-  if (!select) return;
-  state.hotkeyAppPick = select.value;
-  refreshActive();
+  if (select) {
+    state.hotkeyAppPick = select.value;
+    refreshActive();
+    return;
+  }
+  const pausePick = target.closest<HTMLSelectElement>("[data-hotkey-pause-pick]");
+  if (pausePick) {
+    state.hotkeyPausePick = pausePick.value;
+    refreshActive();
+  }
 });
 els.contentBody.addEventListener("click", (event) => {
   void onModalClick(event);
@@ -12209,7 +12487,7 @@ window.addEventListener("keydown", (event) => {
     }
     const combo = acceleratorFromEvent(event);
     if (!combo) {
-      showToast("请按字母、数字或功能键，并至少包含 Ctrl / Alt / Shift 之一", "error");
+      showToast("请按字母、数字、功能键或符号键，并至少包含 Ctrl / Alt 之一", "error");
       return;
     }
     // 先写入输入框，按 Enter 才提交。

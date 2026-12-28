@@ -340,6 +340,12 @@ pub struct Settings {
     pub app_hotkeys: HashMap<String, String>,
     /// 是否启用「双击 Ctrl 唤出窗口」的低级键盘钩子。
     pub double_ctrl_enabled: bool,
+    /// 全屏（游戏、播放器、演示）时暂停全部全局快捷键，把按键交还给前台程序。
+    #[serde(default = "default_true")]
+    pub hotkey_pause_fullscreen: bool,
+    /// 这些应用在前台时暂停全部全局快捷键（进程名小写，不含 .exe）。
+    #[serde(default)]
+    pub hotkey_pause_apps: Vec<String>,
     pub close_to_tray: bool,
     pub tray_quick_apps: bool,
     pub cleanup_recycle_bin: bool,
@@ -351,6 +357,10 @@ pub struct Settings {
     #[serde(default)]
     pub usage: HashMap<String, u32>,
     pub hidden: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -402,6 +412,8 @@ impl Default for Settings {
             hotkey_toggle: DEFAULT_HOTKEY_TOGGLE.to_string(),
             app_hotkeys: HashMap::new(),
             double_ctrl_enabled: false,
+            hotkey_pause_fullscreen: true,
+            hotkey_pause_apps: Vec::new(),
             close_to_tray: true,
             tray_quick_apps: true,
             cleanup_recycle_bin: true,

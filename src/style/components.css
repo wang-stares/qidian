@@ -3005,6 +3005,107 @@
   color: inherit;
 }
 
+/* 快捷键避让：全屏 / 指定应用在前台时暂停 */
+.hotkey-warn.is-paused {
+  border-color: var(--accent-soft);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.hotkey-state.is-paused {
+  background: var(--warn-soft, #fef7e0);
+  color: var(--warn, #b06000);
+}
+
+.hotkey-pause-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px 12px;
+}
+
+.hotkey-pause-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--stroke);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 10px;
+}
+
+.hotkey-pause-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.hotkey-pause-remove:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.hotkey-pause-remove svg {
+  width: 10px;
+  height: 10px;
+}
+
+.hotkey-pause-count {
+  color: var(--text-3);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.hotkey-pause-input {
+  flex: 1;
+  min-width: 180px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  font-family: inherit;
+}
+
+.hotkey-pause-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.hotkey-empty-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 0 14px 12px;
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.hotkey-empty-note svg {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  margin-top: 1px;
+}
+
+.hotkey-pause-add {
+  padding-top: 0;
+}
+
 /* 快捷键一览表 */
 .hotkey-table {
   padding: 2px 0 4px;

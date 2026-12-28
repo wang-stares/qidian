@@ -239,8 +239,35 @@ fn sanitize_palette(palette: &mut CustomPalette) {
     palette.icon_size = palette.icon_size.clamp(28, 64);
 }
 
+/// 规范化「快捷键避让」的应用列表：小写、去掉 .exe 与引号、去重、限制长度与数量。
+fn sanitize_pause_apps(apps: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in apps {
+        let trimmed = raw.trim().trim_matches('"').to_lowercase();
+        let stem = trimmed.strip_suffix(".exe").unwrap_or(&trimmed).trim();
+        if stem.is_empty() || stem.len() > 64 {
+            continue;
+        }
+        if !stem
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | ' '))
+        {
+            continue;
+        }
+        if out.iter().any(|item| item == stem) {
+            continue;
+        }
+        out.push(stem.to_string());
+        if out.len() >= 30 {
+            break;
+        }
+    }
+    out
+}
+
 pub fn sanitize_settings(settings: &mut Settings) {
     const MAX_CATEGORIES: usize = 20;
+    settings.hotkey_pause_apps = sanitize_pause_apps(&settings.hotkey_pause_apps);
     if !matches!(
         settings.theme.as_str(),
         "miuix" | "win11" | "macos" | "mono" | "custom"
