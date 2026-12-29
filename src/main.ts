@@ -350,6 +350,12 @@ interface UiState {
   memoryCandidates: MemoryCandidatePlan | null;
   memoryCandidatesLoading: boolean;
   memoryCandidatesError: string | null;
+  /** 用户在候选计划里手动勾选、准备批量释放的应用 key。 */
+  memoryCandidatePicks: Set<string>;
+  /** 当前展开进程明细的应用分组 key。 */
+  memoryExpandedGroup: string | null;
+  /** 保护名单搜索词。 */
+  memorySkipQuery: string;
   memorySqueezed: boolean;
   memorySamples: { at: number; used: number }[];
   cleanupScan: CleanupScan | null;
@@ -575,6 +581,9 @@ const state: UiState = {
   memoryCandidates: null,
   memoryCandidatesLoading: false,
   memoryCandidatesError: null,
+  memoryCandidatePicks: new Set<string>(),
+  memoryExpandedGroup: null,
+  memorySkipQuery: "",
   memorySqueezed: false,
   memorySamples: [],
   cleanupScan: null,
@@ -724,6 +733,13 @@ const REFRESH_OPTIONS: { value: number; label: string }[] = [
 const MEMORY_LOW_OPTIONS = [70, 75, 80, 85, 90];
 const MEMORY_RECOVER_OPTIONS = [40, 50, 60, 70];
 const MEMORY_INTERVAL_OPTIONS = [15, 30, 60, 120, 300];
+const MEMORY_SCHEDULED_OPTIONS = [
+  { value: 0, label: "关闭" },
+  { value: 30, label: "30 分钟" },
+  { value: 60, label: "1 小时" },
+  { value: 120, label: "2 小时" },
+  { value: 240, label: "4 小时" },
+];
 const MEMORY_PRESETS = [
   { id: "light", label: "轻度", low: 90, recover: 70, trim: false },
   { id: "balanced", label: "均衡", low: 85, recover: 60, trim: true },
@@ -3710,6 +3726,9 @@ async function uninstallModule(id: ModuleId): Promise<void> {
       state.memoryStatus = null;
       state.memoryTop = null;
       state.memoryCandidates = null;
+      state.memoryCandidatePicks = new Set<string>();
+      state.memoryExpandedGroup = null;
+      state.memorySkipQuery = "";
       state.memorySamples = [];
       state.memorySqueezed = false;
     }
@@ -9016,6 +9035,38 @@ function memoryTrendCard(): string {
   </div>`;
 }
 
+function memoryWeekCard(): string {
+  const status = state.memoryStatus;
+  const week = status?.week ?? [];
+  if (!week.length) {
+    return `<div class="mem-week">
+      <div class="mem-history-head">近 7 天内存历史<span>暂无数据</span></div>
+      <div class="mem-event"><div class="mem-event-copy"><strong>还没有历史记录</strong><small>刷新或等待自动调节后，会按本地日期汇总每日释放量与峰值。</small></div></div>
+    </div>`;
+  }
+  const maxReleased = Math.max(...week.map((day) => day.releasedBytes), 1);
+  const totalReleased = week.reduce((sum, day) => sum + day.releasedBytes, 0);
+  const totalTrims = week.reduce((sum, day) => sum + day.trimCount, 0);
+  const maxPeak = Math.max(...week.map((day) => day.peakPercent));
+  const columns = week
+    .map((day) => {
+      const height = day.releasedBytes > 0 ? Math.max(8, Math.round((day.releasedBytes / maxReleased) * 100)) : 4;
+      const label = day.today ? "今天" : day.date.slice(5);
+      const title = `${day.date} · 释放 ${formatBytes(day.releasedBytes)} · 释放 ${day.trimCount} 次 · 调节 ${day.adjustCount} 次 · 峰值 ${day.peakPercent}% · 最低可用 ${formatBytes(day.minAvailBytes)}`;
+      return `<div class="mem-week-col${day.today ? " is-today" : ""}" title="${escapeHtml(title)}">
+        <span class="mem-week-bar"><i style="height:${height}%"></i></span>
+        <span class="mem-week-day">${escapeHtml(label)}</span>
+        <span class="mem-week-val">${day.releasedBytes > 0 ? formatBytes(day.releasedBytes) : "—"}</span>
+      </div>`;
+    })
+    .join("");
+  return `<div class="mem-week">
+    <div class="mem-history-head">近 7 天内存历史<span>累计释放 ${formatBytes(totalReleased)} · 释放 ${totalTrims} 次 · 最高使用 ${maxPeak}%</span></div>
+    <div class="mem-week-chart">${columns}</div>
+    <div class="mem-top-foot"><span>按本地日期聚合，只保存在本机 · 柱高代表当日释放量</span></div>
+  </div>`;
+}
+
 function memoryThresholdCard(): string {
   const lowOptions = MEMORY_LOW_OPTIONS;
   const recoverOptions = MEMORY_RECOVER_OPTIONS;
@@ -9149,7 +9200,13 @@ function memoryTrimReportCard(): string {
     </div>`;
   }
   const scopeLabel =
-    report.scope === "system" ? "全部应用" : report.scope === "app" ? "单应用" : "仅启点";
+    report.scope === "system"
+      ? "全部应用"
+      : report.scope === "app"
+        ? "单应用"
+        : report.scope === "selected"
+          ? "所选应用"
+          : "仅启点";
   const items = report.items
     .slice(0, 8)
     .map(
@@ -9222,6 +9279,7 @@ function memoryCandidatesCard(): string {
       const group = state.memoryTop?.find((item) => item.key === candidate.key);
       const title = group?.title ?? memoryAppTitle(candidate.key);
       const guarded = candidate.protected;
+      const picked = state.memoryCandidatePicks.has(candidate.key) && !guarded;
       const canTrim = Boolean(group) && !group?.protectedGroup && !state.memoryTrimBusy;
       const flags = [
         candidate.selected ? `<span class="mem-pill is-selected">计划选中</span>` : "",
@@ -9235,7 +9293,12 @@ function memoryCandidatesCard(): string {
       const key = escapeHtml(candidate.key);
       return `<div class="mem-candidate-row${candidate.selected ? " is-selected" : ""}${
         candidate.protected ? " is-protected" : ""
-      }">
+      }${picked ? " is-picked" : ""}">
+        <button class="mem-pick${picked ? " is-on" : ""}" data-settings-action="memory-pick" data-value="${key}" data-focus-key="memory-pick-${key}" aria-pressed="${picked}" aria-label="${
+          picked ? "取消选择" : "选择释放"
+        } ${escapeHtml(title)}" title="${picked ? "取消选择" : "加入手动释放"}"${
+          guarded || state.memoryTrimBusy ? " disabled" : ""
+        }>${icon("check")}</button>
         <span class="mem-candidate-rank">${index + 1}</span>
         <span class="mem-app-icon">${escapeHtml(title.slice(0, 1).toUpperCase())}</span>
         <div class="mem-app-copy">
@@ -9263,17 +9326,39 @@ function memoryCandidatesCard(): string {
       </div>`;
     })
     .join("");
+  const pickedCandidates = plan.candidates.filter(
+    (candidate) => state.memoryCandidatePicks.has(candidate.key) && !candidate.protected,
+  );
+  const pickedBytes = pickedCandidates.reduce(
+    (sum, candidate) => sum + candidate.reclaimableBytes,
+    0,
+  );
   return `<div class="settings-card mem-candidates">
     <div class="mem-history-head">释放优先级与候选计划<span>${memoryDepthLabel(
       plan.depth,
     )}力度 · 计划 ${plan.selectedCount}/${plan.maxApps} 个应用 · 目标 ${formatBytes(
       plan.targetBytes,
     )} · 预计回收 ${formatBytes(plan.estimatedReclaimBytes)}</span></div>
-    <div class="mem-candidates-note">评分 = 工作集规模 60% + 历史回收率 30% + 冷却新鲜度 10%；自动释放按优先级选取，达到数量或目标回收量即停止，同一应用冷却 ${plan.cooldownSec} 秒。</div>
+    <div class="mem-candidates-note">评分 = 工作集规模 60% + 历史回收率 30% + 冷却新鲜度 10%；自动释放按优先级选取，达到数量或目标回收量即停止，同一应用冷却 ${plan.cooldownSec} 秒。左侧勾选可手动指定要释放的应用。</div>
     ${
       rows ||
       `<div class="mem-event"><div class="mem-event-copy"><strong>当前没有可评分的应用</strong><small>受保护进程、前台进程与 pid ≤ 4 的系统进程不会进入候选。</small></div></div>`
     }
+    <div class="mem-pick-bar">
+      <span>手动选择 ${pickedCandidates.length} 个应用 · 预计可回收 ${formatBytes(pickedBytes)}</span>
+      <div class="mem-pick-actions">
+        ${
+          pickedCandidates.length > 0
+            ? `<button class="ghost-btn" data-settings-action="memory-pick-clear" data-focus-key="memory-pick-clear"${
+                state.memoryTrimBusy ? " disabled" : ""
+              }>清空</button>`
+            : ""
+        }
+        <button class="primary-btn mem-pick-btn" data-settings-action="memory-trim-selected" data-focus-key="memory-trim-selected"${
+          pickedCandidates.length === 0 || state.memoryTrimBusy ? " disabled" : ""
+        }>${state.memoryTrimBusy ? "正在释放…" : `释放所选（${pickedCandidates.length}）`}</button>
+      </div>
+    </div>
     <div class="mem-top-foot"><span>仅收缩工作集，不结束应用 · 盾牌 = 自动批量释放跳过</span></div>
   </div>`;
 }
@@ -9293,32 +9378,63 @@ function memoryTopCard(): string {
     </div>`;
   }
   const skip = state.settings.memorySkipApps ?? [];
+  const totalMemory = state.memoryStatus?.systemTotalBytes ?? 0;
   const rows = state.memoryTop
     .slice(0, 4)
     .map((group) => {
       const guarded = processKeys(group).some((key) => skip.includes(key));
       const key = escapeHtml(group.key);
+      const expanded = state.memoryExpandedGroup === group.key;
+      const share = totalMemory > 0 ? Math.round((group.memoryBytes / totalMemory) * 100) : 0;
       const note = [
         `${group.items.length} 个进程`,
+        share > 0 ? `占内存 ${share}%` : "",
         group.protectedGroup ? "系统保护" : "",
         guarded ? "已保护 · 批量释放跳过" : "",
       ]
         .filter(Boolean)
         .join(" · ");
-      return `<div class="mem-app-row">
-        <span class="mem-app-icon">${escapeHtml(group.name.slice(0, 1).toUpperCase())}</span>
-        <div class="mem-app-copy"><strong>${escapeHtml(group.title)}</strong><small>${note}</small></div>
-        <span class="mem-app-size">${formatBytes(group.memoryBytes)}</span>
-        <div class="mem-app-actions">
-          <button class="mem-app-btn" data-settings-action="memory-app-trim" data-value="${key}" data-focus-key="memory-app-trim-${key}" title="只收缩工作集，不结束应用"${
-            group.protectedGroup || state.memoryTrimBusy ? " disabled" : ""
-          }>释放</button>
-          <button class="mem-app-btn is-icon${guarded ? " is-on" : ""}" data-settings-action="memory-skip" data-value="${key}" data-focus-key="memory-skip-${key}" aria-pressed="${guarded}" aria-label="${
-            guarded ? "从释放保护名单移除" : "加入释放保护名单"
-          }" title="${
-            guarded ? "从释放保护名单移除" : "加入释放保护名单：批量释放时跳过"
-          }">${icon("shield")}</button>
+      const processRows = expanded
+        ? `<div class="mem-process-list">${[...group.items]
+            .sort((left, right) => right.memoryBytes - left.memoryBytes)
+            .slice(0, 12)
+            .map(
+              (item) => `<div class="mem-process-row">
+                <span class="mem-process-name">${escapeHtml(item.name)}<small>PID ${item.pid}</small></span>
+                <span class="mem-process-size">${formatBytes(item.memoryBytes)}</span>
+                <button class="mem-app-btn" data-settings-action="memory-pid-trim" data-value="${item.pid}" data-group="${key}" data-focus-key="memory-pid-${item.pid}" title="只收缩该进程工作集"${
+                  item.protected || state.memoryTrimBusy ? " disabled" : ""
+                }>释放</button>
+              </div>`,
+            )
+            .join("")}${
+            group.items.length > 12
+              ? `<div class="mem-process-more">另有 ${group.items.length - 12} 个进程未展开</div>`
+              : ""
+          }</div>`
+        : "";
+      return `<div class="mem-app-group${expanded ? " is-open" : ""}">
+        <div class="mem-app-row">
+          <button class="mem-app-btn is-icon mem-expand-btn${expanded ? " is-open" : ""}" data-settings-action="memory-group-toggle" data-value="${key}" data-focus-key="memory-group-toggle-${key}" aria-expanded="${expanded}" aria-label="${
+            expanded ? "收起进程" : "展开进程"
+          }" title="${expanded ? "收起进程明细" : "展开进程明细"}">${icon(
+            expanded ? "chevron-down" : "chevron-right",
+          )}</button>
+          <span class="mem-app-icon">${escapeHtml(group.name.slice(0, 1).toUpperCase())}</span>
+          <div class="mem-app-copy"><strong>${escapeHtml(group.title)}</strong><small>${note}</small></div>
+          <span class="mem-app-size">${formatBytes(group.memoryBytes)}</span>
+          <div class="mem-app-actions">
+            <button class="mem-app-btn" data-settings-action="memory-app-trim" data-value="${key}" data-focus-key="memory-app-trim-${key}" title="只收缩工作集，不结束应用"${
+              group.protectedGroup || state.memoryTrimBusy ? " disabled" : ""
+            }>释放</button>
+            <button class="mem-app-btn is-icon${guarded ? " is-on" : ""}" data-settings-action="memory-skip" data-value="${key}" data-focus-key="memory-skip-${key}" aria-pressed="${guarded}" aria-label="${
+              guarded ? "从释放保护名单移除" : "加入释放保护名单"
+            }" title="${
+              guarded ? "从释放保护名单移除" : "加入释放保护名单：批量释放时跳过"
+            }">${icon("shield")}</button>
+          </div>
         </div>
+        ${processRows}
       </div>`;
     })
     .join("");
@@ -9332,29 +9448,73 @@ function memoryTopCard(): string {
   </div>`;
 }
 
-function memorySkipCard(): string {
+function memorySkipRows(): string {
   const skip = state.settings.memorySkipApps ?? [];
-  if (!skip.length) {
-    return `<div class="settings-card mem-history">
-      <div class="mem-history-head">释放保护名单<span>暂无</span></div>
-      <div class="mem-event"><div class="mem-event-copy"><strong>批量释放目前不会跳过任何应用</strong><small>在下方「内存占用最高的应用」里点盾牌，把游戏、编辑器、虚拟机等加入名单；「全部应用」与空闲释放都会跳过它们。</small></div></div>
-    </div>`;
-  }
+  const query = state.memorySkipQuery.trim().toLowerCase();
   const chips = skip
     .map(
       (key) =>
         `<button class="chip is-active" data-settings-action="memory-skip-remove" data-value="${escapeHtml(
           key,
         )}" data-focus-key="memory-skip-list-${escapeHtml(key)}" title="点击移出保护名单">${escapeHtml(
-          key,
+          memoryAppTitle(key),
         )} ×</button>`,
     )
     .join("");
-  return `<div class="settings-card">
-    <div class="setting-row">
-      <div class="setting-copy"><div class="setting-title">释放保护名单</div><div class="setting-desc">「全部应用」与空闲释放会跳过这些应用，避免让正在使用的工具重新载入；点一下即可移除。仅启点范围不受影响。</div></div>
-      <div class="setting-control"><div class="chips">${chips}</div></div>
+  const matches = query
+    ? (state.memoryTop ?? [])
+        .filter((group) => {
+          if (group.protectedGroup) return false;
+          const keys = processKeys(group);
+          if (keys.some((key) => skip.includes(key))) return false;
+          return (
+            group.title.toLowerCase().includes(query) ||
+            group.key.toLowerCase().includes(query) ||
+            keys.some((key) => key.includes(query))
+          );
+        })
+        .slice(0, 6)
+        .map(
+          (group) =>
+            `<button class="chip" data-settings-action="memory-skip-add" data-value="${escapeHtml(
+              group.key,
+            )}" data-focus-key="memory-skip-add-${escapeHtml(group.key)}">${escapeHtml(
+              group.title,
+            )} +</button>`,
+        )
+        .join("")
+    : "";
+  return `${
+    skip.length
+      ? `<div class="mem-skip-chips"><div class="chips">${chips}</div></div>`
+      : `<div class="mem-event"><div class="mem-event-copy"><strong>批量释放目前不会跳过任何应用</strong><small>搜索并加入需要保护的应用，或在上方列表点盾牌；「全部应用」、空闲释放与定时释放都会跳过它们。</small></div></div>`
+  }${
+    query
+      ? `<div class="mem-skip-matches"><span>匹配应用</span><div class="chips">${
+          matches || `<span class="mem-skip-empty">没有匹配的可保护应用</span>`
+        }</div></div>`
+      : ""
+  }`;
+}
+
+function refreshMemorySkipRegion(): void {
+  const region =
+    els.contentBody.querySelector<HTMLElement>("#mem-skip-region") ??
+    els.modalLayer.querySelector<HTMLElement>("#mem-skip-region");
+  if (region) region.innerHTML = memorySkipRows();
+}
+
+function memorySkipCard(): string {
+  const skip = state.settings.memorySkipApps ?? [];
+  return `<div class="settings-card mem-skip">
+    <div class="mem-history-head">释放保护名单<span>${skip.length ? `${skip.length} 个应用` : "暂无"}</span></div>
+    <div class="mem-skip-search">
+      <input class="background-search" type="search" data-memory-skip-search data-focus-key="memory-skip-search" placeholder="搜索应用名，把游戏、编辑器、虚拟机加入保护名单" value="${escapeHtml(
+        state.memorySkipQuery,
+      )}" />
     </div>
+    <div id="mem-skip-region">${memorySkipRows()}</div>
+    <div class="mem-top-foot"><span>「全部应用」、空闲释放与定时释放都会跳过名单内应用；仅启点范围不受影响</span></div>
   </div>`;
 }
 
@@ -9414,6 +9574,7 @@ function memoryPanel(): string {
     ${memoryPressureCard()}
     ${memoryMetrics()}
     ${memoryTrendCard()}
+    ${memoryWeekCard()}
     ${
       status
         ? `<div class="mem-summary"><span class="mem-summary-dot"></span>累计释放 ${formatBytes(
@@ -9474,6 +9635,19 @@ function memoryPanel(): string {
         }" aria-label="空闲时自动释放，当前${
           state.settings.memoryIdleTrim ? "已开启" : "已关闭"
         }" data-settings-action="memory-idle-toggle" data-focus-key="memory-idle-toggle"></button></div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy"><div class="setting-title">定时释放工作集</div><div class="setting-desc">按固定间隔自动释放一次，遵循释放范围、力度、预算与保护名单；窗口隐藏时由隐藏释放接管，全屏与手动模式下跳过。${
+          state.settings.memoryScheduledTrimMin > 0 && status && status.scheduledTrimNextSec > 0
+            ? `下次约 ${Math.max(1, Math.round(status.scheduledTrimNextSec / 60))} 分钟后执行。`
+            : ""
+        }</div></div>
+        <div class="setting-control"><div class="chips">${MEMORY_SCHEDULED_OPTIONS.map(
+          (option) =>
+            `<button class="chip${
+              state.settings.memoryScheduledTrimMin === option.value ? " is-active" : ""
+            }" data-settings-action="memory-scheduled" data-value="${option.value}" data-focus-key="memory-scheduled-${option.value}">${option.label}</button>`,
+        ).join("")}</div></div>
       </div>
       <div class="setting-row">
         <div class="setting-copy"><div class="setting-title">隐藏时清理图标缓存</div><div class="setting-desc">隐藏或低内存时清空界面图标缓存，只影响启点；再次打开会重新读取图标，可能短暂显示占位。</div></div>
@@ -9561,6 +9735,12 @@ async function loadMemoryTop(): Promise<void> {
     state.memoryTop = buildProcessGroups(items)
       .sort((a, b) => b.memoryBytes - a.memoryBytes)
       .slice(0, 120);
+    if (
+      state.memoryExpandedGroup &&
+      !state.memoryTop.some((group) => group.key === state.memoryExpandedGroup)
+    ) {
+      state.memoryExpandedGroup = null;
+    }
   } catch (error) {
     state.memoryTopError = String(error);
   } finally {
@@ -9580,6 +9760,12 @@ async function loadMemoryCandidates(): Promise<void> {
     const plan = await api.memoryCandidates();
     if (seq !== memoryCandidatesSeq) return;
     state.memoryCandidates = plan;
+    const allowed = new Set(
+      plan.candidates.filter((candidate) => !candidate.protected).map((candidate) => candidate.key),
+    );
+    state.memoryCandidatePicks = new Set(
+      [...state.memoryCandidatePicks].filter((key) => allowed.has(key)),
+    );
   } catch (error) {
     if (seq !== memoryCandidatesSeq) return;
     state.memoryCandidatesError = String(error);
@@ -9662,6 +9848,71 @@ async function trimMemoryNow(): Promise<void> {
     void loadMemoryCandidates();
   } catch (error) {
     showToast(`释放内存失败：${String(error)}`, "error");
+  } finally {
+    state.memoryTrimBusy = false;
+    refreshActive();
+  }
+}
+
+function toggleMemoryPick(key: string): void {
+  if (!key) return;
+  const candidate = state.memoryCandidates?.candidates.find((item) => item.key === key);
+  if (candidate?.protected) return;
+  const next = new Set(state.memoryCandidatePicks);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  state.memoryCandidatePicks = next;
+  refreshActive();
+}
+
+async function trimMemorySelected(): Promise<void> {
+  if (state.memoryTrimBusy) return;
+  const keys = [...state.memoryCandidatePicks];
+  if (keys.length === 0) return;
+  state.memoryTrimBusy = true;
+  refreshActive();
+  try {
+    const status = await api.memoryTrimSelected(keys);
+    setMemoryStatus(status);
+    state.memoryError = null;
+    state.memoryCandidatePicks = new Set();
+    const freed = status.lastAction?.releasedBytes ?? 0;
+    showToast(
+      freed > 0
+        ? `已释放所选 ${keys.length} 个应用共 ${formatBytes(freed)} 工作集，应用不会退出`
+        : "所选应用的工作集已在低位，本次没有可释放的部分",
+      freed > 0 ? "success" : "info",
+    );
+    void loadMemoryTop();
+    void loadMemoryCandidates();
+  } catch (error) {
+    showToast(`释放所选应用失败：${String(error)}`, "error");
+  } finally {
+    state.memoryTrimBusy = false;
+    refreshActive();
+  }
+}
+
+async function trimMemoryPid(group: ProcessGroup, pid: number): Promise<void> {
+  if (state.memoryTrimBusy) return;
+  state.memoryTrimBusy = true;
+  refreshActive();
+  const label = `${group.title} · PID ${pid}`;
+  try {
+    const status = await api.memoryTrimApp(label, [pid]);
+    setMemoryStatus(status);
+    state.memoryError = null;
+    const freed = status.lastAction?.releasedBytes ?? 0;
+    showToast(
+      freed > 0
+        ? `${label} 已释放 ${formatBytes(freed)} 工作集`
+        : `${label} 的工作集已在低位，本次没有可释放的部分`,
+      freed > 0 ? "success" : "info",
+    );
+    void loadMemoryTop();
+    void loadMemoryCandidates();
+  } catch (error) {
+    showToast(`释放 ${label} 失败：${String(error)}`, "error");
   } finally {
     state.memoryTrimBusy = false;
     refreshActive();
@@ -11481,6 +11732,40 @@ async function onModalClick(event: MouseEvent): Promise<void> {
     case "memory-idle-toggle":
       patchMemory({ memoryIdleTrim: !state.settings.memoryIdleTrim });
       return;
+    case "memory-scheduled": {
+      const value = Number(actionEl.dataset.value);
+      if ([0, 30, 60, 120, 240].includes(value)) {
+        patchMemory({ memoryScheduledTrimMin: value });
+        showToast(
+          value > 0 ? `已开启定时释放：每 ${value >= 60 ? `${value / 60} 小时` : `${value} 分钟`}一次` : "已关闭定时释放",
+          "info",
+        );
+      }
+      return;
+    }
+    case "memory-pick":
+      toggleMemoryPick(actionEl.dataset.value ?? "");
+      return;
+    case "memory-pick-clear":
+      state.memoryCandidatePicks = new Set();
+      refreshActive();
+      return;
+    case "memory-trim-selected":
+      void trimMemorySelected();
+      return;
+    case "memory-group-toggle": {
+      const key = actionEl.dataset.value ?? "";
+      state.memoryExpandedGroup = state.memoryExpandedGroup === key ? null : key;
+      refreshActive();
+      return;
+    }
+    case "memory-pid-trim": {
+      const pid = Number(actionEl.dataset.value);
+      const groupKey = actionEl.dataset.group ?? "";
+      const group = state.memoryTop?.find((item) => item.key === groupKey);
+      if (group && Number.isFinite(pid)) void trimMemoryPid(group, pid);
+      return;
+    }
     case "memory-icons-toggle":
       patchMemory({ memoryDropIcons: !state.settings.memoryDropIcons });
       return;
@@ -11533,6 +11818,9 @@ async function onModalClick(event: MouseEvent): Promise<void> {
     }
     case "memory-skip-remove":
       removeSkipKey(actionEl.dataset.value ?? "");
+      return;
+    case "memory-skip-add":
+      toggleSkipKey(actionEl.dataset.value ?? "");
       return;
     case "memory-purge":
       void purgeMemorySystem();
@@ -12305,6 +12593,11 @@ function onModalInput(event: Event): void {
   if (target.matches("[data-tray-quick-search]")) {
     state.trayQuickSearch = target.value;
     refreshBootPickerRegion("tray");
+    return;
+  }
+  if (target.matches("[data-memory-skip-search]")) {
+    state.memorySkipQuery = target.value;
+    refreshMemorySkipRegion();
     return;
   }
   if (target.matches("[data-hotkey-pause-input]")) {
@@ -13129,6 +13422,12 @@ els.contentBody.addEventListener("input", (event) => {
   if (optSearch) {
     state.perfOptQuery = optSearch.value;
     refreshOptimizeListRegion();
+    return;
+  }
+  const memorySkipSearch = target.closest<HTMLInputElement>("[data-memory-skip-search]");
+  if (memorySkipSearch) {
+    state.memorySkipQuery = memorySkipSearch.value;
+    refreshMemorySkipRegion();
     return;
   }
   const startupSearch = target.closest<HTMLInputElement>("[data-startup-search]");

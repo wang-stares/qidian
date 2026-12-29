@@ -10069,6 +10069,275 @@ mark {
   }
 }
 
+/* ── 内存管理 2.0：近 7 天历史、候选多选、进程明细与保护名单搜索 ── */
+.mem-week {
+  margin-bottom: 10px;
+  overflow: hidden;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.mem-week-chart {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  padding: 12px 13px 10px;
+}
+
+.mem-week-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mem-week-bar {
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  max-width: 26px;
+  height: 58px;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+
+.mem-week-bar i {
+  display: block;
+  width: 100%;
+  min-height: 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 58%, transparent);
+  transition: height var(--motion-fast);
+}
+
+.mem-week-col.is-today .mem-week-bar {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+
+.mem-week-col.is-today .mem-week-bar i {
+  background: var(--accent);
+}
+
+.mem-week-day {
+  color: var(--text-3);
+  font-size: 8.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mem-week-col.is-today .mem-week-day {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.mem-week-val {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-pick {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border: 1px solid var(--stroke);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: transparent;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast),
+    border-color var(--motion-fast),
+    color var(--motion-fast);
+}
+
+.mem-pick svg {
+  width: 11px;
+  height: 11px;
+}
+
+.mem-pick:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.mem-pick.is-on {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent, #fff);
+}
+
+.mem-pick:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.mem-candidate-row.is-picked {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.mem-pick-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 13px;
+  border-top: 1px solid var(--divider);
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+
+.mem-pick-bar > span {
+  color: var(--text-3);
+  font-size: 8.9px;
+}
+
+.mem-pick-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mem-pick-btn {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 9px;
+}
+
+.mem-pick-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.mem-app-group {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+
+.mem-history-head + .mem-app-group .mem-app-row {
+  border-top: 0;
+}
+
+.mem-app-group .mem-app-row {
+  border-top: 1px solid var(--divider);
+}
+
+.mem-expand-btn.is-open {
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  color: var(--accent);
+}
+
+.mem-process-list {
+  padding: 2px 13px 8px 46px;
+  border-top: 1px dashed var(--divider);
+  background: color-mix(in srgb, var(--surface-2) 45%, transparent);
+}
+
+.mem-process-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+}
+
+.mem-process-name {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-process-name small {
+  color: var(--text-3);
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mem-process-size {
+  flex: 0 0 auto;
+  color: var(--text-2);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mem-process-more {
+  padding-top: 4px;
+  color: var(--text-3);
+  font-size: 8px;
+}
+
+.mem-skip {
+  padding: 0;
+  overflow: hidden;
+}
+
+.mem-skip-search {
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.mem-skip-search .background-search {
+  width: 100%;
+}
+
+.mem-skip-chips,
+.mem-skip-matches {
+  padding: 10px 13px;
+  border-top: 1px solid var(--divider);
+}
+
+.mem-skip-chips:first-child {
+  border-top: 0;
+}
+
+.mem-skip-matches {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.mem-skip-matches > span {
+  flex: 0 0 auto;
+  padding-top: 3px;
+  color: var(--text-3);
+  font-size: 8.9px;
+}
+
+.mem-skip-empty {
+  color: var(--text-3);
+  font-size: 8.9px;
+}
+
+@media (max-width: 900px) {
+  .mem-week-chart {
+    gap: 3px;
+    padding: 10px 8px;
+  }
+
+  .mem-week-val {
+    display: none;
+  }
+
+  .mem-process-list {
+    padding-left: 20px;
+  }
+}
+
 /* 长列表性能：屏幕外的行跳过布局与绘制，降低刷新与滚动开销 */
 .startup-row {
   content-visibility: auto;

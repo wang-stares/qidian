@@ -169,6 +169,8 @@ export interface Settings {
   memoryPowerAware: boolean;
   /** 「全部应用」释放时跳过的应用（进程名小写，不含 .exe）。 */
   memorySkipApps: string[];
+  /** 定时自动释放间隔（分钟），0 表示关闭。 */
+  memoryScheduledTrimMin: number;
   hotkeyToggle: string;
   appHotkeys: Record<string, string>;
   /** 是否启用「双击 Ctrl 唤出窗口」；与后端 settings.doubleCtrlEnabled 同步。 */
@@ -246,7 +248,7 @@ export interface MemoryTrimItem {
 /** 一次工作集释放的完整报告：选了谁、跳过多少、实际释放多少。 */
 export interface MemoryTrimReport {
   at: number;
-  scope: "self" | "system" | "app";
+  scope: "self" | "system" | "app" | "selected";
   source: string;
   depth: MemoryTrimDepth;
   selfBytes: number;
@@ -293,6 +295,17 @@ export interface MemoryCandidatePlan {
   estimatedReclaimBytes: number;
 }
 
+/** 单日内存统计（近 7 天）。 */
+export interface MemoryDayStat {
+  date: string;
+  releasedBytes: number;
+  adjustCount: number;
+  trimCount: number;
+  peakPercent: number;
+  minAvailBytes: number;
+  today: boolean;
+}
+
 export interface MemoryStatus {
   mode: MemoryMode;
   level: MemoryLevel;
@@ -302,6 +315,8 @@ export interface MemoryStatus {
   trimDepth: MemoryTrimDepth;
   predictive: boolean;
   idleTrim: boolean;
+  scheduledTrimMin: number;
+  scheduledTrimNextSec: number;
   effectiveIntervalSec: number;
   fullscreenPaused: boolean;
   powerSource: "ac" | "battery" | "unknown";
@@ -345,6 +360,7 @@ export interface MemoryStatus {
   todayMinAvailBytes: number;
   todayAdjustCount: number;
   adjustCount: number;
+  week: MemoryDayStat[];
 }
 
 export interface ScanProgress {

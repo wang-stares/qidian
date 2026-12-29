@@ -451,6 +451,8 @@ pub fn sanitize_settings(settings: &mut Settings) {
         .last()
         .unwrap_or(&40);
     settings.memory_interval_sec = snap(settings.memory_interval_sec, &[15, 30, 60, 120, 300], 60);
+    settings.memory_scheduled_trim_min =
+        snap(settings.memory_scheduled_trim_min, &[0, 30, 60, 120, 240], 0);
     settings.hotkey_toggle = settings.hotkey_toggle.trim().to_string();
     if settings.hotkey_toggle.is_empty() || settings.hotkey_toggle.chars().count() > 64 {
         settings.hotkey_toggle = crate::models::DEFAULT_HOTKEY_TOGGLE.to_string();

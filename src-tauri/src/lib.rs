@@ -532,6 +532,7 @@ fn save_settings(
     refresh_tray_menu(&app);
     if MEMORY_ACTIVE.load(Ordering::SeqCst) {
         memory::apply_policy(&app, &settings, "设置变更");
+        memory::maybe_scheduled_trim(&app, &settings);
         ensure_memory_monitor(&app);
         wake_memory_monitor();
     }
@@ -562,6 +563,7 @@ fn reset_settings(
     refresh_tray_menu(&app);
     if MEMORY_ACTIVE.load(Ordering::SeqCst) {
         memory::apply_policy(&app, &settings, "恢复默认");
+        memory::maybe_scheduled_trim(&app, &settings);
         ensure_memory_monitor(&app);
         wake_memory_monitor();
     }
@@ -1263,6 +1265,24 @@ async fn memory_trim_app(
 }
 
 #[tauri::command]
+async fn memory_trim_selected(
+    state: State<'_, AppState>,
+    keys: Vec<String>,
+) -> Result<MemoryStatus, String> {
+    require_module(&state, "memory")?;
+    let settings = state
+        .settings
+        .lock()
+        .map(|settings| settings.clone())
+        .unwrap_or_default();
+    let mut keys = keys;
+    keys.truncate(64);
+    tauri::async_runtime::spawn_blocking(move || memory::trim_selected(&settings, &keys))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn memory_candidates(
     state: State<'_, AppState>,
 ) -> Result<MemoryCandidatePlan, String> {
@@ -1336,7 +1356,12 @@ fn ensure_memory_monitor(app: &tauri::AppHandle) {
             if settings.memory_mode != "custom" {
                 break;
             }
-            let interval = Duration::from_secs(u64::from(memory::effective_interval(&settings)));
+            let mut interval =
+                Duration::from_secs(u64::from(memory::effective_interval(&settings)));
+            // 开启定时释放时按不超过 30 秒的节奏唤醒，确保到点后及时执行。
+            if settings.memory_scheduled_trim_min > 0 {
+                interval = interval.min(Duration::from_secs(30));
+            }
             match receiver.recv_timeout(interval) {
                 Ok(()) => continue,
                 Err(RecvTimeoutError::Timeout) => {
@@ -1344,6 +1369,7 @@ fn ensure_memory_monitor(app: &tauri::AppHandle) {
                     if settings.memory_mode == "custom" {
                         memory::apply_policy(&app, &settings, "定时检查");
                         memory::maybe_idle_trim(&app, &settings);
+                        memory::maybe_scheduled_trim(&app, &settings);
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -1400,10 +1426,12 @@ fn spawn_memory_watcher(app: tauri::AppHandle) {
             if !MEMORY_ACTIVE.load(Ordering::SeqCst) {
                 break;
             }
-            // 空闲自动释放关闭时不需要 30 秒轮询，放宽到 5 分钟；
+            // 空闲 / 定时释放都关闭时不需要 30 秒轮询，放宽到 5 分钟；
             // 真正的内存压力仍由低 / 高内存通知立即唤醒，不依赖这个超时。
-            let idle_trim = settings_snapshot(&app).memory_idle_trim;
-            let wait_ms = if idle_trim { 30_000 } else { 300_000 };
+            let watch_settings = settings_snapshot(&app);
+            let periodic = watch_settings.memory_idle_trim
+                || watch_settings.memory_scheduled_trim_min > 0;
+            let wait_ms = if periodic { 30_000 } else { 300_000 };
             let result = unsafe { WaitForMultipleObjects(&handles, false, wait_ms) };
             let index = result.0;
             // 停止事件被触发：立即退出，不再空转。
@@ -1411,13 +1439,15 @@ fn spawn_memory_watcher(app: tauri::AppHandle) {
                 break;
             }
             if index > 2 {
-                // 超时也做一次空闲检查，不依赖内存通知；无操作时才会实际执行。
+                // 超时也做一次空闲 / 定时检查，不依赖内存通知；不满足条件时不会实际执行。
                 let settings = settings_snapshot(&app);
-                if idle_trim
-                    && MEMORY_ACTIVE.load(Ordering::SeqCst)
-                    && settings.memory_mode == "auto"
-                {
-                    memory::maybe_idle_trim(&app, &settings);
+                if MEMORY_ACTIVE.load(Ordering::SeqCst) && settings.memory_mode == "auto" {
+                    if settings.memory_idle_trim {
+                        memory::maybe_idle_trim(&app, &settings);
+                    }
+                    if settings.memory_scheduled_trim_min > 0 {
+                        memory::maybe_scheduled_trim(&app, &settings);
+                    }
                 }
                 continue;
             }
@@ -2241,6 +2271,7 @@ pub fn run() {
             memory_apply,
             memory_trim,
             memory_trim_app,
+            memory_trim_selected,
             memory_candidates,
             memory_purge_system,
             quit_app,

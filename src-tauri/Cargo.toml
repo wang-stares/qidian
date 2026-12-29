@@ -1,6 +1,6 @@
 [package]
 name = "qidian"
-version = "3.10.0"
+version = "3.11.0"
 description = "A quiet, lightweight app launcher for Windows"
 authors = ["QiDian"]
 edition = "2021"

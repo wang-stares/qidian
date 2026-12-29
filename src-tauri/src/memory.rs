@@ -29,10 +29,12 @@ static STATS: Mutex<PersistedStats> = Mutex::new(PersistedStats {
     released_bytes: 0,
     adjust_count: 0,
     today_at: 0,
+    today_key: String::new(),
     today_released_bytes: 0,
     today_peak_percent: 0,
     today_min_avail_bytes: 0,
     today_adjust_count: 0,
+    days: Vec::new(),
 });
 static STATS_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// 今日峰值 / 最低可用每分钟最多落盘一次，避免每次刷新都写文件。
@@ -45,6 +47,9 @@ static ENGINE: Mutex<EngineState> = Mutex::new(EngineState {
     last_switch_at: 0,
 });
 static LAST_TRIM: Mutex<Option<TrimReport>> = Mutex::new(None);
+/// 最近一次定时释放与当前生效的定时间隔（毫秒）；间隔变化时重置基线。
+static LAST_SCHEDULED_TRIM: AtomicU64 = AtomicU64::new(0);
+static SCHEDULED_INTERVAL_MS: AtomicU64 = AtomicU64::new(0);
 /// 每个应用名（小写、不含 .exe）的最近一次自动释放时间与回收率 EWMA。
 /// 进程数量通常只有几百，用 Vec 线性查找足够，且可在常量初始化。
 static TRIM_HISTORY: Mutex<Vec<(String, TrimRecord)>> = Mutex::new(Vec::new());
@@ -60,6 +65,35 @@ pub struct LastAction {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DailyMemoryRecord {
+    date: String,
+    #[serde(default)]
+    released_bytes: u64,
+    #[serde(default)]
+    adjust_count: u32,
+    #[serde(default)]
+    trim_count: u32,
+    #[serde(default)]
+    peak_percent: u32,
+    #[serde(default)]
+    min_avail_bytes: u64,
+}
+
+/// 返回给前端的单日内存统计（近 7 天）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDayStat {
+    pub date: String,
+    pub released_bytes: u64,
+    pub adjust_count: u32,
+    pub trim_count: u32,
+    pub peak_percent: u32,
+    pub min_avail_bytes: u64,
+    pub today: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PersistedStats {
     #[serde(default)]
     released_bytes: u64,
@@ -67,6 +101,8 @@ struct PersistedStats {
     adjust_count: u64,
     #[serde(default)]
     today_at: u64,
+    #[serde(default)]
+    today_key: String,
     #[serde(default)]
     today_released_bytes: u64,
     /// 今日内存使用率峰值与最低可用内存，用于「今日概览」。
@@ -76,6 +112,9 @@ struct PersistedStats {
     today_min_avail_bytes: u64,
     #[serde(default)]
     today_adjust_count: u64,
+    /// 近 7 天按本地日期聚合的历史统计。
+    #[serde(default)]
+    days: Vec<DailyMemoryRecord>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -178,6 +217,8 @@ pub struct MemoryStatus {
     pub trim_depth: String,
     pub predictive: bool,
     pub idle_trim: bool,
+    pub scheduled_trim_min: u32,
+    pub scheduled_trim_next_sec: u32,
     pub effective_interval_sec: u32,
     pub fullscreen_paused: bool,
     pub power_source: String,
@@ -220,6 +261,7 @@ pub struct MemoryStatus {
     pub today_min_avail_bytes: u64,
     pub today_adjust_count: u64,
     pub adjust_count: u64,
+    pub week: Vec<MemoryDayStat>,
 }
 
 struct EngineState {
@@ -280,16 +322,140 @@ struct PidTrimOutcome {
     failed: u32,
 }
 
+/// 本地日期键（YYYY-MM-DD）：用于今日统计跨天重置与近 7 天历史聚合。
+#[cfg(windows)]
+fn local_day_key(_now_ms: u64) -> String {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let time = unsafe { GetLocalTime() };
+    format!("{:04}-{:02}-{:02}", time.wYear, time.wMonth, time.wDay)
+}
+
+#[cfg(not(windows))]
+fn local_day_key(now_ms: u64) -> String {
+    format!("UTC-{}", now_ms / 86_400_000)
+}
+
+/// 同步今日字段到近 7 天历史；跨天时清零今日统计。
+fn sync_day_entry(stats: &mut PersistedStats, now: u64) {
+    let key = local_day_key(now);
+    if stats.today_key != key {
+        stats.today_key = key.clone();
+        stats.today_at = now;
+        stats.today_released_bytes = 0;
+        stats.today_peak_percent = 0;
+        stats.today_min_avail_bytes = 0;
+        stats.today_adjust_count = 0;
+    }
+    let released = stats.today_released_bytes;
+    let adjust = stats.today_adjust_count.min(u64::from(u32::MAX)) as u32;
+    let peak = stats.today_peak_percent;
+    let min_avail = stats.today_min_avail_bytes;
+    if let Some(day) = stats.days.iter_mut().find(|day| day.date == key) {
+        day.released_bytes = released;
+        day.adjust_count = adjust;
+        day.peak_percent = peak;
+        day.min_avail_bytes = min_avail;
+    } else {
+        stats.days.push(DailyMemoryRecord {
+            date: key,
+            released_bytes: released,
+            adjust_count: adjust,
+            trim_count: 0,
+            peak_percent: peak,
+            min_avail_bytes: min_avail,
+        });
+    }
+    stats.days.sort_by(|left, right| left.date.cmp(&right.date));
+    if stats.days.len() > 7 {
+        let drop = stats.days.len() - 7;
+        stats.days.drain(0..drop);
+    }
+}
+
+/// 记录一次实际执行的工作集释放次数（按本地日期聚合）。
+fn note_daily_trim(now: u64) {
+    let snapshot = if let Ok(mut stats) = STATS.lock() {
+        sync_day_entry(&mut stats, now);
+        let key = stats.today_key.clone();
+        if let Some(day) = stats.days.iter_mut().rev().find(|day| day.date == key) {
+            day.trim_count = day.trim_count.saturating_add(1);
+        }
+        Some(stats.clone())
+    } else {
+        None
+    };
+    if let Some(stats) = snapshot {
+        LAST_STATS_WRITE.store(now, Ordering::SeqCst);
+        write_stats(&stats);
+    }
+}
+
+/// 距离下一次定时释放的秒数；关闭或手动模式返回 0。
+fn scheduled_trim_next_sec(settings: &Settings, now: u64) -> u32 {
+    let minutes = settings.memory_scheduled_trim_min;
+    if minutes == 0 || settings.memory_mode == "manual" {
+        return 0;
+    }
+    let interval_ms = u64::from(minutes) * 60_000;
+    let last = LAST_SCHEDULED_TRIM.load(Ordering::SeqCst);
+    if last == 0 {
+        return minutes.saturating_mul(60);
+    }
+    let elapsed = now.saturating_sub(last);
+    ceil_secs(interval_ms.saturating_sub(elapsed))
+}
+
 /// 记录累计释放量与调节次数，数据写在应用数据目录，不联网。
 pub fn init(base: &Path) {
     let file = base.join("memory-stats.json");
     if let Ok(text) = fs::read_to_string(&file) {
-        if let Ok(stats) = serde_json::from_str::<PersistedStats>(&text) {
+        if let Ok(mut stats) = serde_json::from_str::<PersistedStats>(&text) {
+            let now = now_millis();
+            if stats.today_key.is_empty() {
+                stats.today_key = if stats.today_at > 0 {
+                    local_day_key(stats.today_at)
+                } else {
+                    local_day_key(now)
+                };
+            }
+            if let Some(day) = stats
+                .days
+                .iter()
+                .find(|day| day.date == stats.today_key)
+                .cloned()
+            {
+                stats.today_released_bytes = stats.today_released_bytes.max(day.released_bytes);
+                stats.today_adjust_count =
+                    stats.today_adjust_count.max(u64::from(day.adjust_count));
+                stats.today_peak_percent = stats.today_peak_percent.max(day.peak_percent);
+                if stats.today_min_avail_bytes == 0
+                    || (day.min_avail_bytes > 0
+                        && day.min_avail_bytes < stats.today_min_avail_bytes)
+                {
+                    stats.today_min_avail_bytes = day.min_avail_bytes;
+                }
+            } else {
+                stats.days.push(DailyMemoryRecord {
+                    date: stats.today_key.clone(),
+                    released_bytes: stats.today_released_bytes,
+                    adjust_count: stats.today_adjust_count.min(u64::from(u32::MAX)) as u32,
+                    trim_count: 0,
+                    peak_percent: stats.today_peak_percent,
+                    min_avail_bytes: stats.today_min_avail_bytes,
+                });
+            }
+            stats.days.sort_by(|left, right| left.date.cmp(&right.date));
+            if stats.days.len() > 7 {
+                let drop = stats.days.len() - 7;
+                stats.days.drain(0..drop);
+            }
             if let Ok(mut current) = STATS.lock() {
                 *current = stats;
             }
         }
     }
+    LAST_SCHEDULED_TRIM.store(0, Ordering::SeqCst);
+    SCHEDULED_INTERVAL_MS.store(0, Ordering::SeqCst);
     if let Ok(mut slot) = STATS_FILE.lock() {
         *slot = Some(file);
     }
@@ -478,6 +644,19 @@ fn build_status(settings: &Settings, assessment: &PressureAssessment) -> MemoryS
         Err(_) => (None, Vec::new()),
     };
     let last_trim = LAST_TRIM.lock().ok().and_then(|value| value.clone());
+    let week: Vec<MemoryDayStat> = stats
+        .days
+        .iter()
+        .map(|day| MemoryDayStat {
+            date: day.date.clone(),
+            released_bytes: day.released_bytes,
+            adjust_count: day.adjust_count,
+            trim_count: day.trim_count,
+            peak_percent: day.peak_percent,
+            min_avail_bytes: day.min_avail_bytes,
+            today: day.date == stats.today_key,
+        })
+        .collect();
     MemoryStatus {
         mode: settings.memory_mode.clone(),
         level: if LOW_ACTIVE.load(Ordering::SeqCst) {
@@ -491,6 +670,8 @@ fn build_status(settings: &Settings, assessment: &PressureAssessment) -> MemoryS
         trim_depth: normalize_depth(&settings.memory_trim_depth).to_string(),
         predictive: settings.memory_predictive,
         idle_trim: settings.memory_idle_trim,
+        scheduled_trim_min: settings.memory_scheduled_trim_min,
+        scheduled_trim_next_sec: scheduled_trim_next_sec(settings, now),
         effective_interval_sec: assessment.interval_sec,
         fullscreen_paused: settings.memory_pause_fullscreen && fullscreen_active(),
         power_source,
@@ -533,6 +714,7 @@ fn build_status(settings: &Settings, assessment: &PressureAssessment) -> MemoryS
         today_min_avail_bytes: today_min,
         today_adjust_count: today_adjust,
         adjust_count: stats.adjust_count,
+        week,
     }
 }
 
@@ -548,13 +730,11 @@ fn observe_today(assessment: &PressureAssessment, now: u64) -> (u32, u64, u64) {
     let used = assessment.used;
     let mut dirty = false;
     let mut values = (0, 0, 0);
+    let mut snapshot: Option<PersistedStats> = None;
     if let Ok(mut stats) = STATS.lock() {
-        if stats.today_at / 86_400_000 != now / 86_400_000 {
-            stats.today_at = now;
-            stats.today_released_bytes = 0;
-            stats.today_peak_percent = 0;
-            stats.today_min_avail_bytes = 0;
-            stats.today_adjust_count = 0;
+        let previous_key = stats.today_key.clone();
+        sync_day_entry(&mut stats, now);
+        if stats.today_key != previous_key {
             dirty = true;
         }
         if used > stats.today_peak_percent {
@@ -565,6 +745,7 @@ fn observe_today(assessment: &PressureAssessment, now: u64) -> (u32, u64, u64) {
             stats.today_min_avail_bytes = assessment.avail;
             dirty = true;
         }
+        sync_day_entry(&mut stats, now);
         values = (
             stats.today_peak_percent,
             stats.today_min_avail_bytes,
@@ -574,9 +755,12 @@ fn observe_today(assessment: &PressureAssessment, now: u64) -> (u32, u64, u64) {
             let last = LAST_STATS_WRITE.load(Ordering::SeqCst);
             if now.saturating_sub(last) >= STATS_WRITE_INTERVAL_MS {
                 LAST_STATS_WRITE.store(now, Ordering::SeqCst);
-                write_stats(&stats);
+                snapshot = Some(stats.clone());
             }
         }
+    }
+    if let Some(stats) = snapshot {
+        write_stats(&stats);
     }
     values
 }
@@ -1103,6 +1287,9 @@ pub fn purge_system(base: &Path) -> Result<u64, String> {
     #[cfg(windows)]
     {
         let freed = purge_system_windows()?;
+        if freed > 0 {
+            note_daily_trim(now_millis());
+        }
         record(
             "系统缓存清理",
             freed,
@@ -1160,6 +1347,50 @@ pub fn maybe_idle_trim(app: &tauri::AppHandle, settings: &Settings) {
     }
 }
 
+/// 定时释放：按设置的间隔执行一次工作集释放，遵循当前释放范围、力度、保护名单与全屏避让。
+/// 间隔变更时重置基线，确保开启后等待一个完整周期再首次执行。
+pub fn maybe_scheduled_trim(app: &tauri::AppHandle, settings: &Settings) {
+    if settings.memory_mode == "manual" || settings.memory_scheduled_trim_min == 0 {
+        // 关闭或切到手动模式时重置基线，重新开启后等待完整周期再执行。
+        SCHEDULED_INTERVAL_MS.store(0, Ordering::SeqCst);
+        return;
+    }
+    // 窗口隐藏时由 on_hidden 统一释放，避免重复执行。
+    if window_hidden(app) {
+        return;
+    }
+    if settings.memory_pause_fullscreen && fullscreen_active() {
+        return;
+    }
+    let now = now_millis();
+    let interval_ms = u64::from(settings.memory_scheduled_trim_min) * 60_000;
+    let previous = SCHEDULED_INTERVAL_MS.swap(interval_ms, Ordering::SeqCst);
+    if previous != interval_ms {
+        LAST_SCHEDULED_TRIM.store(now, Ordering::SeqCst);
+        return;
+    }
+    let last = LAST_SCHEDULED_TRIM.load(Ordering::SeqCst);
+    if last == 0 {
+        LAST_SCHEDULED_TRIM.store(now, Ordering::SeqCst);
+        return;
+    }
+    if now.saturating_sub(last) < interval_ms {
+        return;
+    }
+    LAST_SCHEDULED_TRIM.store(now, Ordering::SeqCst);
+    let assessment = observe(settings, now);
+    let outcome = trim_by_scope(settings, "定时释放");
+    if outcome.freed > 0 {
+        let detail = action_detail(&assessment, outcome.freed);
+        record(
+            "定时释放",
+            outcome.freed,
+            LOW_ACTIVE.load(Ordering::SeqCst),
+            &detail,
+        );
+    }
+}
+
 fn apply_level(app: &tauri::AppHandle, low: bool) {
     if let Some(window) = app.get_webview_window("main") {
         let hidden = !window.is_visible().unwrap_or(false);
@@ -1184,17 +1415,12 @@ fn record(reason: &str, released: u64, low: bool, detail: &str) {
         history.truncate(HISTORY_LIMIT);
     }
     let stats = if let Ok(mut stats) = STATS.lock() {
+        sync_day_entry(&mut stats, now);
         stats.released_bytes = stats.released_bytes.saturating_add(released);
         stats.adjust_count = stats.adjust_count.saturating_add(1);
-        if stats.today_at / 86_400_000 != now / 86_400_000 {
-            stats.today_at = now;
-            stats.today_released_bytes = 0;
-            stats.today_peak_percent = 0;
-            stats.today_min_avail_bytes = 0;
-            stats.today_adjust_count = 0;
-        }
         stats.today_released_bytes = stats.today_released_bytes.saturating_add(released);
         stats.today_adjust_count = stats.today_adjust_count.saturating_add(1);
+        sync_day_entry(&mut stats, now);
         Some(stats.clone())
     } else {
         None
@@ -1496,6 +1722,9 @@ fn trim_by_scope(settings: &Settings, source: &str) -> TrimOutcome {
         }
     };
     let freed = report.reclaimed_bytes;
+    if freed > 0 || report.trimmed_apps > 0 {
+        note_daily_trim(report.at);
+    }
     crate::processes::invalidate_cache();
     if let Ok(mut slot) = LAST_TRIM.lock() {
         *slot = Some(report);
@@ -1796,6 +2025,9 @@ pub fn trim_app(settings: &Settings, label: &str, pids: &[u32]) -> MemoryStatus 
             update_trim_record(key, now, observed);
         }
     }
+    if outcome.trimmed > 0 {
+        note_daily_trim(now);
+    }
     let depth = normalize_depth(&settings.memory_trim_depth).to_string();
     let report = TrimReport {
         at: now,
@@ -1845,6 +2077,111 @@ pub fn trim_app(settings: &Settings, label: &str, pids: &[u32]) -> MemoryStatus 
     record(
         &format!("释放 {label}"),
         freed,
+        LOW_ACTIVE.load(Ordering::SeqCst),
+        &detail,
+    );
+    build_status(settings, &assessment)
+}
+
+/// 手动释放用户勾选的多个应用：只收缩工作集，不结束进程；保护名单内的应用会被跳过。
+pub fn trim_selected(settings: &Settings, keys: &[String]) -> MemoryStatus {
+    let started = Instant::now();
+    let now = now_millis();
+    let total = system_memory().total;
+    let depth = normalize_depth(&settings.memory_trim_depth).to_string();
+    let (mut candidates, profile) = build_candidates(settings, total);
+    let wanted: Vec<String> = keys
+        .iter()
+        .map(|key| normalized_key(key))
+        .filter(|key| !key.is_empty())
+        .collect();
+    let mut items = Vec::new();
+    let mut system_bytes = 0u64;
+    let mut selected_apps = 0u32;
+    let mut skipped_protected = 0u32;
+    let mut trimmed_apps = 0u32;
+    let mut trimmed_processes = 0u32;
+    let mut failed_processes = 0u32;
+
+    for candidate in candidates.iter_mut() {
+        if !wanted.iter().any(|key| key == &candidate.key) {
+            continue;
+        }
+        if candidate.protected {
+            skipped_protected = skipped_protected.saturating_add(1);
+            continue;
+        }
+        selected_apps = selected_apps.saturating_add(1);
+        let outcome = trim_pids_detail(&candidate.pids);
+        let freed = outcome.before.saturating_sub(outcome.after);
+        system_bytes = system_bytes.saturating_add(freed);
+        trimmed_processes = trimmed_processes.saturating_add(outcome.trimmed);
+        failed_processes = failed_processes.saturating_add(outcome.failed);
+        if outcome.trimmed > 0 {
+            trimmed_apps = trimmed_apps.saturating_add(1);
+            let observed = if outcome.before > 0 {
+                Some(freed as f64 / outcome.before as f64)
+            } else {
+                None
+            };
+            update_trim_record(&candidate.key, now, observed);
+        } else {
+            update_trim_record(&candidate.key, now, None);
+        }
+        if outcome.before > 0 {
+            items.push(TrimItem {
+                app: candidate.key.clone(),
+                processes: outcome.trimmed,
+                before_bytes: outcome.before,
+                after_bytes: outcome.after,
+                freed_bytes: freed,
+                priority: candidate.priority,
+            });
+        }
+    }
+    items.sort_by(|left, right| right.priority.cmp(&left.priority));
+
+    let report = TrimReport {
+        at: now,
+        scope: "selected".to_string(),
+        source: "手动选择".to_string(),
+        depth,
+        self_bytes: 0,
+        system_bytes,
+        reclaimed_bytes: system_bytes,
+        expected_bytes: 0,
+        scanned_apps: candidates.len() as u32,
+        eligible_apps: selected_apps,
+        skipped_protected,
+        skipped_cooldown: 0,
+        skipped_small: 0,
+        selected_apps,
+        trimmed_apps,
+        trimmed_processes,
+        failed_processes,
+        budget_apps: profile.max_apps,
+        target_bytes: profile.target_bytes,
+        duration_ms: duration_ms(started.elapsed()),
+        limited_reason: None,
+        items,
+    };
+    if system_bytes > 0 || trimmed_apps > 0 {
+        note_daily_trim(now);
+    }
+    crate::processes::invalidate_cache();
+    if let Ok(mut slot) = LAST_TRIM.lock() {
+        *slot = Some(report);
+    }
+    let assessment = observe(settings, now);
+    let detail = format!(
+        "手动选择 {} 个应用 · 收缩 {} 个进程 · 释放 {}",
+        selected_apps,
+        trimmed_processes,
+        format_bytes_short(system_bytes)
+    );
+    record(
+        "释放所选应用",
+        system_bytes,
         LOW_ACTIVE.load(Ordering::SeqCst),
         &detail,
     );

@@ -6,6 +6,7 @@ import type {
   HotkeyStatus,
   MemoryCandidate,
   MemoryCandidatePlan,
+  MemoryDayStat,
   MemoryLastAction,
   MemoryPolicyDecision,
   MemoryPressureComponents,
@@ -854,9 +855,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "memory",
     name: "内存管理",
-    version: "1.4.0",
-    description: "综合阈值位置、绝对使用率、可用安全余量、提交内存与增长趋势计算内存压力指数，按 60 秒线性回归预测提前降档；支持自适应检查间隔与指数退避冷却、按规模/回收率/新鲜度评分的候选优先级、温和/均衡/深度释放力度与预算控制、逐次释放报告，以及管理员级系统缓存与待机列表清理。",
-    features: ["自动识别内存", "智能阈值", "多因子压力指数", "趋势预测", "自适应间隔", "自适应冷却", "工作集释放", "候选优先级评分", "释放力度", "释放预算与冷却", "释放报告", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "提交内存", "提交压力", "采样趋势", "隐藏挂起", "调节记录"],
+    version: "2.0.0",
+    description: "综合阈值位置、绝对使用率、可用安全余量、提交内存与增长趋势计算内存压力指数，按 60 秒线性回归预测提前降档；支持定时自动释放、近 7 天历史统计、候选应用多选批量释放、进程级展开与单进程释放、保护名单搜索、自适应检查间隔与指数退避冷却、按规模/回收率/新鲜度评分的候选优先级、温和/均衡/深度释放力度与预算控制、逐次释放报告，以及管理员级系统缓存与待机列表清理。",
+    features: ["自动识别内存", "智能阈值", "多因子压力指数", "趋势预测", "自适应间隔", "自适应冷却", "工作集释放", "候选优先级评分", "释放力度", "释放预算与冷却", "释放报告", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "定时释放", "近 7 天历史", "候选多选释放", "进程级释放", "保护名单搜索", "提交内存", "提交压力", "采样趋势", "隐藏挂起", "调节记录"],
     sizeBytes: 1024,
     dependencies: [],
     permissions: ["常驻后台线程", "需要管理员权限", "修改进程工作集", "调整 WebView2 内存档位", "清理系统缓存"],
@@ -2130,7 +2131,35 @@ let mockMemoryAdjustCount = 7;
 let mockSeries: MemorySeriesPoint[] = [];
 let mockDecision: MemoryPolicyDecision | null = null;
 let mockLastTrim: MemoryTrimReport | null = null;
+let mockMemoryWeek: MemoryDayStat[] = [];
 const mockTrimHistory = new Map<string, { lastAt: number; yield: number }>();
+
+function mockLocalDayKey(at: number): string {
+  const date = new Date(at);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function mockEnsureWeek(now: number): MemoryDayStat[] {
+  if (!mockMemoryWeek.length) {
+    const releases = [420, 760, 0, 980, 310, 640, 0];
+    const peaks = [76, 82, 71, 88, 79, 84, 72];
+    const trims = [2, 4, 0, 6, 1, 3, 0];
+    for (let index = 0; index < 7; index += 1) {
+      const at = now - (6 - index) * 86_400_000;
+      mockMemoryWeek.push({
+        date: mockLocalDayKey(at),
+        releasedBytes: Math.round(releases[index] * MOCK_MB),
+        adjustCount: trims[index] + (index % 2),
+        trimCount: trims[index],
+        peakPercent: peaks[index],
+        minAvailBytes: Math.round(MOCK_TOTAL_MEMORY * (0.12 + index * 0.01)),
+        today: index === 6,
+      });
+    }
+  }
+  return mockMemoryWeek;
+}
 
 function mockNormalizeKey(raw: string): string {
   return raw.trim().replace(/\.exe$/i, "").toLowerCase();
@@ -2144,6 +2173,11 @@ function mockMemorySettings(): Settings {
     const merged = { ...cloneSettings(DEFAULT_SETTINGS), ...incoming };
     if (!["gentle", "balanced", "deep"].includes(merged.memoryTrimDepth)) {
       merged.memoryTrimDepth = "balanced";
+    }
+    if (![0, 30, 60, 120, 240].includes(Number(merged.memoryScheduledTrimMin))) {
+      merged.memoryScheduledTrimMin = 0;
+    } else {
+      merged.memoryScheduledTrimMin = Number(merged.memoryScheduledTrimMin);
     }
     merged.memorySkipApps = Array.isArray(merged.memorySkipApps)
       ? [...new Set(merged.memorySkipApps.map((item) => mockNormalizeKey(String(item))).filter(Boolean))]
@@ -2383,6 +2417,11 @@ export function mockMemoryStatus(): MemoryStatus {
     trimDepth: depth,
     predictive: settings.memoryPredictive,
     idleTrim: settings.memoryIdleTrim,
+    scheduledTrimMin: settings.memoryScheduledTrimMin,
+    scheduledTrimNextSec:
+      settings.memoryMode === "manual" || settings.memoryScheduledTrimMin === 0
+        ? 0
+        : settings.memoryScheduledTrimMin * 60,
     effectiveIntervalSec: mockAdaptiveInterval(settings, evaluated, trend),
     fullscreenPaused: false,
     powerSource: "ac",
@@ -2425,6 +2464,17 @@ export function mockMemoryStatus(): MemoryStatus {
     todayMinAvailBytes: Math.round(mockAvailMemory * 0.72),
     todayAdjustCount: mockMemoryAdjustCount,
     adjustCount: mockMemoryAdjustCount,
+    week: mockEnsureWeek(now).map((day) =>
+      day.today
+        ? {
+            ...day,
+            releasedBytes: mockMemoryTodayReleased,
+            adjustCount: mockMemoryAdjustCount,
+            peakPercent: Math.max(used, 82),
+            minAvailBytes: Math.round(mockAvailMemory * 0.72),
+          }
+        : { ...day },
+    ),
   };
 }
 
@@ -2815,6 +2865,92 @@ export function mockMemoryTrimApp(name: string, pids: number[]): MemoryStatus {
     mockMemoryLow ? "low" : "normal",
     freed,
     `收缩 ${pids.length} 个进程的工作集，应用不会退出`,
+  );
+  return mockMemoryStatus();
+}
+
+/** 预览环境：按候选 key 批量释放所选应用。 */
+export function mockMemoryTrimSelected(keys: string[]): MemoryStatus {
+  const settings = mockMemorySettings();
+  const now = Date.now();
+  const started = performance.now();
+  const plan = mockBuildPlan(settings);
+  const wanted = new Set(keys.map((key) => mockNormalizeKey(key)).filter(Boolean));
+  const picked = plan.candidates.filter(
+    (candidate) => wanted.has(candidate.key) && !candidate.protected,
+  );
+  const items: MemoryTrimItem[] = [];
+  let systemBytes = 0;
+  let trimmedProcesses = 0;
+  let trimmedApps = 0;
+  for (const candidate of picked) {
+    const ratio = mockClamp(candidate.predictedYieldPercent / 100, 0.05, 0.85);
+    const freed = Math.round(candidate.workingSetBytes * ratio);
+    const remaining = Math.max(0, candidate.workingSetBytes - freed);
+    const perProcessRatio =
+      candidate.workingSetBytes > 0 ? remaining / candidate.workingSetBytes : 1;
+    for (const process of mockProcesses) {
+      if (candidate.pids.includes(process.pid)) {
+        process.memoryBytes = Math.round(process.memoryBytes * perProcessRatio);
+      }
+    }
+    systemBytes += freed;
+    trimmedProcesses += candidate.processes;
+    trimmedApps += 1;
+    const record = mockTrimHistory.get(candidate.key);
+    const prior = record?.yield ?? 0.45;
+    mockTrimHistory.set(candidate.key, {
+      lastAt: now,
+      yield: mockClamp(prior * 0.6 + ratio * 0.4, 0.08, 0.85),
+    });
+    items.push({
+      app: candidate.key,
+      processes: candidate.processes,
+      beforeBytes: candidate.workingSetBytes,
+      afterBytes: remaining,
+      freedBytes: freed,
+      priority: candidate.priority,
+    });
+  }
+  if (systemBytes > 0) {
+    mockAvailMemory = Math.min(MOCK_TOTAL_MEMORY, mockAvailMemory + systemBytes);
+  }
+  const depth: MemoryTrimDepth = ["gentle", "balanced", "deep"].includes(settings.memoryTrimDepth)
+    ? settings.memoryTrimDepth
+    : "balanced";
+  mockLastTrim = {
+    at: now,
+    scope: "selected",
+    source: "手动选择",
+    depth,
+    selfBytes: 0,
+    systemBytes,
+    reclaimedBytes: systemBytes,
+    expectedBytes: 0,
+    scannedApps: plan.candidates.length,
+    eligibleApps: picked.length,
+    skippedProtected: plan.candidates.filter(
+      (candidate) => wanted.has(candidate.key) && candidate.protected,
+    ).length,
+    skippedCooldown: 0,
+    skippedSmall: 0,
+    selectedApps: picked.length,
+    trimmedApps,
+    trimmedProcesses,
+    failedProcesses: 0,
+    budgetApps: plan.profile.maxApps,
+    targetBytes: plan.profile.targetBytes,
+    durationMs: Math.max(1, Math.round(performance.now() - started)),
+    limitedReason: null,
+    items,
+  };
+  pushMockMemoryAction(
+    "释放所选应用",
+    mockMemoryLow ? "low" : "normal",
+    systemBytes,
+    `手动选择 ${picked.length} 个应用 · 收缩 ${trimmedProcesses} 个进程 · 释放 ${Math.round(
+      systemBytes / MOCK_MB,
+    )} MB`,
   );
   return mockMemoryStatus();
 }

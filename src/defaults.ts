@@ -161,6 +161,7 @@ export const DEFAULT_SETTINGS: Settings = {
   memoryPauseFullscreen: true,
   memoryPowerAware: true,
   memorySkipApps: [],
+  memoryScheduledTrimMin: 0,
   hotkeyToggle: "Ctrl+Alt+Q",
   appHotkeys: {},
   doubleCtrlEnabled: false,

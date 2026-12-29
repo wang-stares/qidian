@@ -156,6 +156,11 @@ function normalizeSettings(raw: unknown): Settings {
           ),
         ]
       : [],
+    memoryScheduledTrimMin: [0, 30, 60, 120, 240].includes(
+      Number(incoming.memoryScheduledTrimMin),
+    )
+      ? Number(incoming.memoryScheduledTrimMin)
+      : DEFAULT_SETTINGS.memoryScheduledTrimMin,
     customPalette:
       incoming.customPalette && typeof incoming.customPalette === "object"
         ? { ...DEFAULT_SETTINGS.customPalette, ...incoming.customPalette }
@@ -610,6 +615,12 @@ const mockBridge = {
     return mockMemoryTrimApp(name, pids);
   },
 
+  async memoryTrimSelected(keys: string[]): Promise<MemoryStatus> {
+    const { mockMemoryTrimSelected } = await mockModule();
+    await sleep(240);
+    return mockMemoryTrimSelected(keys);
+  },
+
   async memoryCandidates(): Promise<MemoryCandidatePlan> {
     const { mockMemoryCandidates } = await mockModule();
     await sleep(160);
@@ -1000,6 +1011,10 @@ const tauriBridge = {
 
   memoryTrimApp(name: string, pids: number[]): Promise<MemoryStatus> {
     return tauriInvoke<MemoryStatus>("memory_trim_app", { name, pids });
+  },
+
+  memoryTrimSelected(keys: string[]): Promise<MemoryStatus> {
+    return tauriInvoke<MemoryStatus>("memory_trim_selected", { keys });
   },
 
   memoryCandidates(): Promise<MemoryCandidatePlan> {

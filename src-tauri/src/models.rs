@@ -336,6 +336,8 @@ pub struct Settings {
     pub memory_power_aware: bool,
     /// 「全部应用」释放工作集时跳过的应用（进程名小写，不含 .exe）。
     pub memory_skip_apps: Vec<String>,
+    /// 定时自动释放工作集的间隔（分钟），0 表示关闭。
+    pub memory_scheduled_trim_min: u32,
     pub hotkey_toggle: String,
     pub app_hotkeys: HashMap<String, String>,
     /// 是否启用「双击 Ctrl 唤出窗口」的低级键盘钩子。
@@ -415,6 +417,7 @@ impl Default for Settings {
             memory_pause_fullscreen: true,
             memory_power_aware: true,
             memory_skip_apps: Vec::new(),
+            memory_scheduled_trim_min: 0,
             hotkey_toggle: DEFAULT_HOTKEY_TOGGLE.to_string(),
             app_hotkeys: HashMap::new(),
             double_ctrl_enabled: false,
