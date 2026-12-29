@@ -3,8 +3,13 @@ import type {
   Bootstrap,
   BrokenShortcut,
   CleanupApp,
+  CleanupAppDetail,
+  CleanupAppMeasure,
   CleanupDeleteReport,
+  CleanupRegistryDeleteReport,
+  CleanupRegistryOrphan,
   CleanupScan,
+  CleanupUninstallRecord,
   CreateShortcutSpec,
   CustomTheme,
   DiagReport,
@@ -365,6 +370,54 @@ const mockBridge = {
     await sleep(1200);
     const { mockCleanupUninstall } = await mockModule();
     return mockCleanupUninstall(id, removeLeftovers);
+  },
+
+  async cleanupAppDetail(id: string): Promise<CleanupAppDetail> {
+    await sleep(320);
+    const { mockCleanupAppDetail } = await mockModule();
+    return mockCleanupAppDetail(id);
+  },
+
+  async cleanupMeasureApps(ids: string[]): Promise<CleanupAppMeasure[]> {
+    await sleep(500);
+    const { mockCleanupMeasureApps } = await mockModule();
+    return mockCleanupMeasureApps(ids);
+  },
+
+  async cleanupSetIgnored(path: string, ignored: boolean): Promise<string[]> {
+    await sleep(140);
+    const { mockCleanupSetIgnored } = await mockModule();
+    return mockCleanupSetIgnored(path, ignored);
+  },
+
+  async cleanupScanRegistry(): Promise<CleanupRegistryOrphan[]> {
+    await sleep(420);
+    const { mockCleanupScanRegistry } = await mockModule();
+    return mockCleanupScanRegistry();
+  },
+
+  async cleanupDeleteRegistry(ids: string[]): Promise<CleanupRegistryDeleteReport> {
+    await sleep(380);
+    const { mockCleanupDeleteRegistry } = await mockModule();
+    return mockCleanupDeleteRegistry(ids);
+  },
+
+  async cleanupHistory(): Promise<CleanupUninstallRecord[]> {
+    await sleep(160);
+    const { mockCleanupHistory } = await mockModule();
+    return mockCleanupHistory();
+  },
+
+  async cleanupClearHistory(): Promise<void> {
+    await sleep(120);
+    const { mockCleanupClearHistory } = await mockModule();
+    mockCleanupClearHistory();
+  },
+
+  async cleanupExportApps(): Promise<string> {
+    await sleep(260);
+    const { mockCleanupExportApps } = await mockModule();
+    return mockCleanupExportApps();
   },
 
   async saveSettings(settings: Settings): Promise<void> {
@@ -843,6 +896,38 @@ const tauriBridge = {
 
   cleanupUninstall(id: string, removeLeftovers: boolean): Promise<UninstallReport> {
     return tauriInvoke<UninstallReport>("cleanup_uninstall", { id, removeLeftovers });
+  },
+
+  cleanupAppDetail(id: string): Promise<CleanupAppDetail> {
+    return tauriInvoke<CleanupAppDetail>("cleanup_app_detail", { id });
+  },
+
+  cleanupMeasureApps(ids: string[]): Promise<CleanupAppMeasure[]> {
+    return tauriInvoke<CleanupAppMeasure[]>("cleanup_measure_apps", { ids });
+  },
+
+  cleanupSetIgnored(path: string, ignored: boolean): Promise<string[]> {
+    return tauriInvoke<string[]>("cleanup_set_ignored", { path, ignored });
+  },
+
+  cleanupScanRegistry(): Promise<CleanupRegistryOrphan[]> {
+    return tauriInvoke<CleanupRegistryOrphan[]>("cleanup_scan_registry");
+  },
+
+  cleanupDeleteRegistry(ids: string[]): Promise<CleanupRegistryDeleteReport> {
+    return tauriInvoke<CleanupRegistryDeleteReport>("cleanup_delete_registry", { ids });
+  },
+
+  cleanupHistory(): Promise<CleanupUninstallRecord[]> {
+    return tauriInvoke<CleanupUninstallRecord[]>("cleanup_history");
+  },
+
+  cleanupClearHistory(): Promise<void> {
+    return tauriInvoke<void>("cleanup_clear_history");
+  },
+
+  cleanupExportApps(): Promise<string> {
+    return tauriInvoke<string>("cleanup_export_apps");
   },
 
   saveSettings(settings: Settings): Promise<void> {

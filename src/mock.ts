@@ -36,9 +36,14 @@ import type {
   StartupItem,
   StartupScan,
   CleanupApp,
+  CleanupAppDetail,
+  CleanupAppMeasure,
   CleanupCandidate,
   CleanupDeleteReport,
+  CleanupRegistryDeleteReport,
+  CleanupRegistryOrphan,
   CleanupScan,
+  CleanupUninstallRecord,
   DiagReport,
   DiskUsageScan,
   DnsStatus,
@@ -448,6 +453,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     iconPath: null,
     quiet: true,
     uninstallable: true,
+    installDate: "20240318",
   },
   {
     id: "cleanup-app-wechat",
@@ -460,6 +466,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     iconPath: null,
     quiet: false,
     uninstallable: true,
+    installDate: "20231102",
   },
   {
     id: "cleanup-app-spotify",
@@ -472,6 +479,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     iconPath: null,
     quiet: true,
     uninstallable: true,
+    installDate: "20240527",
   },
   {
     id: "cleanup-app-oldgame",
@@ -484,6 +492,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     iconPath: null,
     quiet: true,
     uninstallable: true,
+    installDate: "20220709",
   },
   {
     id: "cleanup-app-legacytool",
@@ -496,6 +505,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     iconPath: null,
     quiet: false,
     uninstallable: true,
+    installDate: "20210615",
   },
   {
     id: "cleanup-app-oldplayer",
@@ -508,6 +518,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     iconPath: null,
     quiet: true,
     uninstallable: true,
+    installDate: "20230411",
   },
   {
     id: "cleanup-app-portabletool",
@@ -520,11 +531,45 @@ let mockCleanupAppsList: CleanupApp[] = [
     iconPath: null,
     quiet: false,
     uninstallable: false,
+    installDate: null,
   },
 ];
 
 export function mockCleanupApps(): CleanupApp[] {
   return mockCleanupAppsList.map((item) => ({ ...item }));
+}
+
+let mockCleanupHistoryList: CleanupUninstallRecord[] = [
+  {
+    at: Date.now() - 5 * 86_400_000,
+    appName: "OldChat",
+    freedBytes: Math.round(158 * 1024 ** 2),
+    files: 322,
+    removedDirs: 1,
+    registryRemoved: true,
+    exitCode: 0,
+    timedOut: false,
+    ok: true,
+  },
+  {
+    at: Date.now() - 19 * 86_400_000,
+    appName: "NoteTaker",
+    freedBytes: Math.round(486 * 1024 ** 2),
+    files: 96,
+    removedDirs: 1,
+    registryRemoved: true,
+    exitCode: 0,
+    timedOut: false,
+    ok: true,
+  },
+];
+
+export function mockCleanupHistory(): CleanupUninstallRecord[] {
+  return mockCleanupHistoryList.map((item) => ({ ...item }));
+}
+
+export function mockCleanupClearHistory(): void {
+  mockCleanupHistoryList = [];
 }
 
 export function mockCleanupUninstall(id: string, removeLeftovers: boolean): UninstallReport {
@@ -542,13 +587,87 @@ export function mockCleanupUninstall(id: string, removeLeftovers: boolean): Unin
     errors: [],
     locked: [],
   };
-  if (!removeLeftovers) return report;
-  if (app.installLocation) {
+  if (removeLeftovers && app.installLocation) {
     report.removedDirs.push(app.installLocation);
     report.freedBytes = app.sizeBytes;
     report.files = Math.max(1, Math.round(app.sizeBytes / (3 * 1024 ** 2)));
   }
+  mockCleanupHistoryList = [
+    {
+      at: Date.now(),
+      appName: app.name,
+      freedBytes: report.freedBytes,
+      files: report.files,
+      removedDirs: report.removedDirs.length,
+      registryRemoved: report.registryRemoved,
+      exitCode: report.exitCode,
+      timedOut: false,
+      ok: true,
+    },
+    ...mockCleanupHistoryList,
+  ].slice(0, 40);
   return report;
+}
+
+export function mockCleanupAppDetail(id: string): CleanupAppDetail {
+  const app = mockCleanupAppsList.find((item) => item.id === id);
+  if (!app) throw new Error("应用不存在或已经被卸载");
+  const folderSize = app.sizeBytes;
+  const dataDirs = app.uninstallable
+    ? [
+        {
+          path: `C:\\Users\\you\\AppData\\Roaming\\${app.name.replace(/\s+/g, "")}`,
+          sizeBytes: Math.round(folderSize * 0.12),
+          files: Math.max(12, Math.round(folderSize / (6 * 1024 ** 2))),
+        },
+        {
+          path: `C:\\Users\\you\\AppData\\Local\\${app.name.replace(/\s+/g, "")}`,
+          sizeBytes: Math.round(folderSize * 0.08),
+          files: Math.max(8, Math.round(folderSize / (9 * 1024 ** 2))),
+        },
+      ]
+    : [];
+  return {
+    id: app.id,
+    name: app.name,
+    publisher: app.publisher,
+    version: app.version,
+    scope: app.scope || "便携版",
+    installLocation: app.installLocation,
+    installDate: app.installDate,
+    folderSize,
+    folderFiles: Math.max(1, Math.round(folderSize / (3 * 1024 ** 2))),
+    folderModified: Date.now() - 12 * 86_400_000,
+    dataDirs,
+    registryKey: `HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${app.name}`,
+    uninstallCommand: app.uninstallable
+      ? `"${app.installLocation}\\unins000.exe"`
+      : null,
+    quietCommand: app.quiet ? `"${app.installLocation}\\unins000.exe" /VERYSILENT` : null,
+    uninstallable: app.uninstallable,
+  };
+}
+
+export function mockCleanupMeasureApps(ids: string[]): CleanupAppMeasure[] {
+  return mockCleanupAppsList
+    .filter((item) => ids.length === 0 || ids.includes(item.id))
+    .map((item) => ({
+      id: item.id,
+      sizeBytes: item.sizeBytes > 0 ? Math.round(item.sizeBytes * 1.04) : 0,
+      files: Math.max(1, Math.round(item.sizeBytes / (2.6 * 1024 ** 2))),
+    }));
+}
+
+let mockCleanupIgnored: string[] = [];
+
+export function mockCleanupSetIgnored(path: string, ignored: boolean): string[] {
+  const key = path.replace(/[\\/]+$/, "").toLowerCase();
+  if (ignored) {
+    if (!mockCleanupIgnored.includes(key)) mockCleanupIgnored.push(key);
+  } else {
+    mockCleanupIgnored = mockCleanupIgnored.filter((item) => item !== key);
+  }
+  return [...mockCleanupIgnored];
 }
 
 let mockCleanupCandidates: CleanupCandidate[] = [
@@ -562,6 +681,7 @@ let mockCleanupCandidates: CleanupCandidate[] = [
     files: 812,
     lastModified: Date.now() - 124 * 86_400_000,
     referenced: false,
+    ignored: false,
   },
   {
     id: "cleanup-chrome-installed",
@@ -573,6 +693,7 @@ let mockCleanupCandidates: CleanupCandidate[] = [
     files: 486,
     lastModified: Date.now() - 2 * 86_400_000,
     referenced: true,
+    ignored: false,
   },
   {
     id: "cleanup-pixelworks",
@@ -584,6 +705,7 @@ let mockCleanupCandidates: CleanupCandidate[] = [
     files: 2314,
     lastModified: Date.now() - 301 * 86_400_000,
     referenced: false,
+    ignored: false,
   },
   {
     id: "cleanup-notetaker",
@@ -595,6 +717,7 @@ let mockCleanupCandidates: CleanupCandidate[] = [
     files: 96,
     lastModified: Date.now() - 48 * 86_400_000,
     referenced: false,
+    ignored: false,
   },
   {
     id: "cleanup-retroplayer",
@@ -606,6 +729,7 @@ let mockCleanupCandidates: CleanupCandidate[] = [
     files: 54,
     lastModified: Date.now() - 17 * 86_400_000,
     referenced: false,
+    ignored: false,
   },
   {
     id: "cleanup-wechat-data",
@@ -617,6 +741,7 @@ let mockCleanupCandidates: CleanupCandidate[] = [
     files: 12890,
     lastModified: Date.now() - 86_400_000,
     referenced: true,
+    ignored: false,
   },
   {
     id: "cleanup-code-data",
@@ -628,6 +753,7 @@ let mockCleanupCandidates: CleanupCandidate[] = [
     files: 4321,
     lastModified: Date.now() - 3 * 86_400_000,
     referenced: true,
+    ignored: false,
   },
   {
     id: "cleanup-oldchat-data",
@@ -639,11 +765,16 @@ let mockCleanupCandidates: CleanupCandidate[] = [
     files: 322,
     lastModified: Date.now() - 210 * 86_400_000,
     referenced: false,
+    ignored: false,
   },
 ];
 
 export function mockCleanupScan(): CleanupScan {
-  const candidates = mockCleanupCandidates.map((item) => ({ ...item }));
+  const ignored = new Set(mockCleanupIgnored);
+  const candidates = mockCleanupCandidates.map((item) => ({
+    ...item,
+    ignored: ignored.has(item.path.replace(/[\\/]+$/, "").toLowerCase()),
+  }));
   return {
     candidates,
     references: 1284,
@@ -656,10 +787,72 @@ export function mockCleanupScan(): CleanupScan {
       "C:\\Users\\you\\AppData\\Roaming",
     ],
     scannedDirs: 128,
-    suspects: candidates.filter((item) => !item.referenced).length,
+    suspects: candidates.filter((item) => !item.referenced && !item.ignored).length,
+    ignoredCount: candidates.filter((item) => item.ignored).length,
     totalBytes: candidates.reduce((sum, item) => sum + item.sizeBytes, 0),
     advancedOk: true,
   };
+}
+
+let mockCleanupRegistryOrphans: CleanupRegistryOrphan[] = [
+  {
+    id: "cleanup-orphan-oldchat",
+    name: "OldChat",
+    publisher: "OldChat Labs",
+    version: "1.2.0",
+    keyPath:
+      "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OldChat",
+    scope: "所有用户",
+    installLocation: "C:\\Program Files (x86)\\OldChat",
+    reason: "卸载程序与安装目录均已不存在",
+  },
+  {
+    id: "cleanup-orphan-pixelworks",
+    name: "PixelWorks",
+    publisher: "PixelWorks Studio",
+    version: "4.0.1",
+    keyPath:
+      "HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PixelWorks",
+    scope: "当前用户",
+    installLocation: "C:\\Users\\you\\AppData\\Local\\Programs\\PixelWorks",
+    reason: "卸载程序与安装目录均已不存在",
+  },
+  {
+    id: "cleanup-orphan-legacytool",
+    name: "LegacyTool",
+    publisher: "Legacy Inc.",
+    version: "2.3.0",
+    keyPath:
+      "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LegacyTool",
+    scope: "所有用户",
+    installLocation: "C:\\ProgramData\\LegacyTool",
+    reason: "卸载程序与安装目录均已不存在",
+  },
+];
+
+export function mockCleanupScanRegistry(): CleanupRegistryOrphan[] {
+  return mockCleanupRegistryOrphans.map((item) => ({ ...item }));
+}
+
+export function mockCleanupDeleteRegistry(ids: string[]): CleanupRegistryDeleteReport {
+  const report: CleanupRegistryDeleteReport = { removed: [], errors: [] };
+  const removing = new Set(ids);
+  for (const id of ids) {
+    const item = mockCleanupRegistryOrphans.find((entry) => entry.id === id);
+    if (!item) {
+      report.errors.push("注册表项不存在或已被清理");
+      continue;
+    }
+    report.removed.push(item.name);
+  }
+  mockCleanupRegistryOrphans = mockCleanupRegistryOrphans.filter(
+    (item) => !removing.has(item.id),
+  );
+  return report;
+}
+
+export function mockCleanupExportApps(): string {
+  return "C:\\Users\\you\\Desktop\\qidian-apps-1735468800000.csv";
 }
 
 export function mockCleanupDelete(
@@ -866,10 +1059,10 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "cleanup",
     name: "应用管理",
-    version: "1.2.0",
-    description: "卸载应用并可完全清除；同时扫描安装目录与应用数据文件夹，标注是否仍被引用，按大小与疑似残留筛选清理。",
-    features: ["已安装应用列表", "调用自带卸载程序", "完全清除安装文件夹", "残留注册表清理", "安装目录两级扫描", "应用数据目录扫描", "空间占用排行", "疑似残留标记", "引用保护", "确认后删除"],
-    sizeBytes: 1180,
+    version: "2.0.0",
+    description: "管理已安装应用：支持按名称/发布者/路径搜索、按可卸载/便携版/用户范围筛选与多字段排序，查看应用详情、实测占用与关联数据目录，导出 CSV 列表；调用自带卸载程序并可彻底清理安装目录，记录卸载历史；同时扫描安装目录与应用数据目录，支持忽略名单与引用保护；新增失效卸载登记（注册表残留）扫描清理与失效快捷方式修复。",
+    features: ["已安装应用列表", "搜索与多条件筛选", "多字段排序", "应用详情与数据目录", "实测占用统计", "导出应用列表", "调用自带卸载程序", "完全清除安装文件夹", "卸载历史记录", "安装目录两级扫描", "应用数据目录扫描", "疑似残留标记", "忽略名单", "引用保护", "确认后删除", "注册表残留扫描", "失效快捷方式"],
+    sizeBytes: 1320,
     dependencies: [],
     permissions: ["调用卸载程序", "删除安装目录", "需要管理员权限"],
     resident: false,

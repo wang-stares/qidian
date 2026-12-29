@@ -47,9 +47,14 @@ import type {
   AppEntry,
   BrokenShortcut,
   CleanupApp,
+  CleanupAppDetail,
+  CleanupAppMeasure,
   CleanupCandidate,
   CleanupDeleteReport,
+  CleanupRegistryDeleteReport,
+  CleanupRegistryOrphan,
   CleanupScan,
+  CleanupUninstallRecord,
   Category,
   ColorMode,
   CornerStyle,
@@ -361,7 +366,9 @@ interface UiState {
   cleanupScan: CleanupScan | null;
   cleanupLoading: boolean;
   cleanupError: string | null;
-  cleanupFilter: "all" | "suspect" | "large";
+  cleanupFilter: "all" | "suspect" | "large" | "ignored";
+  cleanupFolderQuery: string;
+  cleanupFolderSort: "size" | "modified";
   cleanupSelected: Set<string>;
   cleanupBusy: boolean;
   cleanupPendingDelete: boolean;
@@ -369,9 +376,28 @@ interface UiState {
   cleanupApps: CleanupApp[] | null;
   cleanupAppsLoading: boolean;
   cleanupAppsError: string | null;
-  /** 已安装应用列表的搜索词与排序。 */
+  /** 已安装应用列表的搜索词、筛选与排序。 */
   cleanupAppQuery: string;
-  cleanupAppSort: "name" | "size";
+  cleanupAppFilter: "all" | "uninstallable" | "portable" | "current" | "allUsers";
+  cleanupAppSort: "name" | "size" | "date" | "publisher";
+  cleanupAppDetailId: string | null;
+  cleanupAppDetail: CleanupAppDetail | null;
+  cleanupAppDetailLoading: boolean;
+  cleanupAppDetailError: string | null;
+  cleanupAppSizes: Record<string, CleanupAppMeasure>;
+  cleanupMeasureBusy: boolean;
+  cleanupExportBusy: boolean;
+  cleanupRegistry: CleanupRegistryOrphan[] | null;
+  cleanupRegistryLoading: boolean;
+  cleanupRegistryError: string | null;
+  cleanupRegistrySelected: Set<string>;
+  cleanupRegistryBusy: boolean;
+  cleanupRegistryPending: boolean;
+  cleanupRegistryLast: CleanupRegistryDeleteReport | null;
+  cleanupHistory: CleanupUninstallRecord[] | null;
+  cleanupHistoryLoading: boolean;
+  cleanupHistoryError: string | null;
+  cleanupHistoryBusy: boolean;
   /** 卸载确认面板：应用管理列表与 Ctrl+K 共用同一份流程状态。 */
   uninstallFlow: UninstallFlow | null;
   modules: ModuleStatus[];
@@ -590,6 +616,8 @@ const state: UiState = {
   cleanupLoading: false,
   cleanupError: null,
   cleanupFilter: "all",
+  cleanupFolderQuery: "",
+  cleanupFolderSort: "size",
   cleanupSelected: new Set<string>(),
   cleanupBusy: false,
   cleanupPendingDelete: false,
@@ -598,7 +626,26 @@ const state: UiState = {
   cleanupAppsLoading: false,
   cleanupAppsError: null,
   cleanupAppQuery: "",
+  cleanupAppFilter: "all",
   cleanupAppSort: "name",
+  cleanupAppDetailId: null,
+  cleanupAppDetail: null,
+  cleanupAppDetailLoading: false,
+  cleanupAppDetailError: null,
+  cleanupAppSizes: {},
+  cleanupMeasureBusy: false,
+  cleanupExportBusy: false,
+  cleanupRegistry: null,
+  cleanupRegistryLoading: false,
+  cleanupRegistryError: null,
+  cleanupRegistrySelected: new Set<string>(),
+  cleanupRegistryBusy: false,
+  cleanupRegistryPending: false,
+  cleanupRegistryLast: null,
+  cleanupHistory: null,
+  cleanupHistoryLoading: false,
+  cleanupHistoryError: null,
+  cleanupHistoryBusy: false,
   uninstallFlow: null,
   modules: [],
   modulesLoaded: false,
@@ -1657,6 +1704,7 @@ function setWorkspace(id: WorkspaceTab): void {
   if (id === "cleanup") {
     if (!state.cleanupScan) void loadCleanupScan();
     if (!state.cleanupApps) void loadCleanupApps();
+    if (!state.cleanupHistory) void loadCleanupHistory();
   }
   if (id === "boot") loadBootState();
 }
@@ -3736,11 +3784,34 @@ async function uninstallModule(id: ModuleId): Promise<void> {
       state.cleanupScan = null;
       state.cleanupSelected.clear();
       state.cleanupFilter = "all";
+      state.cleanupFolderQuery = "";
+      state.cleanupFolderSort = "size";
       state.cleanupLast = null;
       state.cleanupError = null;
       state.cleanupPendingDelete = false;
       state.cleanupApps = null;
       state.cleanupAppsError = null;
+      state.cleanupAppQuery = "";
+      state.cleanupAppFilter = "all";
+      state.cleanupAppSort = "name";
+      state.cleanupAppDetailId = null;
+      state.cleanupAppDetail = null;
+      state.cleanupAppDetailLoading = false;
+      state.cleanupAppDetailError = null;
+      state.cleanupAppSizes = {};
+      state.cleanupMeasureBusy = false;
+      state.cleanupExportBusy = false;
+      state.cleanupRegistry = null;
+      state.cleanupRegistryLoading = false;
+      state.cleanupRegistryError = null;
+      state.cleanupRegistrySelected.clear();
+      state.cleanupRegistryBusy = false;
+      state.cleanupRegistryPending = false;
+      state.cleanupRegistryLast = null;
+      state.cleanupHistory = null;
+      state.cleanupHistoryLoading = false;
+      state.cleanupHistoryError = null;
+      state.cleanupHistoryBusy = false;
       state.uninstallFlow = null;
     }
     if (id === "boot") {
@@ -7716,18 +7787,163 @@ async function loadCleanupApps(): Promise<void> {
   }
 }
 
+const CLEANUP_APP_FILTERS = [
+  { id: "all", label: "全部" },
+  { id: "uninstallable", label: "带卸载程序" },
+  { id: "portable", label: "便携版" },
+  { id: "current", label: "当前用户" },
+  { id: "allUsers", label: "所有用户" },
+] as const;
+
+const CLEANUP_APP_SORTS = [
+  { id: "name", label: "名称" },
+  { id: "size", label: "占用" },
+  { id: "date", label: "安装时间" },
+  { id: "publisher", label: "发布者" },
+] as const;
+
+function cleanupAppSize(app: CleanupApp): { bytes: number; measured: boolean } {
+  const measured = state.cleanupAppSizes[app.id];
+  if (measured) return { bytes: measured.sizeBytes, measured: true };
+  return { bytes: app.sizeBytes, measured: false };
+}
+
+function formatInstallDate(raw?: string | null): string {
+  const text = (raw ?? "").trim();
+  if (!text) return "";
+  const match = /^(\d{4})(\d{2})(\d{2})/.exec(text);
+  if (!match) return text;
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+function installDateValue(raw?: string | null): number {
+  const text = (raw ?? "").trim();
+  const match = /^(\d{4})(\d{2})(\d{2})/.exec(text);
+  if (!match) return 0;
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime();
+}
+
+function formatCleanupDateTime(timestamp: number): string {
+  if (!timestamp) return "未知";
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(timestamp);
+}
+
+function matchCleanupAppFilter(
+  app: CleanupApp,
+  filter: UiState["cleanupAppFilter"],
+): boolean {
+  if (filter === "uninstallable") return app.uninstallable;
+  if (filter === "portable") return !app.uninstallable;
+  if (filter === "current") return app.scope.includes("当前");
+  if (filter === "allUsers") return app.scope.includes("所有");
+  return true;
+}
+
+function cleanupAppDetailHtml(app: CleanupApp): string {
+  if (state.cleanupAppDetailLoading) {
+    return `<div class="cleanup-app-detail">${perfState("正在统计安装目录与关联数据目录……")}</div>`;
+  }
+  if (state.cleanupAppDetailError) {
+    return `<div class="cleanup-app-detail">${perfState(
+      `读取详情失败：${state.cleanupAppDetailError}`,
+      true,
+      "cleanup-app-detail-retry",
+    )}</div>`;
+  }
+  const detail = state.cleanupAppDetail;
+  if (!detail || detail.id !== app.id) return "";
+  const facts = [
+    {
+      label: "安装目录实测",
+      value:
+        detail.folderSize > 0
+          ? `${formatBytes(detail.folderSize)} · ${detail.folderFiles} 个文件`
+          : "目录不存在或为空",
+    },
+    {
+      label: "目录最后修改",
+      value: detail.folderModified ? formatCleanupDate(detail.folderModified) : "—",
+    },
+    { label: "安装日期", value: formatInstallDate(detail.installDate) || "未登记" },
+    { label: "用户范围", value: detail.scope || "—" },
+  ];
+  const dataDirs =
+    detail.dataDirs.length > 0
+      ? `<div class="cleanup-detail-dirs">${detail.dataDirs
+          .map(
+            (dir) => `<div class="cleanup-detail-dir">
+              <div class="cleanup-detail-dir-copy">
+                <div class="cleanup-path" title="${escapeHtml(dir.path)}">${escapeHtml(dir.path)}</div>
+                <div class="cleanup-meta">${formatBytes(dir.sizeBytes)} · ${dir.files} 个文件</div>
+              </div>
+              <button class="ghost-btn" data-settings-action="cleanup-open" data-path="${escapeHtml(
+                dir.path,
+              )}">打开</button>
+            </div>`,
+          )
+          .join("")}</div>`
+      : `<div class="cleanup-detail-empty">没有找到与名称或发布者匹配的 LocalAppData / Roaming / ProgramData 一级目录。</div>`;
+  const commands = [
+    detail.uninstallCommand
+      ? `<div class="cleanup-detail-code" title="${escapeHtml(
+          detail.uninstallCommand,
+        )}">${escapeHtml(detail.uninstallCommand)}</div>`
+      : `<div class="cleanup-detail-empty">没有登记卸载命令（便携版 / 未登记应用）。</div>`,
+    detail.quietCommand
+      ? `<div class="cleanup-detail-code is-sub" title="${escapeHtml(
+          detail.quietCommand,
+        )}">静默：${escapeHtml(detail.quietCommand)}</div>`
+      : "",
+  ].join("");
+  return `<div class="cleanup-app-detail">
+    <div class="cleanup-detail-grid">${facts
+      .map(
+        (fact) =>
+          `<div class="cleanup-detail-fact"><span>${fact.label}</span><strong>${escapeHtml(
+            fact.value,
+          )}</strong></div>`,
+      )
+      .join("")}</div>
+    <div class="cleanup-detail-block">
+      <span class="cleanup-detail-label">关联数据目录（${detail.dataDirs.length}）</span>
+      ${dataDirs}
+    </div>
+    <div class="cleanup-detail-block">
+      <span class="cleanup-detail-label">卸载登记</span>
+      ${commands}
+      <div class="cleanup-detail-code is-sub" title="${escapeHtml(
+        detail.registryKey,
+      )}">${escapeHtml(detail.registryKey)}</div>
+    </div>
+  </div>`;
+}
+
 function cleanupAppRow(app: CleanupApp): string {
-  const meta = [app.publisher, app.version ? `v${app.version}` : null, app.scope]
+  const meta = [
+    app.publisher,
+    app.version ? `v${app.version}` : null,
+    app.scope || null,
+    app.installDate ? `安装于 ${formatInstallDate(app.installDate)}` : null,
+  ]
     .filter(Boolean)
     .join(" · ");
+  const size = cleanupAppSize(app);
+  const detailOpen = state.cleanupAppDetailId === app.id;
   const action = app.uninstallable
     ? `<button class="ghost-btn" data-settings-action="cleanup-uninstall-open" data-id="${escapeHtml(
         app.id,
       )}">卸载</button>`
-    : `<button class="ghost-btn" data-settings-action="cleanup-open" data-path="${escapeHtml(
-        app.installLocation ?? "",
-      )}"${!app.installLocation ? " disabled" : ""}>打开目录</button>`;
-  return `<div class="cleanup-app-row">
+    : app.installLocation
+      ? `<button class="ghost-btn" data-settings-action="cleanup-open" data-path="${escapeHtml(
+          app.installLocation,
+        )}">打开目录</button>`
+      : "";
+  const row = `<div class="cleanup-app-row${detailOpen ? " is-open" : ""}">
     <span class="cleanup-app-glyph">${icon("box")}</span>
     <div class="cleanup-copy">
       <div class="cleanup-name">${escapeHtml(app.name)}${
@@ -7740,83 +7956,153 @@ function cleanupAppRow(app: CleanupApp): string {
         app.installLocation ?? "未记录安装目录",
       )}</div>
     </div>
-    <div class="cleanup-size">${app.sizeBytes > 0 ? formatBytes(app.sizeBytes) : "—"}</div>
+    <div class="cleanup-size" title="${
+      size.measured ? `实测占用${state.cleanupAppSizes[app.id]?.files ? ` · ${state.cleanupAppSizes[app.id].files} 个文件` : ""}` : "注册表登记大小"
+    }">${size.bytes > 0 ? `${formatBytes(size.bytes)}${size.measured ? " · 实测" : ""}` : "—"}</div>
+    <button class="ghost-btn" data-settings-action="cleanup-app-detail" data-id="${escapeHtml(
+      app.id,
+    )}" aria-expanded="${detailOpen}">${detailOpen ? "收起" : "详情"}</button>
+    ${app.uninstallable && app.installLocation
+      ? `<button class="ghost-btn" data-settings-action="cleanup-open" data-path="${escapeHtml(
+          app.installLocation,
+        )}">打开目录</button>`
+      : ""}
     ${action}
   </div>`;
+  return detailOpen ? `${row}${cleanupAppDetailHtml(app)}` : row;
 }
 
-/** 已安装应用按搜索词与排序过滤，供列表与计数共用。 */
+/** 已安装应用按搜索词、筛选与排序过滤，供列表与计数共用。 */
 function filteredCleanupApps(): CleanupApp[] {
   const apps = state.cleanupApps ?? [];
   const query = state.cleanupAppQuery.trim().toLowerCase();
   return [...apps]
+    .filter((app) => matchCleanupAppFilter(app, state.cleanupAppFilter))
     .filter((app) =>
       query.length === 0
         ? true
-        : `${app.name} ${app.publisher ?? ""}`.toLowerCase().includes(query),
+        : `${app.name} ${app.publisher ?? ""} ${app.installLocation ?? ""} ${
+            app.version ?? ""
+          }`
+            .toLowerCase()
+            .includes(query),
     )
-    .sort((a, b) =>
-      state.cleanupAppSort === "size"
-        ? b.sizeBytes - a.sizeBytes || collator.compare(a.name, b.name)
-        : collator.compare(a.name, b.name),
-    );
+    .sort((a, b) => {
+      if (state.cleanupAppSort === "size") {
+        return (
+          cleanupAppSize(b).bytes - cleanupAppSize(a).bytes ||
+          collator.compare(a.name, b.name)
+        );
+      }
+      if (state.cleanupAppSort === "date") {
+        return (
+          installDateValue(b.installDate) - installDateValue(a.installDate) ||
+          collator.compare(a.name, b.name)
+        );
+      }
+      if (state.cleanupAppSort === "publisher") {
+        return (
+          collator.compare(a.publisher ?? "", b.publisher ?? "") ||
+          collator.compare(a.name, b.name)
+        );
+      }
+      return collator.compare(a.name, b.name);
+    });
 }
 
-function cleanupAppListHtml(): string {
+function cleanupAppsListHtml(): string {
+  const apps = state.cleanupApps ?? [];
   const visible = filteredCleanupApps();
+  const filtered =
+    state.cleanupAppQuery.trim().length > 0 || state.cleanupAppFilter !== "all";
+  const totalBytes = visible.reduce((sum, app) => sum + cleanupAppSize(app).bytes, 0);
+  const measured = visible.some((app) => Boolean(state.cleanupAppSizes[app.id]));
+  const summary = `<div class="cleanup-summary"><span>共 ${apps.length} 个应用 · 带卸载程序 ${
+    apps.filter((app) => app.uninstallable).length
+  } · 便携版 ${apps.filter((app) => !app.uninstallable).length}${
+    filtered ? ` · 匹配 ${visible.length}` : ""
+  }</span><span>${
+    visible.length > 0
+      ? `当前列表 ${formatBytes(totalBytes)}${measured ? "（含实测）" : ""}`
+      : "当前列表为空"
+  }</span></div>`;
   if (visible.length === 0) {
-    return `<div class="perf-empty-scan">${icon("search")}<span>没有匹配「${escapeHtml(
-      state.cleanupAppQuery.trim(),
-    )}」的应用。</span></div>`;
+    return `${summary}<div class="perf-empty-scan">${icon("search")}<span>没有匹配的应用，试试调整搜索词或筛选条件。</span></div>`;
   }
-  return `<div class="cleanup-list cleanup-app-list">${visible.map(cleanupAppRow).join("")}</div>`;
+  return `${summary}<div class="cleanup-list cleanup-app-list">${visible
+    .map(cleanupAppRow)
+    .join("")}</div>`;
 }
 
 /** 只替换列表容器，避免搜索时重建输入框导致焦点与光标丢失。 */
 function refreshCleanupAppList(): void {
   const wrap = document.querySelector<HTMLElement>(".cleanup-app-list-wrap");
-  if (wrap) wrap.innerHTML = cleanupAppListHtml();
+  if (wrap) wrap.innerHTML = cleanupAppsListHtml();
 }
 
 function cleanupAppsSection(): string {
   const apps = state.cleanupApps;
-  const visible = filteredCleanupApps();
-  const body = state.cleanupAppsLoading && !apps
-    ? perfState("正在读取本机已安装应用……")
-    : state.cleanupAppsError
-      ? perfState(`读取已安装应用失败：${state.cleanupAppsError}`, true, "cleanup-apps-refresh")
-      : !apps
-        ? `<div class="perf-empty-scan">${icon("box")}<span>读取后会列出注册表中登记的应用；卸载会调用应用自带的卸载程序。</span></div>`
-        : apps.length === 0
-          ? `<div class="perf-empty-scan">${icon("check")}<span>没有找到可卸载的已安装应用。</span></div>`
-          : `<div class="cleanup-summary"><span>共 ${apps.length} 个应用 · ${
-              apps.filter((app) => app.uninstallable).length
-            } 个带卸载程序${
-              state.cleanupAppQuery.trim().length > 0 ? ` · 匹配 ${visible.length} 个` : ""
-            }</span><span>便携版可直接打开安装目录</span></div>
-             <div class="cleanup-toolbar">
-               <label class="cleanup-search">
-                 ${icon("search")}
-                 <input type="search" placeholder="搜索应用名称或发布者" value="${escapeHtml(
-                   state.cleanupAppQuery,
-                 )}" data-app-search aria-label="搜索已安装应用" />
-               </label>
-               <div class="chips">
-                 <button class="chip${state.cleanupAppSort === "name" ? " is-active" : ""}" data-settings-action="cleanup-app-sort" data-value="name" data-focus-key="cleanup-app-sort-name">名称</button>
-                 <button class="chip${state.cleanupAppSort === "size" ? " is-active" : ""}" data-settings-action="cleanup-app-sort" data-value="size" data-focus-key="cleanup-app-sort-size">占用大小</button>
+  const filterCounts = new Map<string, number>();
+  for (const filter of CLEANUP_APP_FILTERS) {
+    filterCounts.set(
+      filter.id,
+      (apps ?? []).filter((app) => matchCleanupAppFilter(app, filter.id)).length,
+    );
+  }
+  const body =
+    state.cleanupAppsLoading && !apps
+      ? perfState("正在读取本机已安装应用……")
+      : state.cleanupAppsError
+        ? perfState(`读取已安装应用失败：${state.cleanupAppsError}`, true, "cleanup-apps-refresh")
+        : !apps
+          ? `<div class="perf-empty-scan">${icon("box")}<span>读取后会列出注册表中登记的应用；卸载会调用应用自带的卸载程序。</span></div>`
+          : apps.length === 0
+            ? `<div class="perf-empty-scan">${icon("check")}<span>没有找到可卸载的已安装应用。</span></div>`
+            : `<div class="cleanup-toolbar">
+                 <label class="cleanup-search">
+                   ${icon("search")}
+                   <input type="search" placeholder="搜索名称、发布者、安装路径或版本" value="${escapeHtml(
+                     state.cleanupAppQuery,
+                   )}" data-app-search aria-label="搜索已安装应用" />
+                 </label>
+                 <div class="chips cleanup-app-filters">${CLEANUP_APP_FILTERS.map(
+                   (filter) =>
+                     `<button class="chip${
+                       state.cleanupAppFilter === filter.id ? " is-active" : ""
+                     }" data-settings-action="cleanup-app-filter" data-value="${
+                       filter.id
+                     }" data-focus-key="cleanup-app-filter-${filter.id}">${filter.label} <small>${
+                       filterCounts.get(filter.id) ?? 0
+                     }</small></button>`,
+                 ).join("")}</div>
+                 <div class="chips cleanup-app-sorts"><span class="cleanup-toolbar-label">排序</span>${CLEANUP_APP_SORTS.map(
+                   (sort) =>
+                     `<button class="chip${
+                       state.cleanupAppSort === sort.id ? " is-active" : ""
+                     }" data-settings-action="cleanup-app-sort" data-value="${
+                       sort.id
+                     }" data-focus-key="cleanup-app-sort-${sort.id}">${sort.label}</button>`,
+                 ).join("")}</div>
                </div>
-             </div>
-             <div class="cleanup-app-list-wrap">${cleanupAppListHtml()}</div>`;
+               <div class="cleanup-app-list-wrap">${cleanupAppsListHtml()}</div>`;
 
   return `<div class="settings-section">
     <div class="perf-head">
       <div>
         <h3 class="settings-section-title">已安装应用 · 卸载</h3>
-        <p class="background-lead">每个应用的主要操作是「卸载」：先运行应用自带的卸载程序，可在确认面板中勾选「同时清理安装目录残留」。便携版/未登记应用会一并列出，可直接打开安装目录。</p>
+        <p class="background-lead">支持按名称/发布者/路径搜索，按可卸载、便携版与用户范围筛选，按名称/占用/安装时间/发布者排序；展开「详情」可查看安装目录实测占用与关联数据目录，也可导出 CSV 列表。卸载会先运行应用自带的卸载程序，可在确认面板中勾选「同时清理安装目录残留」。</p>
       </div>
-      <button class="ghost-btn" data-settings-action="cleanup-apps-refresh" data-focus-key="cleanup-apps-refresh"${
-        state.cleanupAppsLoading ? " disabled" : ""
-      }>${icon("refresh")}${state.cleanupAppsLoading ? "读取中…" : "刷新列表"}</button>
+      <div class="cleanup-head-actions">
+        <button class="ghost-btn" data-settings-action="cleanup-apps-export" data-focus-key="cleanup-apps-export"${
+          state.cleanupExportBusy || !apps || apps.length === 0 ? " disabled" : ""
+        }>${icon("doc")}${state.cleanupExportBusy ? "导出中…" : "导出列表"}</button>
+        <button class="ghost-btn" data-settings-action="cleanup-apps-measure" data-focus-key="cleanup-apps-measure"${
+          state.cleanupMeasureBusy || !apps || apps.length === 0 ? " disabled" : ""
+        }>${icon("cpu")}${state.cleanupMeasureBusy ? "统计中…" : "计算实际占用"}</button>
+        <button class="ghost-btn" data-settings-action="cleanup-apps-refresh" data-focus-key="cleanup-apps-refresh"${
+          state.cleanupAppsLoading ? " disabled" : ""
+        }>${icon("refresh")}${state.cleanupAppsLoading ? "读取中…" : "刷新列表"}</button>
+      </div>
     </div>
     ${body}
     <div class="background-note">${icon("info")}<span>只列出注册表中带卸载命令的应用；绿色版、便携版与部分 Store 应用没有卸载登记，可在下方“查找已卸载应用的残留”中按目录查看。残留清理只删除 Program Files、Program Files (x86)、ProgramData 与 LocalAppData\\Programs 下的安装目录，且会再次核对其它应用、快捷方式与运行中进程的引用。</span></div>
@@ -7827,13 +8113,45 @@ const LARGE_FOLDER_BYTES = 500 * 1024 ** 2;
 
 function cleanupCandidates(): CleanupCandidate[] {
   const list = state.cleanupScan?.candidates ?? [];
-  if (state.cleanupFilter === "suspect") {
-    return list.filter((candidate) => !candidate.referenced);
-  }
-  if (state.cleanupFilter === "large") {
-    return list.filter((candidate) => candidate.sizeBytes >= LARGE_FOLDER_BYTES);
-  }
-  return list;
+  const query = state.cleanupFolderQuery.trim().toLowerCase();
+  const filtered = list.filter((candidate) => {
+    if (state.cleanupFilter === "suspect") {
+      return !candidate.referenced && !candidate.ignored;
+    }
+    if (state.cleanupFilter === "large") {
+      return candidate.sizeBytes >= LARGE_FOLDER_BYTES;
+    }
+    if (state.cleanupFilter === "ignored") {
+      return candidate.ignored;
+    }
+    return true;
+  });
+  const matched =
+    query.length === 0
+      ? filtered
+      : filtered.filter((candidate) =>
+          `${candidate.name} ${candidate.path} ${candidate.root}`
+            .toLowerCase()
+            .includes(query),
+        );
+  return [...matched].sort((a, b) =>
+    state.cleanupFolderSort === "modified"
+      ? b.lastModified - a.lastModified || b.sizeBytes - a.sizeBytes
+      : b.sizeBytes - a.sizeBytes || b.lastModified - a.lastModified,
+  );
+}
+
+function recomputeCleanupScan(
+  scan: CleanupScan,
+  candidates: CleanupCandidate[],
+): CleanupScan {
+  return {
+    ...scan,
+    candidates,
+    suspects: candidates.filter((item) => !item.referenced && !item.ignored).length,
+    ignoredCount: candidates.filter((item) => item.ignored).length,
+    totalBytes: candidates.reduce((sum, item) => sum + item.sizeBytes, 0),
+  };
 }
 
 function cleanupRow(candidate: CleanupCandidate): string {
@@ -7841,19 +8159,30 @@ function cleanupRow(candidate: CleanupCandidate): string {
   const kindLabel = candidate.kind === "data" ? "应用数据" : "安装目录";
   const badge = candidate.referenced
     ? `<span class="cleanup-badge is-referenced">${icon("shield")}已安装</span>`
-    : `<span class="cleanup-badge is-suspect">疑似残留</span>`;
+    : candidate.ignored
+      ? `<span class="cleanup-badge is-ignored">已忽略</span>`
+      : `<span class="cleanup-badge is-suspect">疑似残留</span>`;
   const check = candidate.referenced
     ? `<button class="perf-check" role="checkbox" aria-checked="false" aria-label="受保护，不能删除" disabled>${icon(
         "shield",
       )}</button>`
-    : `<button class="perf-check" role="checkbox" aria-checked="${selected}" aria-label="选择 ${escapeHtml(
-        candidate.name,
-      )}" data-settings-action="cleanup-toggle" data-id="${escapeHtml(
-        candidate.id,
-      )}"${state.cleanupBusy ? " disabled" : ""}>${icon("check")}</button>`;
+    : candidate.ignored
+      ? `<button class="perf-check" role="checkbox" aria-checked="false" aria-label="已忽略，不参与清理" disabled>${icon(
+          "shield",
+        )}</button>`
+      : `<button class="perf-check" role="checkbox" aria-checked="${selected}" aria-label="选择 ${escapeHtml(
+          candidate.name,
+        )}" data-settings-action="cleanup-toggle" data-id="${escapeHtml(
+          candidate.id,
+        )}"${state.cleanupBusy ? " disabled" : ""}>${icon("check")}</button>`;
+  const ignoreButton = `<button class="ghost-btn" data-settings-action="cleanup-ignore" data-path="${escapeHtml(
+    candidate.path,
+  )}" data-ignored="${candidate.ignored ? "false" : "true"}"${
+    state.cleanupBusy ? " disabled" : ""
+  }>${candidate.ignored ? "取消忽略" : "忽略"}</button>`;
   return `<div class="cleanup-row${selected ? " is-selected" : ""}${
     candidate.referenced ? " is-referenced" : ""
-  }">
+  }${candidate.ignored ? " is-ignored" : ""}">
     ${check}
     <div class="cleanup-copy">
       <div class="cleanup-name">${escapeHtml(candidate.name)}${badge}</div>
@@ -7863,10 +8192,34 @@ function cleanupRow(candidate: CleanupCandidate): string {
       } 个文件 · 最后修改 ${formatCleanupDate(candidate.lastModified)}</div>
     </div>
     <div class="cleanup-size">${formatBytes(candidate.sizeBytes)}</div>
+    ${ignoreButton}
     <button class="ghost-btn cleanup-open" data-settings-action="cleanup-open" data-path="${escapeHtml(
       candidate.path,
     )}"${state.cleanupBusy ? " disabled" : ""}>打开</button>
   </div>`;
+}
+
+async function setCleanupCandidateIgnored(path: string, ignored: boolean): Promise<void> {
+  if (state.cleanupBusy) return;
+  try {
+    await api.cleanupSetIgnored(path, ignored);
+    if (state.cleanupScan) {
+      const candidates = state.cleanupScan.candidates.map((candidate) =>
+        candidate.path === path ? { ...candidate, ignored } : candidate,
+      );
+      state.cleanupScan = recomputeCleanupScan(state.cleanupScan, candidates);
+      if (ignored) {
+        const target = candidates.find((candidate) => candidate.path === path);
+        if (target) state.cleanupSelected.delete(target.id);
+      }
+    }
+    state.cleanupPendingDelete = false;
+    showToast(ignored ? "已忽略该目录，不再计入疑似残留" : "已取消忽略", "info");
+  } catch (error) {
+    showToast(`更新忽略名单失败：${String(error)}`, "error");
+  } finally {
+    refreshActive();
+  }
 }
 
 async function loadBrokenShortcuts(): Promise<void> {
@@ -8046,25 +8399,93 @@ async function saveRelocatedShortcut(): Promise<void> {
   }
 }
 
-function cleanupPanel(): string {
-  const scan = state.cleanupScan;
+function cleanupFolderBodyHtml(scan: CleanupScan): string {
+  if (!scan.advancedOk) {
+    return `<div class="background-note is-warn">${icon("info")}<span>无法读取开始菜单快捷方式或运行中进程，不能安全判断哪些文件夹仍被引用；为避免误删，本次不提供列表。请点右上角“重新扫描”重试。</span></div>`;
+  }
   const candidates = cleanupCandidates();
-  const selectable = candidates.filter((candidate) => !candidate.referenced);
+  const selectable = candidates.filter((candidate) => !candidate.referenced && !candidate.ignored);
   const selected = selectable.filter((candidate) => state.cleanupSelected.has(candidate.id));
   const selectedBytes = selected.reduce((sum, candidate) => sum + candidate.sizeBytes, 0);
   const filteredBytes = candidates.reduce((sum, candidate) => sum + candidate.sizeBytes, 0);
   const pending = state.cleanupPendingDelete;
   const filters: { id: UiState["cleanupFilter"]; label: string; count: number }[] = [
-    { id: "all", label: "全部", count: scan?.candidates.length ?? 0 },
-    { id: "suspect", label: "疑似残留", count: scan?.suspects ?? 0 },
+    { id: "all", label: "全部", count: scan.candidates.length },
+    { id: "suspect", label: "疑似残留", count: scan.suspects },
     {
       id: "large",
       label: "大文件夹",
-      count:
-        scan?.candidates.filter((item) => item.sizeBytes >= LARGE_FOLDER_BYTES).length ?? 0,
+      count: scan.candidates.filter((item) => item.sizeBytes >= LARGE_FOLDER_BYTES).length,
     },
+    { id: "ignored", label: "已忽略", count: scan.ignoredCount },
   ];
+  const query = state.cleanupFolderQuery.trim();
+  const emptyText =
+    query.length > 0
+      ? `没有匹配「${query}」的文件夹。`
+      : state.cleanupFilter === "suspect"
+        ? "当前没有疑似残留文件夹，列出的目录都仍被应用引用或被忽略。"
+        : state.cleanupFilter === "large"
+          ? `没有超过 ${formatBytes(LARGE_FOLDER_BYTES)} 的文件夹。`
+          : state.cleanupFilter === "ignored"
+            ? "还没有忽略任何文件夹。"
+            : "没有扫描到应用文件夹。";
+  const list =
+    candidates.length === 0
+      ? `<div class="perf-empty-scan">${icon("check")}<span>${escapeHtml(emptyText)}</span></div>`
+      : `<div class="cleanup-list">${candidates.map(cleanupRow).join("")}</div>
+         <button class="cleanup-choice${state.settings.cleanupRecycleBin ? " is-on" : ""}" role="checkbox" aria-checked="${
+           state.settings.cleanupRecycleBin
+         }" data-settings-action="cleanup-recycle-toggle"${
+           state.cleanupBusy ? " disabled" : ""
+         }>
+           <span class="cleanup-choice-box">${icon("check")}</span>
+           <span><strong>删除到回收站</strong><small>${
+             state.settings.cleanupRecycleBin
+               ? "可从回收站恢复；清空回收站后才释放磁盘空间"
+               : "直接永久删除，不进入回收站，删除后不可恢复"
+           }</small></span>
+         </button>
+         <div class="cleanup-actions">
+           <button class="ghost-btn" data-settings-action="cleanup-select-all"${
+             state.cleanupBusy || selectable.length === 0 ? " disabled" : ""
+           }>${selectable.length > 0 && selected.length === selectable.length ? "取消全选" : "全选可清理"}</button>
+           <span>已选 ${selected.length} 个 · ${formatBytes(selectedBytes)}</span>
+           <button class="mini-danger${pending ? " is-confirming" : ""}" data-settings-action="cleanup-delete"${
+             state.cleanupBusy || selected.length === 0 ? " disabled" : ""
+           }>${state.cleanupBusy ? "删除中…" : pending ? (state.settings.cleanupRecycleBin ? "确认移入回收站" : "确认永久删除") : "删除选中"}</button>
+         </div>`;
+  return `<div class="cleanup-summary">
+      <span>扫描 ${scan.scannedDirs} 个目录 · ${scan.candidates.length} 个文件夹 · 合计 ${formatBytes(
+        scan.totalBytes,
+      )}</span>
+      <span>疑似残留 ${scan.suspects} 个 · 已忽略 ${scan.ignoredCount} 个 · ${
+        filteredBytes > 0 ? `当前列表 ${formatBytes(filteredBytes)}` : "当前列表为空"
+      }</span>
+    </div>
+    <div class="cleanup-filters">${filters
+      .map(
+        (filter) =>
+          `<button class="cleanup-filter${
+            state.cleanupFilter === filter.id ? " is-active" : ""
+          }" data-settings-action="cleanup-filter" data-value="${filter.id}" aria-pressed="${
+            state.cleanupFilter === filter.id
+          }">${filter.label}<small>${filter.count}</small></button>`,
+      )
+      .join("")}</div>
+    <div class="cleanup-roots">${scan.roots
+      .map((root) => `<span class="cleanup-root">${escapeHtml(root)}</span>`)
+      .join("")}</div>
+    ${list}`;
+}
 
+function refreshCleanupFolderList(): void {
+  const wrap = document.querySelector<HTMLElement>(".cleanup-folder-wrap");
+  if (wrap && state.cleanupScan) wrap.innerHTML = cleanupFolderBodyHtml(state.cleanupScan);
+}
+
+function cleanupFolderSection(): string {
+  const scan = state.cleanupScan;
   const last = state.cleanupLast
     ? `<div class="cleanup-result" role="status">${icon("check")}<span>${
         state.cleanupLast.recycled ? "已移入回收站" : "已永久删除"
@@ -8078,70 +8499,36 @@ function cleanupPanel(): string {
           : ""
       }</span></div>`
     : "";
+  const body =
+    state.cleanupLoading && !scan
+      ? perfState("正在扫描安装目录与应用数据并核对引用……首次扫描可能需要几秒。")
+      : state.cleanupError
+        ? perfState(`扫描失败：${state.cleanupError}`, true, "cleanup-refresh")
+        : !scan
+          ? `<div class="perf-empty-scan">${icon("trash")}<span>扫描后会列出安装目录与应用数据文件夹，并标注是否仍被应用引用。</span></div>`
+          : `${scan.advancedOk ? `<div class="cleanup-toolbar">
+                <label class="cleanup-search">
+                  ${icon("search")}
+                  <input type="search" placeholder="搜索文件夹名称或路径" value="${escapeHtml(
+                    state.cleanupFolderQuery,
+                  )}" data-cleanup-folder-search aria-label="搜索残留文件夹" />
+                </label>
+                <div class="chips cleanup-app-sorts"><span class="cleanup-toolbar-label">排序</span>
+                  <button class="chip${
+                    state.cleanupFolderSort === "size" ? " is-active" : ""
+                  }" data-settings-action="cleanup-folder-sort" data-value="size" data-focus-key="cleanup-folder-sort-size">占用</button>
+                  <button class="chip${
+                    state.cleanupFolderSort === "modified" ? " is-active" : ""
+                  }" data-settings-action="cleanup-folder-sort" data-value="modified" data-focus-key="cleanup-folder-sort-modified">最近修改</button>
+                </div>
+              </div>` : ""}
+              <div class="cleanup-folder-wrap">${cleanupFolderBodyHtml(scan)}</div>`;
 
-  const emptyText =
-    state.cleanupFilter === "suspect"
-      ? "当前没有疑似残留文件夹，列出的目录都仍被应用引用。"
-      : state.cleanupFilter === "large"
-        ? `没有超过 ${formatBytes(LARGE_FOLDER_BYTES)} 的文件夹。`
-        : "没有扫描到应用文件夹。";
-  const body = state.cleanupLoading && !scan
-    ? perfState("正在扫描安装目录与应用数据并核对引用……首次扫描可能需要几秒。")
-    : state.cleanupError
-      ? perfState(`扫描失败：${state.cleanupError}`, true, "cleanup-refresh")
-      : !scan
-        ? `<div class="perf-empty-scan">${icon("trash")}<span>扫描后会列出安装目录与应用数据文件夹，并标注是否仍被应用引用。</span></div>`
-        : !scan.advancedOk
-          ? `<div class="background-note is-warn">${icon("info")}<span>无法读取开始菜单快捷方式或运行中进程，不能安全判断哪些文件夹仍被引用；为避免误删，本次不提供列表。请点右上角“重新扫描”重试。</span></div>`
-          : candidates.length === 0
-            ? `<div class="perf-empty-scan">${icon("check")}<span>${emptyText}</span></div>`
-            : `<div class="cleanup-summary">
-                <span>扫描 ${scan.scannedDirs} 个目录 · ${scan.candidates.length} 个文件夹 · 合计 ${formatBytes(
-                  scan.totalBytes,
-                )}</span>
-                <span>疑似残留 ${scan.suspects} 个 · ${filteredBytes > 0 ? `当前列表 ${formatBytes(filteredBytes)}` : "当前列表为空"}</span>
-              </div>
-              <div class="cleanup-filters">${filters
-                .map(
-                  (filter) =>
-                    `<button class="cleanup-filter${
-                      state.cleanupFilter === filter.id ? " is-active" : ""
-                    }" data-settings-action="cleanup-filter" data-value="${filter.id}" aria-pressed="${
-                      state.cleanupFilter === filter.id
-                    }">${filter.label}<small>${filter.count}</small></button>`,
-                )
-                .join("")}</div>
-              <div class="cleanup-roots">${scan.roots
-                .map((root) => `<span class="cleanup-root">${escapeHtml(root)}</span>`)
-                .join("")}</div>
-              <div class="cleanup-list">${candidates.map(cleanupRow).join("")}</div>
-              <button class="cleanup-choice${state.settings.cleanupRecycleBin ? " is-on" : ""}" role="checkbox" aria-checked="${
-                state.settings.cleanupRecycleBin
-              }" data-settings-action="cleanup-recycle-toggle"${
-                state.cleanupBusy ? " disabled" : ""
-              }>
-                <span class="cleanup-choice-box">${icon("check")}</span>
-                <span><strong>删除到回收站</strong><small>${
-                  state.settings.cleanupRecycleBin
-                    ? "可从回收站恢复；清空回收站后才释放磁盘空间"
-                    : "直接永久删除，不进入回收站，删除后不可恢复"
-                }</small></span>
-              </button>
-              <div class="cleanup-actions">
-                <button class="ghost-btn" data-settings-action="cleanup-select-all"${
-                  state.cleanupBusy || selectable.length === 0 ? " disabled" : ""
-                }>${selectable.length > 0 && selected.length === selectable.length ? "取消全选" : "全选可清理"}</button>
-                <span>已选 ${selected.length} 个 · ${formatBytes(selectedBytes)}</span>
-                <button class="mini-danger${pending ? " is-confirming" : ""}" data-settings-action="cleanup-delete"${
-                  state.cleanupBusy || selected.length === 0 ? " disabled" : ""
-                }>${state.cleanupBusy ? "删除中…" : pending ? (state.settings.cleanupRecycleBin ? "确认移入回收站" : "确认永久删除") : "删除选中"}</button>
-              </div>`;
-
-  return `${cleanupAppsSection()}${cleanupBrokenSection()}<div class="settings-section">
+  return `<div class="settings-section">
     <div class="perf-head">
       <div>
         <h3 class="settings-section-title">查找已卸载应用的残留</h3>
-        <p class="background-lead">独立于上面的卸载流程：扫描安装目录与应用数据文件夹，列出应用卸载后遗留的目录。被应用引用的目录只读，未引用的标记为疑似残留；删除会按下方选项移入回收站或永久生效。</p>
+        <p class="background-lead">独立于上面的卸载流程：扫描安装目录与应用数据文件夹，列出应用卸载后遗留的目录。被应用引用的目录只读，未引用的标记为疑似残留；确认不是残留的目录可以「忽略」，忽略后不再计入疑似残留，可随时在「已忽略」中取消。</p>
       </div>
       <button class="ghost-btn" data-settings-action="cleanup-refresh" data-focus-key="cleanup-refresh"${
         state.cleanupLoading ? " disabled" : ""
@@ -8153,10 +8540,229 @@ function cleanupPanel(): string {
   </div>`;
 }
 
+function cleanupRegistryRow(item: CleanupRegistryOrphan): string {
+  const selected = state.cleanupRegistrySelected.has(item.id);
+  const meta = [item.publisher, item.version ? `v${item.version}` : null, item.scope]
+    .filter(Boolean)
+    .join(" · ");
+  return `<div class="cleanup-row${selected ? " is-selected" : ""}">
+    <button class="perf-check" role="checkbox" aria-checked="${selected}" aria-label="选择 ${escapeHtml(
+      item.name,
+    )}" data-settings-action="cleanup-registry-toggle" data-id="${escapeHtml(
+      item.id,
+    )}"${state.cleanupRegistryBusy ? " disabled" : ""}>${icon("check")}</button>
+    <div class="cleanup-copy">
+      <div class="cleanup-name">${escapeHtml(item.name)}<span class="cleanup-badge is-suspect">${escapeHtml(
+        item.reason,
+      )}</span></div>
+      <div class="cleanup-meta">${escapeHtml(meta)}${
+        item.installLocation
+          ? ` · 原安装目录 ${escapeHtml(item.installLocation)}`
+          : ""
+      }</div>
+      <div class="cleanup-path" title="${escapeHtml(item.keyPath)}">${escapeHtml(
+        item.keyPath,
+      )}</div>
+    </div>
+  </div>`;
+}
+
+function cleanupRegistrySection(): string {
+  const list = state.cleanupRegistry;
+  const selectedCount = list
+    ? list.filter((item) => state.cleanupRegistrySelected.has(item.id)).length
+    : 0;
+  const last = state.cleanupRegistryLast
+    ? `<div class="cleanup-result" role="status">${icon("check")}<span>已删除 ${
+        state.cleanupRegistryLast.removed.length
+      } 个注册表残留${
+        state.cleanupRegistryLast.errors.length > 0
+          ? `，${state.cleanupRegistryLast.errors.length} 项失败：${escapeHtml(
+              state.cleanupRegistryLast.errors[0],
+            )}`
+          : ""
+      }</span></div>`
+    : "";
+  const body =
+    state.cleanupRegistryLoading && !list
+      ? perfState("正在检查注册表中的卸载登记……")
+      : state.cleanupRegistryError
+        ? perfState(
+            `扫描注册表残留失败：${state.cleanupRegistryError}`,
+            true,
+            "cleanup-registry-scan",
+          )
+        : list === null
+          ? `<div class="perf-empty-scan">${icon("info")}<span>点击「扫描」检查卸载登记：卸载程序与安装目录（含图标路径）均已不存在时判定为残留。删除只移除注册表项，不会删除任何文件。</span></div>`
+          : list.length === 0
+            ? `<div class="perf-empty-scan">${icon("check")}<span>没有发现失效的卸载登记。</span></div>`
+            : `<div class="cleanup-summary">
+                 <span>共 ${list.length} 个失效卸载登记 · 已选 ${selectedCount} 个</span>
+                 <span>删除只移除 Uninstall 注册表项，不删除文件</span>
+               </div>
+               <div class="cleanup-list">${list.map(cleanupRegistryRow).join("")}</div>
+               <div class="cleanup-actions">
+                 <button class="ghost-btn" data-settings-action="cleanup-registry-select-all"${
+                   state.cleanupRegistryBusy ? " disabled" : ""
+                 }>${
+                   selectedCount > 0 && selectedCount === list.length ? "取消全选" : "全选"
+                 }</button>
+                 <span>已选 ${selectedCount} 个</span>
+                 <button class="mini-danger${
+                   state.cleanupRegistryPending ? " is-confirming" : ""
+                 }" data-settings-action="cleanup-registry-delete"${
+                   state.cleanupRegistryBusy || selectedCount === 0 ? " disabled" : ""
+                 }>${state.cleanupRegistryBusy ? "删除中…" : state.cleanupRegistryPending ? "确认删除注册表项" : "删除选中"}</button>
+               </div>`;
+  return `<div class="settings-section">
+    <div class="perf-head">
+      <div>
+        <h3 class="settings-section-title">注册表残留清理</h3>
+        <p class="background-lead">扫描已失效的卸载登记：当卸载程序与安装目录（含图标路径）都不存在时判定为残留。删除只移除 Uninstall 注册表项，不会删除任何文件；删除前会再次校验，需要管理员权限的项会如实提示失败原因。</p>
+      </div>
+      <button class="ghost-btn" data-settings-action="cleanup-registry-scan" data-focus-key="cleanup-registry-scan"${
+        state.cleanupRegistryLoading ? " disabled" : ""
+      }>${icon("refresh")}${state.cleanupRegistryLoading ? "扫描中…" : "扫描"}</button>
+    </div>
+    ${last}
+    ${body}
+  </div>`;
+}
+
+function cleanupHistorySection(): string {
+  const list = state.cleanupHistory;
+  const body =
+    state.cleanupHistoryLoading && !list
+      ? perfState("正在读取卸载记录……")
+      : state.cleanupHistoryError
+        ? perfState(
+            `读取卸载记录失败：${state.cleanupHistoryError}`,
+            true,
+            "cleanup-history-refresh",
+          )
+        : !list
+          ? `<div class="perf-empty-scan">${icon("info")}<span>通过启点卸载应用后，会在这里保留最近 40 条记录。</span></div>`
+          : list.length === 0
+            ? `<div class="perf-empty-scan">${icon("check")}<span>还没有卸载记录。</span></div>`
+            : `<div class="cleanup-history-list">${list
+                .map(
+                  (record) => `<div class="cleanup-history-row${
+                    record.ok ? "" : " is-failed"
+                  }">
+                    <span class="cleanup-history-dot">${icon(
+                      record.ok ? "check" : "info",
+                    )}</span>
+                    <div class="cleanup-copy">
+                      <div class="cleanup-name">${escapeHtml(
+                        record.appName,
+                      )}<span class="cleanup-badge ${
+                        record.ok ? "is-referenced" : "is-suspect"
+                      }">${record.ok ? "已卸载" : "未完成"}</span></div>
+                      <div class="cleanup-meta">${formatCleanupDateTime(record.at)}${
+                        record.removedDirs > 0
+                          ? ` · 清理 ${record.removedDirs} 个目录`
+                          : ""
+                      }${record.files > 0 ? ` · ${record.files} 个文件` : ""}${
+                        record.registryRemoved ? " · 已清理注册表项" : ""
+                      }${
+                        record.exitCode !== null ? ` · 退出码 ${record.exitCode}` : ""
+                      }${record.timedOut ? " · 超时" : ""}</div>
+                    </div>
+                    <div class="cleanup-size">${
+                      record.freedBytes > 0 ? formatBytes(record.freedBytes) : "—"
+                    }</div>
+                  </div>`,
+                )
+                .join("")}</div>`;
+  return `<div class="settings-section">
+    <div class="perf-head">
+      <div>
+        <h3 class="settings-section-title">最近卸载记录</h3>
+        <p class="background-lead">记录通过启点执行的卸载结果（时间、释放空间与清理项），仅保存在本机，最多保留 40 条。</p>
+      </div>
+      <div class="cleanup-head-actions">
+        <button class="ghost-btn" data-settings-action="cleanup-history-refresh" data-focus-key="cleanup-history-refresh"${
+          state.cleanupHistoryLoading ? " disabled" : ""
+        }>${icon("refresh")}${state.cleanupHistoryLoading ? "读取中…" : "刷新"}</button>
+        ${
+          list && list.length > 0
+            ? `<button class="ghost-btn" data-settings-action="cleanup-history-clear"${
+                state.cleanupHistoryBusy ? " disabled" : ""
+              }>${state.cleanupHistoryBusy ? "清空中…" : "清空记录"}</button>`
+            : ""
+        }
+      </div>
+    </div>
+    ${body}
+  </div>`;
+}
+
+function cleanupOverviewHtml(): string {
+  const apps = state.cleanupApps;
+  const scan = state.cleanupScan;
+  const registry = state.cleanupRegistry;
+  const history = state.cleanupHistory;
+  const appBytes = apps
+    ? apps.reduce((sum, app) => sum + cleanupAppSize(app).bytes, 0)
+    : 0;
+  const suspectBytes = scan
+    ? scan.candidates
+        .filter((item) => !item.referenced && !item.ignored)
+        .reduce((sum, item) => sum + item.sizeBytes, 0)
+    : 0;
+  const tiles = [
+    {
+      glyph: "box",
+      label: "已安装应用",
+      value: apps ? String(apps.length) : "—",
+      note: apps ? `合计 ${formatBytes(appBytes)}` : "读取中",
+    },
+    {
+      glyph: "trash",
+      label: "疑似残留",
+      value: scan ? String(scan.suspects) : "—",
+      note: scan
+        ? `约 ${formatBytes(suspectBytes)} · 已忽略 ${scan.ignoredCount}`
+        : "扫描中",
+    },
+    {
+      glyph: "layers",
+      label: "注册表残留",
+      value: registry ? String(registry.length) : "未扫描",
+      note: registry ? "失效的卸载登记" : "在下方扫描",
+    },
+    {
+      glyph: "check",
+      label: "卸载记录",
+      value: history ? String(history.length) : "—",
+      note:
+        history && history.length > 0
+          ? `最近 ${formatCleanupDateTime(history[0].at)}`
+          : "暂无记录",
+    },
+  ];
+  return `<div class="cleanup-overview">${tiles
+    .map(
+      (tile) => `<div class="cleanup-stat">
+        <span class="cleanup-stat-icon">${icon(tile.glyph)}</span>
+        <div class="cleanup-stat-copy">
+          <span class="cleanup-stat-label">${tile.label}</span>
+          <strong class="cleanup-stat-value">${tile.value}</strong>
+          <small class="cleanup-stat-note">${escapeHtml(tile.note)}</small>
+        </div>
+      </div>`,
+    )
+    .join("")}</div>`;
+}
+
+function cleanupPanel(): string {
+  return `${cleanupOverviewHtml()}${cleanupAppsSection()}${cleanupFolderSection()}${cleanupRegistrySection()}${cleanupBrokenSection()}${cleanupHistorySection()}`;
+}
+
 function toggleCleanupCandidate(id: string): void {
   if (state.cleanupBusy) return;
   const candidate = state.cleanupScan?.candidates.find((item) => item.id === id);
-  if (!candidate || candidate.referenced) return;
+  if (!candidate || candidate.referenced || candidate.ignored) return;
   if (state.cleanupSelected.has(id)) state.cleanupSelected.delete(id);
   else state.cleanupSelected.add(id);
   state.cleanupPendingDelete = false;
@@ -8165,7 +8771,9 @@ function toggleCleanupCandidate(id: string): void {
 
 function toggleCleanupSelectAll(): void {
   if (state.cleanupBusy) return;
-  const selectable = cleanupCandidates().filter((candidate) => !candidate.referenced);
+  const selectable = cleanupCandidates().filter(
+    (candidate) => !candidate.referenced && !candidate.ignored,
+  );
   const selectedVisible = selectable.filter((candidate) =>
     state.cleanupSelected.has(candidate.id),
   );
@@ -8213,12 +8821,7 @@ async function runCleanupDelete(paths: string[]): Promise<void> {
       const candidates = state.cleanupScan.candidates.filter(
         (candidate) => !deleted.has(candidate.path),
       );
-      state.cleanupScan = {
-        ...state.cleanupScan,
-        candidates,
-        suspects: candidates.filter((candidate) => !candidate.referenced).length,
-        totalBytes: candidates.reduce((sum, candidate) => sum + candidate.sizeBytes, 0),
-      };
+      state.cleanupScan = recomputeCleanupScan(state.cleanupScan, candidates);
     }
     state.cleanupSelected = new Set<string>();
     const locked = report.locked ?? [];
@@ -8287,6 +8890,205 @@ async function openCleanupFolder(path: string): Promise<void> {
     await api.cleanupOpen(path);
   } catch (error) {
     showToast(`无法打开文件夹：${String(error)}`, "error");
+  }
+}
+
+async function toggleCleanupAppDetail(id: string): Promise<void> {
+  if (state.cleanupAppDetailId === id) {
+    state.cleanupAppDetailId = null;
+    state.cleanupAppDetail = null;
+    state.cleanupAppDetailError = null;
+    state.cleanupAppDetailLoading = false;
+    refreshActive();
+    return;
+  }
+  await loadCleanupAppDetail(id);
+}
+
+async function loadCleanupAppDetail(id: string): Promise<void> {
+  state.cleanupAppDetailId = id;
+  state.cleanupAppDetail = null;
+  state.cleanupAppDetailError = null;
+  state.cleanupAppDetailLoading = true;
+  refreshActive();
+  try {
+    const detail = await api.cleanupAppDetail(id);
+    if (state.cleanupAppDetailId !== id) return;
+    state.cleanupAppDetail = detail;
+  } catch (error) {
+    if (state.cleanupAppDetailId !== id) return;
+    state.cleanupAppDetailError = String(error);
+  } finally {
+    if (state.cleanupAppDetailId === id) {
+      state.cleanupAppDetailLoading = false;
+      refreshActive();
+    }
+  }
+}
+
+async function measureCleanupApps(): Promise<void> {
+  if (state.cleanupMeasureBusy || !state.cleanupApps || state.cleanupApps.length === 0) return;
+  state.cleanupMeasureBusy = true;
+  refreshActive();
+  try {
+    const list = await api.cleanupMeasureApps(state.cleanupApps.map((app) => app.id));
+    const next: Record<string, CleanupAppMeasure> = {};
+    for (const item of list) next[item.id] = item;
+    state.cleanupAppSizes = next;
+    const counted = list.filter((item) => item.sizeBytes > 0).length;
+    showToast(`已统计 ${counted} 个应用的安装目录占用`, "success");
+  } catch (error) {
+    showToast(`统计实际占用失败：${String(error)}`, "error");
+  } finally {
+    state.cleanupMeasureBusy = false;
+    refreshActive();
+  }
+}
+
+async function exportCleanupApps(): Promise<void> {
+  if (state.cleanupExportBusy) return;
+  state.cleanupExportBusy = true;
+  refreshActive();
+  try {
+    const path = await api.cleanupExportApps();
+    showToast(`已导出应用列表：${path}`, "success");
+  } catch (error) {
+    showToast(`导出应用列表失败：${String(error)}`, "error");
+  } finally {
+    state.cleanupExportBusy = false;
+    refreshActive();
+  }
+}
+
+async function loadCleanupHistory(): Promise<void> {
+  if (state.cleanupHistoryLoading || !moduleReady("cleanup")) return;
+  state.cleanupHistoryLoading = true;
+  state.cleanupHistoryError = null;
+  refreshActive();
+  try {
+    state.cleanupHistory = await api.cleanupHistory();
+  } catch (error) {
+    state.cleanupHistoryError = String(error);
+  } finally {
+    state.cleanupHistoryLoading = false;
+    refreshActive();
+  }
+}
+
+async function clearCleanupHistory(): Promise<void> {
+  if (state.cleanupHistoryBusy) return;
+  state.cleanupHistoryBusy = true;
+  refreshActive();
+  try {
+    await api.cleanupClearHistory();
+    state.cleanupHistory = [];
+    showToast("已清空卸载记录", "success");
+  } catch (error) {
+    showToast(`清空卸载记录失败：${String(error)}`, "error");
+  } finally {
+    state.cleanupHistoryBusy = false;
+    refreshActive();
+  }
+}
+
+async function loadCleanupRegistry(): Promise<void> {
+  if (state.cleanupRegistryLoading || !moduleReady("cleanup")) return;
+  state.cleanupRegistryLoading = true;
+  state.cleanupRegistryError = null;
+  state.cleanupRegistryPending = false;
+  refreshActive();
+  try {
+    state.cleanupRegistry = await api.cleanupScanRegistry();
+    state.cleanupRegistrySelected = new Set<string>();
+  } catch (error) {
+    state.cleanupRegistryError = String(error);
+  } finally {
+    state.cleanupRegistryLoading = false;
+    refreshActive();
+  }
+}
+
+function toggleCleanupRegistry(id: string): void {
+  if (state.cleanupRegistryBusy) return;
+  if (state.cleanupRegistrySelected.has(id)) state.cleanupRegistrySelected.delete(id);
+  else state.cleanupRegistrySelected.add(id);
+  state.cleanupRegistryPending = false;
+  refreshActive();
+}
+
+function toggleCleanupRegistrySelectAll(): void {
+  if (state.cleanupRegistryBusy) return;
+  const list = state.cleanupRegistry ?? [];
+  const allSelected =
+    list.length > 0 && list.every((item) => state.cleanupRegistrySelected.has(item.id));
+  state.cleanupRegistrySelected = allSelected
+    ? new Set<string>()
+    : new Set(list.map((item) => item.id));
+  state.cleanupRegistryPending = false;
+  refreshActive();
+}
+
+function requestCleanupRegistryDelete(): void {
+  if (state.cleanupRegistryBusy) return;
+  const ids = (state.cleanupRegistry ?? [])
+    .filter((item) => state.cleanupRegistrySelected.has(item.id))
+    .map((item) => item.id);
+  if (ids.length === 0) {
+    showToast("请先选择要删除的注册表残留", "info");
+    return;
+  }
+  if (!state.cleanupRegistryPending) {
+    state.cleanupRegistryPending = true;
+    refreshActive();
+    window.setTimeout(() => {
+      if (state.cleanupRegistryPending) {
+        state.cleanupRegistryPending = false;
+        refreshActive();
+      }
+    }, 5000);
+    return;
+  }
+  void runCleanupRegistryDelete(ids);
+}
+
+async function runCleanupRegistryDelete(ids: string[]): Promise<void> {
+  state.cleanupRegistryPending = false;
+  state.cleanupRegistryBusy = true;
+  refreshActive();
+  try {
+    const report = await api.cleanupDeleteRegistry(ids);
+    state.cleanupRegistryLast = report;
+    if (report.errors.length === 0) {
+      const removing = new Set(ids);
+      state.cleanupRegistry = (state.cleanupRegistry ?? []).filter(
+        (item) => !removing.has(item.id),
+      );
+    }
+    // 部分项可能因权限或重新校验失败而保留，重新扫描保证列表与真实状态一致。
+    try {
+      state.cleanupRegistry = await api.cleanupScanRegistry();
+    } catch {
+      // 重新扫描失败时保留现有列表
+    }
+    state.cleanupRegistrySelected = new Set<string>();
+    if (report.removed.length > 0) {
+      showToast(
+        `已删除 ${report.removed.length} 个注册表残留${
+          report.errors.length > 0 ? `，${report.errors.length} 项失败` : ""
+        }`,
+        report.errors.length > 0 ? "info" : "success",
+      );
+    } else {
+      showToast(
+        `删除注册表残留失败：${report.errors[0] ?? "未知原因"}`,
+        "error",
+      );
+    }
+  } catch (error) {
+    showToast(`删除注册表残留失败：${String(error)}`, "error");
+  } finally {
+    state.cleanupRegistryBusy = false;
+    refreshActive();
   }
 }
 
@@ -8607,6 +9409,13 @@ async function runUninstallFlow(): Promise<void> {
     if (exitOk) {
       removed = removeUninstalledApp(app);
       state.cleanupApps = (state.cleanupApps ?? []).filter((item) => item.id !== app.id);
+      if (state.cleanupAppDetailId === app.id) {
+        state.cleanupAppDetailId = null;
+        state.cleanupAppDetail = null;
+        state.cleanupAppDetailLoading = false;
+        state.cleanupAppDetailError = null;
+      }
+      void loadCleanupHistory();
       if (report.removedDirs.length > 0 && state.cleanupScan) {
         const removedDirs = new Set(report.removedDirs);
         state.cleanupScan = {
@@ -11503,6 +12312,35 @@ async function onModalClick(event: MouseEvent): Promise<void> {
     case "cleanup-apps-refresh":
       void loadCleanupApps();
       return;
+    case "cleanup-apps-measure":
+      void measureCleanupApps();
+      return;
+    case "cleanup-apps-export":
+      void exportCleanupApps();
+      return;
+    case "cleanup-app-filter": {
+      const value = actionEl.dataset.value as UiState["cleanupAppFilter"] | undefined;
+      if (
+        value === "all" ||
+        value === "uninstallable" ||
+        value === "portable" ||
+        value === "current" ||
+        value === "allUsers"
+      ) {
+        state.cleanupAppFilter = value;
+        refreshActive();
+      }
+      return;
+    }
+    case "cleanup-app-detail": {
+      const id = actionEl.dataset.id;
+      if (id) void toggleCleanupAppDetail(id);
+      return;
+    }
+    case "cleanup-app-detail-retry": {
+      if (state.cleanupAppDetailId) void loadCleanupAppDetail(state.cleanupAppDetailId);
+      return;
+    }
     case "cleanup-uninstall-open": {
       const id = actionEl.dataset.id;
       if (id) openUninstallDialogById(id);
@@ -11513,25 +12351,62 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       return;
     case "cleanup-filter": {
       const value = actionEl.dataset.value as UiState["cleanupFilter"] | undefined;
-      if (value === "all" || value === "suspect" || value === "large") {
+      if (value === "all" || value === "suspect" || value === "large" || value === "ignored") {
         state.cleanupFilter = value;
         state.cleanupPendingDelete = false;
         refreshActive();
       }
       return;
     }
-    case "cleanup-app-sort": {
+    case "cleanup-folder-sort": {
       const value = actionEl.dataset.value;
-      if (value !== "name" && value !== "size") return;
-      if (state.cleanupAppSort === value) return;
-      state.cleanupAppSort = value;
-      for (const chip of document.querySelectorAll<HTMLElement>('[data-settings-action="cleanup-app-sort"]')) {
-        chip.classList.toggle("is-active", chip.dataset.value === value);
-        chip.setAttribute("aria-pressed", String(chip.dataset.value === value));
-      }
-      refreshCleanupAppList();
+      if (value !== "size" && value !== "modified") return;
+      if (state.cleanupFolderSort === value) return;
+      state.cleanupFolderSort = value;
+      refreshActive();
       return;
     }
+    case "cleanup-ignore": {
+      const path = actionEl.dataset.path;
+      const ignored = actionEl.dataset.ignored === "true";
+      if (path) void setCleanupCandidateIgnored(path, ignored);
+      return;
+    }
+    case "cleanup-app-sort": {
+      const value = actionEl.dataset.value;
+      if (
+        value !== "name" &&
+        value !== "size" &&
+        value !== "date" &&
+        value !== "publisher"
+      ) {
+        return;
+      }
+      if (state.cleanupAppSort === value) return;
+      state.cleanupAppSort = value;
+      refreshActive();
+      return;
+    }
+    case "cleanup-registry-scan":
+      void loadCleanupRegistry();
+      return;
+    case "cleanup-registry-toggle": {
+      const id = actionEl.dataset.id;
+      if (id) toggleCleanupRegistry(id);
+      return;
+    }
+    case "cleanup-registry-select-all":
+      toggleCleanupRegistrySelectAll();
+      return;
+    case "cleanup-registry-delete":
+      requestCleanupRegistryDelete();
+      return;
+    case "cleanup-history-refresh":
+      void loadCleanupHistory();
+      return;
+    case "cleanup-history-clear":
+      void clearCleanupHistory();
+      return;
     case "shortcut-scan":
       void loadBrokenShortcuts();
       return;
@@ -13424,6 +14299,12 @@ els.contentBody.addEventListener("input", (event) => {
   if (input) {
     state.cleanupAppQuery = input.value;
     refreshCleanupAppList();
+    return;
+  }
+  const folderSearch = target.closest<HTMLInputElement>("[data-cleanup-folder-search]");
+  if (folderSearch) {
+    state.cleanupFolderQuery = folderSearch.value;
+    refreshCleanupFolderList();
     return;
   }
   const optSearch = target.closest<HTMLInputElement>("[data-opt-search]");

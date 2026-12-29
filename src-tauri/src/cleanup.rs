@@ -11,6 +11,10 @@ const MODULE_ID: &str = "cleanup";
 const MAX_CANDIDATES: usize = 240;
 const STATS_THREADS: usize = 6;
 const UNINSTALL_TIMEOUT_SECS: u64 = 600;
+const IGNORE_FILE: &str = "cleanup-ignored.json";
+const HISTORY_FILE: &str = "cleanup-history.json";
+const HISTORY_LIMIT: usize = 40;
+const MAX_DATA_DIRS: usize = 12;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +29,9 @@ pub struct CleanupCandidate {
     pub last_modified: u64,
     /// 是否仍被已安装应用、快捷方式或运行中进程引用。
     pub referenced: bool,
+    /// 是否被用户标记为忽略（不再算作疑似残留）。
+    #[serde(default)]
+    pub ignored: bool,
 }
 
 /// 正占用某个路径的进程，供删除失败时提示用户先关闭它。
@@ -43,8 +50,11 @@ pub struct CleanupScan {
     pub references: u64,
     pub roots: Vec<String>,
     pub scanned_dirs: u64,
-    /// 未被引用的疑似残留数量。
+    /// 未被引用且未被忽略的疑似残留数量。
     pub suspects: u64,
+    /// 被用户标记为忽略的文件夹数量。
+    #[serde(default)]
+    pub ignored_count: u64,
     /// 当前列出文件夹的合计大小。
     pub total_bytes: u64,
     pub advanced_ok: bool,
@@ -80,6 +90,84 @@ pub struct CleanupApp {
     pub quiet: bool,
     /// 是否能调用应用自带卸载程序；便携版/未登记应用为 false。
     pub uninstallable: bool,
+    /// 注册表 InstallDate 的原始值（通常为 YYYYMMDD）。
+    #[serde(default)]
+    pub install_date: Option<String>,
+}
+
+/// 已安装应用安装目录的实测占用。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppMeasure {
+    pub id: String,
+    pub size_bytes: u64,
+    pub files: u64,
+}
+
+/// 应用关联的数据目录（LocalAppData / Roaming / ProgramData 下的同名目录）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDataDir {
+    pub path: String,
+    pub size_bytes: u64,
+    pub files: u64,
+}
+
+/// 应用详情：安装目录实测统计、关联数据目录与卸载登记信息。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDetail {
+    pub id: String,
+    pub name: String,
+    pub publisher: Option<String>,
+    pub version: Option<String>,
+    pub scope: String,
+    pub install_location: Option<String>,
+    pub install_date: Option<String>,
+    pub folder_size: u64,
+    pub folder_files: u64,
+    pub folder_modified: u64,
+    pub data_dirs: Vec<AppDataDir>,
+    pub registry_key: String,
+    pub uninstall_command: Option<String>,
+    pub quiet_command: Option<String>,
+    pub uninstallable: bool,
+}
+
+/// 注册表中已失效的卸载登记（卸载程序与安装目录均不存在）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryOrphan {
+    pub id: String,
+    pub name: String,
+    pub publisher: Option<String>,
+    pub version: Option<String>,
+    pub key_path: String,
+    pub scope: String,
+    pub install_location: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryDeleteReport {
+    pub removed: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// 一次卸载操作的历史记录。
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallRecord {
+    pub at: u64,
+    pub app_name: String,
+    pub freed_bytes: u64,
+    pub files: u64,
+    pub removed_dirs: u64,
+    pub registry_removed: bool,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub ok: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,7 +199,8 @@ pub fn scan(base: &Path) -> Result<CleanupScan, String> {
     require_installed(base)?;
     #[cfg(windows)]
     {
-        scan_windows()
+        let ignored = load_ignored(base);
+        scan_windows(&ignored)
     }
     #[cfg(not(windows))]
     {
@@ -127,12 +216,108 @@ pub fn delete(
     require_installed(base)?;
     #[cfg(windows)]
     {
-        delete_windows(paths, recycle)
+        delete_windows(base, paths, recycle)
     }
     #[cfg(not(windows))]
     {
         let _ = (paths, recycle);
         Err("应用清理目前只支持 Windows".to_string())
+    }
+}
+
+/// 标记或取消标记某个目录为「忽略」，忽略的目录不计入疑似残留。
+pub fn set_ignored(base: &Path, path: &str, ignored: bool) -> Result<Vec<String>, String> {
+    require_installed(base)?;
+    let target = PathBuf::from(path);
+    validate_scope(&target)?;
+    let key = normalize_path(&target);
+    let mut list = load_ignored(base);
+    if ignored {
+        if !list.iter().any(|item| *item == key) {
+            list.push(key);
+        }
+    } else {
+        list.retain(|item| *item != key);
+    }
+    save_ignored(base, &list)?;
+    Ok(list)
+}
+
+pub fn measure_apps(base: &Path, ids: Vec<String>) -> Result<Vec<AppMeasure>, String> {
+    require_installed(base)?;
+    #[cfg(windows)]
+    {
+        measure_windows(&ids)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ids;
+        Err("应用占用统计目前只支持 Windows".to_string())
+    }
+}
+
+pub fn app_detail(base: &Path, id: &str) -> Result<AppDetail, String> {
+    require_installed(base)?;
+    #[cfg(windows)]
+    {
+        detail_windows(id)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        Err("应用详情目前只支持 Windows".to_string())
+    }
+}
+
+pub fn scan_registry(base: &Path) -> Result<Vec<RegistryOrphan>, String> {
+    require_installed(base)?;
+    #[cfg(windows)]
+    {
+        registry_orphans()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("注册表残留扫描目前只支持 Windows".to_string())
+    }
+}
+
+pub fn delete_registry(base: &Path, ids: Vec<String>) -> Result<RegistryDeleteReport, String> {
+    require_installed(base)?;
+    #[cfg(windows)]
+    {
+        delete_registry_orphans(ids)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ids;
+        Err("注册表残留清理目前只支持 Windows".to_string())
+    }
+}
+
+pub fn history(base: &Path) -> Result<Vec<UninstallRecord>, String> {
+    require_installed(base)?;
+    Ok(load_history(base))
+}
+
+pub fn clear_history(base: &Path) -> Result<(), String> {
+    require_installed(base)?;
+    let path = base.join(HISTORY_FILE);
+    if path.exists() {
+        fs::remove_file(&path).map_err(|error| format!("清空卸载记录失败：{error}"))?;
+    }
+    Ok(())
+}
+
+pub fn export_apps(base: &Path) -> Result<String, String> {
+    require_installed(base)?;
+    #[cfg(windows)]
+    {
+        export_windows(base)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = base;
+        Err("导出应用列表目前只支持 Windows".to_string())
     }
 }
 
@@ -159,13 +344,78 @@ pub fn uninstall(base: &Path, id: &str, remove_leftovers: bool) -> Result<Uninst
     require_installed(base)?;
     #[cfg(windows)]
     {
-        uninstall_windows(id, remove_leftovers)
+        let report = uninstall_windows(id, remove_leftovers)?;
+        record_uninstall(base, &report);
+        Ok(report)
     }
     #[cfg(not(windows))]
     {
         let _ = (id, remove_leftovers);
         Err("应用卸载目前只支持 Windows".to_string())
     }
+}
+
+fn load_ignored(base: &Path) -> Vec<String> {
+    let path = base.join(IGNORE_FILE);
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut list: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
+    list.retain(|item| !item.trim().is_empty());
+    list.sort();
+    list.dedup();
+    list
+}
+
+fn save_ignored(base: &Path, list: &[String]) -> Result<(), String> {
+    write_json_file(&base.join(IGNORE_FILE), list)
+}
+
+fn load_history(base: &Path) -> Vec<UninstallRecord> {
+    let path = base.join(HISTORY_FILE);
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn record_uninstall(base: &Path, report: &UninstallReport) {
+    let success = report
+        .exit_code
+        .map(|code| matches!(code, 0 | 1641 | 3010))
+        .unwrap_or(false);
+    let record = UninstallRecord {
+        at: crate::store::now_millis(),
+        app_name: report.app_name.clone(),
+        freed_bytes: report.freed_bytes,
+        files: report.files,
+        removed_dirs: report.removed_dirs.len() as u64,
+        registry_removed: report.registry_removed,
+        exit_code: report.exit_code,
+        timed_out: report.timed_out,
+        ok: success,
+    };
+    let mut list = load_history(base);
+    list.insert(0, record);
+    list.truncate(HISTORY_LIMIT);
+    let _ = write_json_file(&base.join(HISTORY_FILE), &list);
+}
+
+fn write_json_file<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
+    let data = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("qidian-cleanup.json");
+    let tmp = path.with_file_name(format!("{file_name}.tmp"));
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    fs::write(&tmp, data).map_err(|error| format!("无法写入临时文件：{error}"))?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path).map_err(|error| format!("无法写入文件：{error}"))
 }
 
 fn protected_names() -> &'static [&'static str] {
@@ -393,7 +643,7 @@ struct FolderSeed {
 }
 
 #[cfg(windows)]
-fn scan_windows() -> Result<CleanupScan, String> {
+fn scan_windows(ignored: &[String]) -> Result<CleanupScan, String> {
     let roots = scan_roots();
     if roots.is_empty() {
         return Err("没有找到可扫描的安装或应用数据目录".to_string());
@@ -409,6 +659,7 @@ fn scan_windows() -> Result<CleanupScan, String> {
             roots: root_paths,
             scanned_dirs: 0,
             suspects: 0,
+            ignored_count: 0,
             total_bytes: 0,
             advanced_ok: false,
         });
@@ -445,6 +696,8 @@ fn scan_windows() -> Result<CleanupScan, String> {
     let stats = stats_parallel(&paths);
     let mut candidates = Vec::with_capacity(seeds.len());
     for (seed, (size_bytes, files)) in seeds.into_iter().zip(stats) {
+        let key = normalize_path(&seed.path);
+        let ignored_flag = ignored.iter().any(|item| *item == key);
         candidates.push(CleanupCandidate {
             id: stable_id(&seed.path),
             name: seed.name,
@@ -455,13 +708,18 @@ fn scan_windows() -> Result<CleanupScan, String> {
             files,
             last_modified: seed.last_modified,
             referenced: seed.referenced,
+            ignored: ignored_flag,
         });
     }
 
     candidates.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
     candidates.truncate(MAX_CANDIDATES);
     let total_bytes = candidates.iter().map(|item| item.size_bytes).sum();
-    let suspects = candidates.iter().filter(|item| !item.referenced).count() as u64;
+    let suspects = candidates
+        .iter()
+        .filter(|item| !item.referenced && !item.ignored)
+        .count() as u64;
+    let ignored_count = candidates.iter().filter(|item| item.ignored).count() as u64;
 
     Ok(CleanupScan {
         candidates,
@@ -469,6 +727,7 @@ fn scan_windows() -> Result<CleanupScan, String> {
         roots: root_paths,
         scanned_dirs,
         suspects,
+        ignored_count,
         total_bytes,
         advanced_ok: true,
     })
@@ -725,7 +984,11 @@ fn process_name(pid: u32) -> String {
 }
 
 #[cfg(windows)]
-fn delete_windows(paths: Vec<String>, recycle: bool) -> Result<CleanupDeleteReport, String> {
+fn delete_windows(
+    base: &Path,
+    paths: Vec<String>,
+    recycle: bool,
+) -> Result<CleanupDeleteReport, String> {
     if paths.is_empty() {
         return Err("没有选择要删除的文件夹".to_string());
     }
@@ -809,6 +1072,23 @@ fn delete_windows(paths: Vec<String>, recycle: bool) -> Result<CleanupDeleteRepo
             if result.pending > 0 {
                 report.pending_reboot.push(raw);
             }
+        }
+    }
+    if !report.deleted.is_empty() {
+        // 已删除的目录从忽略名单移除，避免名单无限增长。
+        let removed: HashSet<String> = report
+            .deleted
+            .iter()
+            .map(|raw| normalize_path(Path::new(raw)))
+            .collect();
+        let list = load_ignored(base);
+        let next: Vec<String> = list
+            .iter()
+            .filter(|item| !removed.contains(*item))
+            .cloned()
+            .collect();
+        if next.len() != list.len() {
+            let _ = save_ignored(base, &next);
         }
     }
     // 删除失败时顺带定位占用者，前端一次调用即可提示用户关掉哪个进程。
@@ -969,6 +1249,13 @@ impl Hive {
             Hive::Machine => "所有用户",
         }
     }
+
+    fn path(self) -> &'static str {
+        match self {
+            Hive::Current => "HKEY_CURRENT_USER",
+            Hive::Machine => "HKEY_LOCAL_MACHINE",
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -985,6 +1272,7 @@ struct UninstallEntry {
     uninstall: Option<String>,
     quiet_uninstall: Option<String>,
     estimated_kb: Option<u32>,
+    install_date: Option<String>,
 }
 
 #[cfg(windows)]
@@ -1048,6 +1336,7 @@ fn registry_entries() -> Vec<UninstallEntry> {
                 uninstall,
                 quiet_uninstall: read_string(&key, "QuietUninstallString"),
                 estimated_kb: key.get_value::<u32, _>("EstimatedSize").ok(),
+                install_date: read_string(&key, "InstallDate"),
             });
         }
     }
@@ -1121,40 +1410,349 @@ fn stable_app_id(key_name: &str) -> String {
 }
 
 #[cfg(windows)]
+fn app_from_entry(entry: &UninstallEntry) -> CleanupApp {
+    CleanupApp {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        publisher: entry.publisher.clone(),
+        version: entry.version.clone(),
+        install_location: entry
+            .install_location
+            .as_deref()
+            .and_then(clean_dir)
+            .map(|path| path.to_string_lossy().to_string())
+            .or_else(|| {
+                entry
+                    .display_icon
+                    .as_deref()
+                    .and_then(extract_path)
+                    .and_then(|exe| exe.parent().map(|parent| parent.to_string_lossy().to_string()))
+            }),
+        size_bytes: entry.estimated_kb.map(|kb| u64::from(kb) * 1024).unwrap_or(0),
+        scope: entry.hive.label().to_string(),
+        icon_path: entry
+            .display_icon
+            .as_deref()
+            .and_then(extract_path)
+            .map(|path| path.to_string_lossy().to_string()),
+        quiet: entry.quiet_uninstall.is_some(),
+        uninstallable: true,
+        install_date: entry.install_date.clone(),
+    }
+}
+
+#[cfg(windows)]
 fn list_windows() -> Vec<CleanupApp> {
     let mut apps: Vec<CleanupApp> = registry_entries()
-        .into_iter()
+        .iter()
         .filter(|entry| entry.uninstall.is_some())
-        .map(|entry| CleanupApp {
-            id: entry.id,
-            name: entry.name,
-            publisher: entry.publisher,
-            version: entry.version,
-            install_location: entry
-                .install_location
-                .as_deref()
-                .and_then(clean_dir)
-                .map(|path| path.to_string_lossy().to_string())
-                .or_else(|| {
-                    entry
-                        .display_icon
-                        .as_deref()
-                        .and_then(extract_path)
-                        .and_then(|exe| exe.parent().map(|parent| parent.to_string_lossy().to_string()))
-                }),
-            size_bytes: entry.estimated_kb.map(|kb| u64::from(kb) * 1024).unwrap_or(0),
-            scope: entry.hive.label().to_string(),
-            icon_path: entry
-                .display_icon
-                .as_deref()
-                .and_then(extract_path)
-                .map(|path| path.to_string_lossy().to_string()),
-            quiet: entry.quiet_uninstall.is_some(),
-            uninstallable: true,
-        })
+        .map(app_from_entry)
         .collect();
     apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     apps
+}
+
+#[cfg(windows)]
+fn measure_windows(ids: &[String]) -> Result<Vec<AppMeasure>, String> {
+    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let apps = list_windows();
+    let mut targets: Vec<(String, PathBuf)> = Vec::new();
+    let mut measures: Vec<AppMeasure> = Vec::new();
+    for app in apps {
+        if !wanted.is_empty() && !wanted.contains(app.id.as_str()) {
+            continue;
+        }
+        let path = app.install_location.as_deref().map(PathBuf::from);
+        match path {
+            Some(path) if path.is_dir() => targets.push((app.id, path)),
+            _ => measures.push(AppMeasure {
+                id: app.id,
+                size_bytes: 0,
+                files: 0,
+            }),
+        }
+    }
+    let paths: Vec<PathBuf> = targets.iter().map(|(_, path)| path.clone()).collect();
+    let stats = stats_parallel(&paths);
+    for ((id, _), (size_bytes, files)) in targets.into_iter().zip(stats) {
+        measures.push(AppMeasure {
+            id,
+            size_bytes,
+            files,
+        });
+    }
+    Ok(measures)
+}
+
+#[cfg(windows)]
+fn detail_windows(id: &str) -> Result<AppDetail, String> {
+    let entry = registry_entries()
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| "应用不存在或已经被卸载".to_string())?;
+    let app = app_from_entry(&entry);
+    let folder = app.install_location.as_deref().map(PathBuf::from);
+    let (folder_size, folder_files, folder_modified) = match folder.as_deref() {
+        Some(path) if path.is_dir() => {
+            let (size, files) = dir_stats(path);
+            let modified = fs::symlink_metadata(path)
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0);
+            (size, files, modified)
+        }
+        _ => (0, 0, 0),
+    };
+    let data_dirs = matching_data_dirs(&entry);
+    let registry_key = format!(
+        "{}\\{}\\{}",
+        entry.hive.path(),
+        UNINSTALL_PATH,
+        entry.key_name
+    );
+    Ok(AppDetail {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        publisher: entry.publisher.clone(),
+        version: entry.version.clone(),
+        scope: entry.hive.label().to_string(),
+        install_location: app.install_location,
+        install_date: entry.install_date.clone(),
+        folder_size,
+        folder_files,
+        folder_modified,
+        data_dirs,
+        registry_key,
+        uninstall_command: entry.uninstall.clone(),
+        quiet_command: entry.quiet_uninstall.clone(),
+        uninstallable: entry.uninstall.is_some(),
+    })
+}
+
+/// 在 LocalAppData / AppData\Roaming / ProgramData 一级目录中按名称与发布者关键词匹配应用数据目录。
+#[cfg(windows)]
+fn matching_data_dirs(entry: &UninstallEntry) -> Vec<AppDataDir> {
+    let mut tokens = name_tokens(&entry.name);
+    if let Some(publisher) = &entry.publisher {
+        tokens.extend(name_tokens(publisher));
+    }
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(path));
+    }
+    if let Some(path) = std::env::var_os("APPDATA") {
+        roots.push(PathBuf::from(path));
+    }
+    if let Some(path) = std::env::var_os("ProgramData") {
+        roots.push(PathBuf::from(path));
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        for (path, name, _) in child_dirs(&root) {
+            if name.eq_ignore_ascii_case("programs") {
+                continue;
+            }
+            let lower = name.to_lowercase();
+            if tokens.iter().any(|token| lower.contains(token.as_str()))
+                && !found.iter().any(|item| item == &path)
+            {
+                found.push(path);
+            }
+            if found.len() >= MAX_DATA_DIRS {
+                break;
+            }
+        }
+        if found.len() >= MAX_DATA_DIRS {
+            break;
+        }
+    }
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let stats = stats_parallel(&found);
+    found
+        .into_iter()
+        .zip(stats)
+        .map(|(path, (size_bytes, files))| AppDataDir {
+            path: path.to_string_lossy().to_string(),
+            size_bytes,
+            files,
+        })
+        .collect()
+}
+
+/// 卸载命令是否仍指向存在的程序；msiexec / rundll32 视为系统自带可用程序。
+#[cfg(windows)]
+fn command_alive(raw: &str) -> bool {
+    let text = expand_env(raw.trim());
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for ch in text.chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            ' ' | '\t' if !quoted => {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    let Some(program) = parts.first() else {
+        return false;
+    };
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    if matches!(name.as_str(), "msiexec.exe" | "rundll32.exe") {
+        return true;
+    }
+    let path = PathBuf::from(program.trim_matches('"'));
+    path.is_absolute() && path.is_file()
+}
+
+/// 判定一条卸载登记是否已经失效：卸载程序与安装目录（含图标路径）均不存在。
+#[cfg(windows)]
+fn orphan_reason(entry: &UninstallEntry) -> Option<String> {
+    let uninstall_alive = entry
+        .uninstall
+        .as_deref()
+        .map(command_alive)
+        .unwrap_or(false);
+    if uninstall_alive {
+        return None;
+    }
+    let location_alive = entry
+        .install_location
+        .as_deref()
+        .and_then(clean_dir)
+        .map(|path| path.exists())
+        .unwrap_or(false);
+    if location_alive {
+        return None;
+    }
+    let icon_alive = entry
+        .display_icon
+        .as_deref()
+        .and_then(extract_path)
+        .map(|path| path.exists())
+        .unwrap_or(false);
+    if icon_alive {
+        return None;
+    }
+    Some("卸载程序与安装目录均已不存在".to_string())
+}
+
+#[cfg(windows)]
+fn registry_orphans() -> Result<Vec<RegistryOrphan>, String> {
+    let mut list: Vec<RegistryOrphan> = registry_entries()
+        .into_iter()
+        .filter_map(|entry| {
+            let reason = orphan_reason(&entry)?;
+            Some(RegistryOrphan {
+                id: entry.id.clone(),
+                name: entry.name.clone(),
+                publisher: entry.publisher.clone(),
+                version: entry.version.clone(),
+                key_path: format!(
+                    "{}\\{}\\{}",
+                    entry.hive.path(),
+                    UNINSTALL_PATH,
+                    entry.key_name
+                ),
+                scope: entry.hive.label().to_string(),
+                install_location: entry.install_location.clone(),
+                reason,
+            })
+        })
+        .collect();
+    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(list)
+}
+
+#[cfg(windows)]
+fn delete_registry_orphans(ids: Vec<String>) -> Result<RegistryDeleteReport, String> {
+    if ids.is_empty() {
+        return Err("没有选择要删除的注册表残留".to_string());
+    }
+    let entries = registry_entries();
+    let mut report = RegistryDeleteReport {
+        removed: Vec::new(),
+        errors: Vec::new(),
+    };
+    let mut seen = HashSet::new();
+    for id in ids {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(entry) = entries.iter().find(|entry| entry.id == id) else {
+            report.errors.push("注册表项不存在或已被清理".to_string());
+            continue;
+        };
+        if orphan_reason(entry).is_none() {
+            report
+                .errors
+                .push(format!("{}：重新检查后不再判定为残留，已跳过", entry.name));
+            continue;
+        }
+        if delete_entry_key(entry) {
+            report.removed.push(entry.name.clone());
+        } else {
+            report.errors.push(format!(
+                "{}：无法删除注册表项（可能需要管理员权限）",
+                entry.name
+            ));
+        }
+    }
+    Ok(report)
+}
+
+#[cfg(windows)]
+fn export_windows(base: &Path) -> Result<String, String> {
+    let apps = list_windows();
+    let mut lines = Vec::with_capacity(apps.len() + 1);
+    lines.push("名称,发布者,版本,安装目录,占用字节,范围,安装日期,可卸载".to_string());
+    for app in apps {
+        let fields = [
+            app.name.clone(),
+            app.publisher.unwrap_or_default(),
+            app.version.unwrap_or_default(),
+            app.install_location.unwrap_or_default(),
+            app.size_bytes.to_string(),
+            app.scope,
+            app.install_date.unwrap_or_default(),
+            if app.uninstallable { "是" } else { "否" }.to_string(),
+        ];
+        lines.push(fields.iter().map(|field| csv_field(field)).collect::<Vec<_>>().join(","));
+    }
+    let content = format!("\u{feff}{}\r\n", lines.join("\r\n"));
+    let desktop = std::env::var_os("USERPROFILE")
+        .map(|path| PathBuf::from(path).join("Desktop"))
+        .filter(|path| path.is_dir());
+    let dir = desktop.unwrap_or_else(|| base.to_path_buf());
+    let path = dir.join(format!("qidian-apps-{}.csv", crate::store::now_millis()));
+    fs::write(&path, content).map_err(|error| format!("写入应用列表失败：{error}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[cfg(windows)]
+fn csv_field(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
 }
 
 #[cfg(windows)]

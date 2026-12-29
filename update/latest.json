@@ -1,11 +1,11 @@
 {
-  "version": "3.11.5",
-  "notes": "### 修复开机自启动失败\n\n- **改用计划任务 XML 创建**：不再依赖 `schtasks /TR` 的引号拼接，改用 UTF-16 任务 XML（按当前用户 SID 绑定登录触发），修复含空格或中文用户名路径导致任务命令失效的问题。\n- **关闭电池限制与执行时长上限**：新任务明确设置「使用电池时也启动」「不因切换到电池而停止」「允许错过触发后补跑」「执行时长无限制（PT0S）」，修复笔记本电池供电登录不启动、以及运行超过 72 小时被任务计划程序终止的问题。\n- **登录后延迟与失败重启**：登录触发延迟 5 秒等待桌面与托盘就绪；任务失败后每分钟重试最多 3 次；同时禁止重复实例。\n- **自启动自愈**：启动时校验任务是否存在且未被禁用，发现缺失、被禁用或命令路径变化会重新创建；单次 `schtasks` 失败不再清空自启动状态，避免开关被悄悄关闭。\n- **注册表兜底**：计划任务创建失败时自动退回 HKCU Run 启动项，并清理任务管理器的旧「已禁用」标记；同时正确解码 `schtasks` / `whoami` 的 UTF-16 输出，兼容中文路径。",
-  "pub_date": "2026-12-29T08:09:28Z",
+  "version": "3.12.0",
+  "notes": "### 应用管理全面升级（应用管理插件 2.0.0）\n\n- **应用列表筛选与多字段排序**：已安装应用支持按名称、发布者、安装路径与版本搜索；新增「全部 / 带卸载程序 / 便携版 / 当前用户 / 所有用户」筛选，并按名称、占用、安装时间、发布者排序；列表顶部新增统计总览（已安装应用与合计占用、疑似残留与已忽略、注册表残留、卸载记录）。\n- **应用详情与数据目录**：每个应用可展开「详情」，查看安装目录实测占用、文件数、最后修改时间、安装日期、用户范围，自动匹配 LocalAppData / Roaming / ProgramData 下的关联数据目录并统计大小，同时展示卸载命令与注册表登记位置；详情里的目录可直接打开。\n- **实测占用统计与导出列表**：新增「计算实际占用」，并发统计所有应用安装目录的真实大小与文件数（不受注册表 EstimatedSize 缺失或失真的影响）；新增「导出列表」，把已安装应用导出为带 BOM 的 CSV 到桌面（名称、发布者、版本、安装目录、占用、范围、安装日期、可卸载）。\n- **残留清理增强**：残留列表新增搜索、按占用/最近修改排序与「已忽略」筛选；确认不是残留的目录可一键「忽略」，忽略后不再计入疑似残留，可随时取消忽略；扫描与删除继续保留引用保护与占用进程提示。\n- **注册表残留清理**：新增扫描失效的卸载登记（卸载程序与安装目录/图标路径均已不存在），支持多选删除并二次确认；删除只移除 Uninstall 注册表项，不删除任何文件，删除前会再次校验，权限不足时如实报告。\n- **卸载历史记录**：记录每次通过启点执行的卸载（时间、应用名、是否成功、释放空间、清理目录/文件数与注册表清理状态），最多保留 40 条，仅保存在本机，支持刷新与清空。\n- **插件与数据**：应用管理插件版本升级到 2.0.0，旧版本用户可在 设置 › 插件 看到「可更新」；忽略名单与卸载记录分别保存在本地 `cleanup-ignored.json` 与 `cleanup-history.json`。",
+  "pub_date": "2026-12-29T08:25:27Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v3.11.5/QiDian-Setup-3.11.5-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTYzanlWMG55dXRrVXhTb2RydC9IRFhZY3NZRnV0bHlrSXJoeUdCYWE3cTNsWVFSeHMybGtBcXIrcDRSOUZPTUJRRytCS2FrL2dYZ01CMENpT3hoL0E4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTMxNzY4CWZpbGU6UWlEaWFuLVNldHVwLTMuMTEuNS14NjQuZXhlCXZlcnNpb246My4xMS41CjNtSlk3Q0dUMDlxSjRHaDd2dkRIVmxHY1BJMUc1NWljbXZkTzFGbHJldlhYeFRWRFIrU0U2RXAramNQZiswM1V2TnVrazJUTVNiaTRjanY0RHBiN0NBPT0K"
+      "url": "https://github.com/wang-stares/qidian/releases/download/v3.12.0/QiDian-Setup-3.12.0-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTh6UEx0Qzg5MkFYaDltL291bzNVaGhaVS9PTnJtWXdVTG5ITmxkMlhnbmRXSmVnSDk1TzRibVJRejJ0Rzdudkx3WThON1JDazIzVTk5eVcza0dudkE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTMyNzI3CWZpbGU6UWlEaWFuLVNldHVwLTMuMTIuMC14NjQuZXhlCXZlcnNpb246My4xMi4wCjdVMmloTmpwWWtYQnJXbnhiRjVsYTRkcGMzT2lXMnZpSWhUWWhnbndNbURpRytZM01lRExXQjhPQ0hLSlVYSlJqbzl4L1N2cTBpQnkzejlLdGFwVUNBPT0K"
     }
   }
 }

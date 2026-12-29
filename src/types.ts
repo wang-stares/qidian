@@ -457,6 +457,8 @@ export interface CleanupCandidate {
   files: number;
   lastModified: number;
   referenced: boolean;
+  /** 用户标记为忽略后不再算作疑似残留。 */
+  ignored: boolean;
 }
 
 export interface CleanupScan {
@@ -465,6 +467,7 @@ export interface CleanupScan {
   roots: string[];
   scannedDirs: number;
   suspects: number;
+  ignoredCount: number;
   totalBytes: number;
   advancedOk: boolean;
 }
@@ -512,6 +515,67 @@ export interface CleanupApp {
   iconPath?: string | null;
   quiet: boolean;
   uninstallable: boolean;
+  /** 注册表 InstallDate 原始值（通常为 YYYYMMDD）。 */
+  installDate?: string | null;
+}
+
+/** 安装目录实测占用。 */
+export interface CleanupAppMeasure {
+  id: string;
+  sizeBytes: number;
+  files: number;
+}
+
+export interface CleanupDataDir {
+  path: string;
+  sizeBytes: number;
+  files: number;
+}
+
+export interface CleanupAppDetail {
+  id: string;
+  name: string;
+  publisher?: string | null;
+  version?: string | null;
+  scope: string;
+  installLocation?: string | null;
+  installDate?: string | null;
+  folderSize: number;
+  folderFiles: number;
+  folderModified: number;
+  dataDirs: CleanupDataDir[];
+  registryKey: string;
+  uninstallCommand?: string | null;
+  quietCommand?: string | null;
+  uninstallable: boolean;
+}
+
+export interface CleanupRegistryOrphan {
+  id: string;
+  name: string;
+  publisher?: string | null;
+  version?: string | null;
+  keyPath: string;
+  scope: string;
+  installLocation?: string | null;
+  reason: string;
+}
+
+export interface CleanupRegistryDeleteReport {
+  removed: string[];
+  errors: string[];
+}
+
+export interface CleanupUninstallRecord {
+  at: number;
+  appName: string;
+  freedBytes: number;
+  files: number;
+  removedDirs: number;
+  registryRemoved: boolean;
+  exitCode: number | null;
+  timedOut: boolean;
+  ok: boolean;
 }
 
 export interface UninstallReport {

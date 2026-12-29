@@ -6892,6 +6892,243 @@ mark {
   color: var(--accent);
 }
 
+/* 应用管理 2.0：总览、详情、忽略、注册表残留与卸载记录 */
+.cleanup-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.cleanup-stat {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 11px;
+  background: var(--surface);
+}
+
+.cleanup-stat-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cleanup-stat-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cleanup-stat-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cleanup-stat-label {
+  color: var(--text-3);
+  font-size: 9.5px;
+}
+
+.cleanup-stat-value {
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.cleanup-stat-note {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cleanup-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.cleanup-toolbar-label {
+  align-self: center;
+  color: var(--text-3);
+  font-size: 9px;
+}
+
+.cleanup-app-filters,
+.cleanup-app-sorts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.cleanup-app-filters .chip small {
+  margin-left: 3px;
+  color: var(--text-3);
+  font-size: 8px;
+}
+
+.cleanup-app-filters .chip.is-active small {
+  color: var(--accent);
+}
+
+.cleanup-app-row {
+  flex-wrap: wrap;
+}
+
+.cleanup-app-detail {
+  display: grid;
+  gap: 10px;
+  margin-top: -2px;
+  padding: 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.cleanup-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cleanup-detail-fact {
+  display: grid;
+  gap: 2px;
+  padding: 8px 9px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.cleanup-detail-fact span,
+.cleanup-detail-label {
+  color: var(--text-3);
+  font-size: 8.8px;
+}
+
+.cleanup-detail-fact strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cleanup-detail-block {
+  display: grid;
+  gap: 5px;
+}
+
+.cleanup-detail-dirs {
+  display: grid;
+  gap: 5px;
+}
+
+.cleanup-detail-dir {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.cleanup-detail-dir-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.cleanup-detail-code {
+  overflow: hidden;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: ui-monospace, "Cascadia Mono", monospace;
+  font-size: 8.6px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cleanup-detail-code.is-sub {
+  color: var(--text-3);
+}
+
+.cleanup-detail-empty {
+  color: var(--text-3);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.cleanup-badge.is-ignored {
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+
+.cleanup-row.is-ignored {
+  opacity: 0.68;
+}
+
+.cleanup-history-list {
+  display: grid;
+  gap: 6px;
+}
+
+.cleanup-history-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 11px;
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.cleanup-history-row.is-failed {
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--stroke));
+}
+
+.cleanup-history-dot {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.cleanup-history-row.is-failed .cleanup-history-dot {
+  color: var(--danger);
+}
+
+.cleanup-history-dot svg {
+  width: 12px;
+  height: 12px;
+}
+
+@media (max-width: 1080px) {
+  .cleanup-overview,
+  .cleanup-detail-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* ── uninstall dialog ────────────────────────────────────────── */
 
 .overlay-layer {

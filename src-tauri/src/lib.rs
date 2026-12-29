@@ -909,6 +909,7 @@ async fn cleanup_apps(
             icon_path: Some(path.clone()),
             quiet: false,
             uninstallable: false,
+            install_date: None,
         });
     }
     apps.sort_by(|a, b| {
@@ -955,6 +956,87 @@ async fn cleanup_uninstall(
     })
     .await
     .map_err(|_| "卸载应用失败".to_string())?
+}
+
+#[tauri::command]
+async fn cleanup_app_detail(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<cleanup::AppDetail, String> {
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || cleanup::app_detail(&base, &id))
+        .await
+        .map_err(|_| "读取应用详情失败".to_string())?
+}
+
+#[tauri::command]
+async fn cleanup_measure_apps(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<Vec<cleanup::AppMeasure>, String> {
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || cleanup::measure_apps(&base, ids))
+        .await
+        .map_err(|_| "统计应用占用失败".to_string())?
+}
+
+#[tauri::command]
+async fn cleanup_set_ignored(
+    state: State<'_, AppState>,
+    path: String,
+    ignored: bool,
+) -> Result<Vec<String>, String> {
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || cleanup::set_ignored(&base, &path, ignored))
+        .await
+        .map_err(|_| "更新忽略名单失败".to_string())?
+}
+
+#[tauri::command]
+async fn cleanup_scan_registry(
+    state: State<'_, AppState>,
+) -> Result<Vec<cleanup::RegistryOrphan>, String> {
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || cleanup::scan_registry(&base))
+        .await
+        .map_err(|_| "扫描注册表残留失败".to_string())?
+}
+
+#[tauri::command]
+async fn cleanup_delete_registry(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<cleanup::RegistryDeleteReport, String> {
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || cleanup::delete_registry(&base, ids))
+        .await
+        .map_err(|_| "删除注册表残留失败".to_string())?
+}
+
+#[tauri::command]
+async fn cleanup_history(
+    state: State<'_, AppState>,
+) -> Result<Vec<cleanup::UninstallRecord>, String> {
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || cleanup::history(&base))
+        .await
+        .map_err(|_| "读取卸载记录失败".to_string())?
+}
+
+#[tauri::command]
+async fn cleanup_clear_history(state: State<'_, AppState>) -> Result<(), String> {
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || cleanup::clear_history(&base))
+        .await
+        .map_err(|_| "清空卸载记录失败".to_string())?
+}
+
+#[tauri::command]
+async fn cleanup_export_apps(state: State<'_, AppState>) -> Result<String, String> {
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || cleanup::export_apps(&base))
+        .await
+        .map_err(|_| "导出应用列表失败".to_string())?
 }
 
 #[tauri::command]
@@ -2236,6 +2318,14 @@ pub fn run() {
             cleanup_open,
             cleanup_apps,
             cleanup_uninstall,
+            cleanup_app_detail,
+            cleanup_measure_apps,
+            cleanup_set_ignored,
+            cleanup_scan_registry,
+            cleanup_delete_registry,
+            cleanup_history,
+            cleanup_clear_history,
+            cleanup_export_apps,
             performance_module_status,
             performance_module_install,
             performance_module_uninstall,
