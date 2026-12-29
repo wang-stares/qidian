@@ -3,7 +3,7 @@
 > 一个安静、轻量的 Windows 应用分类启动台 + 系统优化工具箱。
 > 作者：**望满天星辰** · 原创项目
 
-**当前版本 v3.11.0** · [下载安装包](https://github.com/wang-stares/qidian/releases/latest) · [更新日志](CHANGELOG.md)
+**当前版本 v3.11.1** · [下载安装包](https://github.com/wang-stares/qidian/releases/latest) · [更新日志](CHANGELOG.md)
 
 **启点（QiDian）** 是一款面向 Windows 10 / 11 的本地工具：它自动扫描本机的全部应用并按分类整理成启动台，同时内置一套插件化的「体检 / 优化 / 内存 / 后台 / 应用管理 / 启动与托盘」工具箱，让小白也能一键完成系统优化。默认无广告、不常驻后台，全部功能在本机完成；唯一联网行为是检查版本更新（开启自动下载时下载安装包），不上传任何数据。
 
@@ -72,6 +72,7 @@
 
 ## 最近更新
 
+- **v3.11.1**（2026-12-29）修复检查更新失败：GitHub 直连不可用时自动尝试 jsDelivr 与 raw GitHub 镜像读取更新清单（单端点超时 8 秒）；下载安装包失败时自动回退多个 GitHub 加速镜像，仍执行签名与版本校验；错误提示补充网络 / 代理排查建议。
 - **v3.11.0**（2026-12-29）内存管理全面升级（内存管理插件 2.0.0）：新增近 7 天内存历史与本地日期统计（修复北京时间早 8 点跨天）；新增定时自动释放（30 分钟 / 1 / 2 / 4 小时）与下次执行倒计时；候选计划支持多选批量释放；占用排行支持展开进程明细与单进程释放；保护名单支持按应用名搜索添加。
 - **v3.10.0**（2026-12-28）性能与占用优化：拼音库改为按需加载，主入口 JS 由约 782 KB 降到约 314 KB（-60%），搜索索引空闲预热；壁纸库改用压缩缩略图并只保留当前激活壁纸的完整图片，多壁纸时大幅降低内存占用；设置弹层打开时不再重建被遮挡的启动台；图标观察器复用、选中态增量更新与分类/排序缓存；快捷键避让线程在无避让规则时阻塞休眠，不再周期唤醒。
 - **v3.9.0**（2026-12-28）更新逻辑升级：设置 › 关于新增「自动下载并安装更新」开关，开启后检查到新版本自动下载安装（窗口在后台时等回到前台再执行）；启动与托盘插件 1.3.0 重做应用快捷键与托盘快捷启动——可搜索选择应用、托盘快捷应用自选（最多 6 个），并支持从应用右键与 Ctrl+K 一步直达；系统体检插件 1.6.0 新增五维评分构成与逐项体检清单（提交内存、电池、运行时长、系统版本、电源计划等），建议动作直达后台管理 / 系统优化。
@@ -173,7 +174,7 @@ cd installer && makensis QiDian.nsi
   1. 更新版本号（`VERSION` / `package.json` / `tauri.conf.json` / `CHANGELOG.md`），执行 `npm run version:sync`
   2. `cd src-tauri && cargo xwin build --release --features custom-protocol --target x86_64-pc-windows-msvc`
   3. `cd installer && makensis QiDian.nsi`
-  4. `node scripts/make-latest-json.mjs --version 3.1.0`（默认签名 `qidian-build/QiDian-Setup-<ver>-x64.exe` 并输出 `qidian-build/latest.json`，可用 `--installer` / `--url` / `--out` / `--key` 覆盖）
+  4. `node scripts/make-latest-json.mjs --version 3.1.0`（默认签名 `qidian-build/QiDian-Setup-<ver>-x64.exe` 并输出 `qidian-build/latest.json`，同时同步 `update/latest.json` 供 jsDelivr 镜像读取；可用 `--installer` / `--url` / `--out` / `--key` 覆盖）
   5. 把安装包、对应 `.sig` 与 `latest.json` 上传到 GitHub Release；`latest.json` 的下载地址默认指向 `releases/download/v<版本>/<安装包名>`
 
 ## 技术栈

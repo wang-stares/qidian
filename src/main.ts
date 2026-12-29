@@ -8370,8 +8370,10 @@ async function checkForUpdates(): Promise<void> {
     if (!info) showToast("已是最新版本", "info");
     else if (state.settings.autoDownloadUpdates) await startAutoUpdate(info);
   } catch (error) {
-    state.updateError = String(error);
-    showToast(`检查更新失败：${String(error)}`, "error");
+    const raw = String(error);
+    const message = raw.startsWith("检查更新失败") ? raw : `检查更新失败：${raw}`;
+    state.updateError = message;
+    showToast(message, "error");
   } finally {
     state.updateChecking = false;
     refreshActive();
@@ -8398,11 +8400,17 @@ async function startUpdateInstall(auto = false): Promise<void> {
   } catch (error) {
     state.updateInstalling = false;
     state.updateProgress = null;
-    state.updateError = String(error);
+    const raw = String(error);
+    const message =
+      raw.startsWith("下载或安装更新失败") || raw.startsWith("更新安装失败")
+        ? raw
+        : `更新安装失败：${raw}`;
+    state.updateError = message;
+    const detail = raw.replace(/^(下载或安装更新失败|更新安装失败)：/, "");
     showToast(
       auto
-        ? `自动更新失败：${String(error)}；可稍后在关于页手动重试或复制下载地址`
-        : `更新安装失败：${String(error)}；可复制下方手动下载地址安装`,
+        ? `自动更新失败：${detail}；可稍后在关于页手动重试或复制下载地址`
+        : `${message}；可复制下方手动下载地址安装`,
       "error",
     );
   } finally {

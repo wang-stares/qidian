@@ -9,7 +9,7 @@
  *     --installer ../qidian-build/QiDian-Setup-3.1.0-x64.exe \
  *     --url https://github.com/wang-stares/qidian/releases/download/v3.1.0/QiDian-Setup-3.1.0-x64.exe
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -135,7 +135,15 @@ const payload = {
 };
 
 const output = resolve(options.out ?? resolve(buildDir, "latest.json"));
-writeFileSync(output, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+const content = `${JSON.stringify(payload, null, 2)}\n`;
+writeFileSync(output, content, "utf8");
+// 同步一份到仓库，供 jsDelivr 镜像端点读取（随版本标签发布，避免镜像缓存旧版本）。
+const repoMirror = resolve(root, "update", "latest.json");
+if (resolve(repoMirror) !== resolve(output)) {
+  mkdirSync(dirname(repoMirror), { recursive: true });
+  writeFileSync(repoMirror, content, "utf8");
+  console.log(`已同步镜像清单 ${repoMirror}`);
+}
 console.log(`已生成 ${output}`);
 console.log(`  版本：${version}`);
 console.log(`  安装包：${installer}`);
