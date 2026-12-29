@@ -10,6 +10,18 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 /// 连接超时：避免失效镜像长时间挂住，逐个快速回退。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+/// 更新清单端点：并发请求，取版本号最高的有效清单，避免单个镜像缓存旧版本。
+const CHECK_ENDPOINTS: &[&str] = &[
+    "https://cdn.jsdelivr.net/gh/wang-stares/qidian@latest/update/latest.json",
+    "https://fastly.jsdelivr.net/gh/wang-stares/qidian@latest/update/latest.json",
+    "https://gcore.jsdelivr.net/gh/wang-stares/qidian@latest/update/latest.json",
+    "https://gh-proxy.com/https://raw.githubusercontent.com/wang-stares/qidian/main/update/latest.json",
+    "https://ghproxy.net/https://raw.githubusercontent.com/wang-stares/qidian/main/update/latest.json",
+    "https://gh.ddlc.top/https://raw.githubusercontent.com/wang-stares/qidian/main/update/latest.json",
+    "https://ghproxy.imciel.com/https://raw.githubusercontent.com/wang-stares/qidian/main/update/latest.json",
+    "https://raw.githubusercontent.com/wang-stares/qidian/main/update/latest.json",
+    "https://github.com/wang-stares/qidian/releases/latest/download/latest.json",
+];
 /// GitHub Release 下载加速镜像；仅替换下载地址，安装包仍会经过签名校验。
 const DOWNLOAD_MIRRORS: &[&str] = &[
     "https://gh-proxy.com/",
@@ -51,6 +63,82 @@ fn download_error(error: impl std::fmt::Display) -> String {
     format!("下载或安装更新失败：{error}（已尝试 GitHub 直连与镜像）")
 }
 
+fn manifest_version(raw: &serde_json::Value) -> (u64, u64, u64) {
+    let text = raw.get("version").and_then(|value| value.as_str()).unwrap_or("");
+    let core = text.split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.').map(|part| part.parse::<u64>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn build_http_client() -> Result<reqwest::Client, String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .user_agent("QiDian Updater")
+        .timeout(CHECK_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .build()
+        .map_err(|error| check_error(error))
+}
+
+async fn fetch_manifest(client: &reqwest::Client, url: &str) -> Result<serde_json::Value, String> {
+    let response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    response
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// 并发读取所有更新清单端点，按版本号从高到低返回有效清单。
+async fn fetch_manifests() -> Result<Vec<serde_json::Value>, String> {
+    let client = build_http_client()?;
+    let tasks = CHECK_ENDPOINTS
+        .iter()
+        .map(|url| fetch_manifest(&client, url));
+    let results = futures_util::future::join_all(tasks).await;
+    let mut manifests: Vec<serde_json::Value> = results
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|raw| raw.get("version").and_then(|value| value.as_str()).is_some())
+        .collect();
+    if manifests.is_empty() {
+        return Err("所有更新源均无法连接".to_string());
+    }
+    manifests.sort_by(|left, right| manifest_version(right).cmp(&manifest_version(left)));
+    Ok(manifests)
+}
+
+/// 从已获取的清单里挑出比当前版本更新的发布；没有则返回 `None`。
+fn resolve_update(app: &AppHandle, manifests: &[serde_json::Value]) -> Result<Option<Update>, String> {
+    let updater = build_updater(app, CHECK_TIMEOUT)?;
+    let mut parsed_any = false;
+    let mut last_error: Option<String> = None;
+    for raw in manifests {
+        match updater.restore_update(raw.clone()) {
+            Ok(Some(update)) => return Ok(Some(update)),
+            Ok(None) => parsed_any = true,
+            Err(error) => last_error = Some(error.to_string()),
+        }
+    }
+    if !parsed_any {
+        if let Some(error) = last_error {
+            return Err(check_error(error));
+        }
+    }
+    Ok(None)
+}
+
 /// 把更新清单里的 GitHub 下载地址替换为指定地址，保留签名与版本信息。
 fn with_download_url(raw: &serde_json::Value, url: &str) -> Option<serde_json::Value> {
     let mut next = raw.clone();
@@ -74,8 +162,8 @@ fn with_download_url(raw: &serde_json::Value, url: &str) -> Option<serde_json::V
 /// 检查更新；已是最新版本时返回 `None`。
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
-    let updater = build_updater(&app, CHECK_TIMEOUT)?;
-    let update = updater.check().await.map_err(check_error)?;
+    let manifests = fetch_manifests().await.map_err(check_error)?;
+    let update = resolve_update(&app, &manifests)?;
     Ok(update.map(|update| UpdateInfo {
         version: update.version,
         current_version: update.current_version,
@@ -90,11 +178,8 @@ pub async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> 
 /// 下载并静默安装更新；通过 `updater://progress` 上报下载进度。
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
-    let checker = build_updater(&app, CHECK_TIMEOUT)?;
-    let update = checker
-        .check()
-        .await
-        .map_err(check_error)?
+    let manifests = fetch_manifests().await.map_err(check_error)?;
+    let update = resolve_update(&app, &manifests)?
         .ok_or_else(|| "当前已是最新版本".to_string())?;
 
     let downloader = build_updater(&app, DOWNLOAD_TIMEOUT)?;
