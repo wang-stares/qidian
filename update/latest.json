@@ -1,11 +1,11 @@
 {
-  "version": "3.11.1",
-  "notes": "### 修复\n\n- **修复检查更新失败**：GitHub 直连不可用时会按顺序自动尝试 jsDelivr（`cdn` / `fastly`）与 raw GitHub 镜像端点读取 `latest.json`，单个端点超时缩短到 8 秒，避免长时间卡住。\n- **下载安装包镜像回退**：安装更新时若 GitHub 下载失败，自动改用 `gh-proxy` / `ghproxy` / `ghfast` / `moeyy` / `llkk` 等镜像下载同一安装包；每次回退仍会校验 Tauri 签名与版本号，校验不通过不会安装。\n- **错误提示更清晰**：检查更新与安装失败时提示检查网络或系统代理设置，并去掉前端重复拼接的「检查更新失败」前缀。\n- 仓库新增 `update/latest.json` 镜像清单，发布脚本生成 `latest.json` 时自动同步，随版本标签供 jsDelivr 镜像读取。",
-  "pub_date": "2026-12-29T02:40:36Z",
+  "version": "3.11.2",
+  "notes": "### 更新镜像增强\n\n- **更多更新清单端点**：检查更新扩展到 9 个端点，优先 jsDelivr（`cdn` / `fastly` / `gcore`），再回退 `gh-proxy` / `ghproxy` / `gh.ddlc` / `ghproxy.imciel` 的 raw 代理、raw GitHub 与 GitHub Release 直连；单端点超时缩短到 6 秒。\n- **更多下载镜像**：安装包下载镜像扩展到 10 个，新增 `gh.ddlc.top`、`ghproxy.imciel.com`、`ghproxy.cn`、`ghproxy.cc`、`hub.gitmirror.com` 等，保留原有 `gh-proxy` / `ghproxy` / `ghfast` / `moeyy` / `llkk`。\n- **连接超时与总超时控制**：新增 6 秒连接超时，失效镜像快速跳过；单次下载总超时调整为 180 秒，避免慢速网络误杀。",
+  "pub_date": "2026-12-29T02:54:38Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v3.11.1/QiDian-Setup-3.11.1-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdXhjSFhLWG1oeUE1cFd4azM5RWdKa0VIRHZETmlMY1FRSGtnL0YyZHd2UE5DTkFoTVJsaUNOWStsMVZSM1hSb0FOSERjS0RBcDNYbDVsSW1VNVBxTkEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTEyMDM2CWZpbGU6UWlEaWFuLVNldHVwLTMuMTEuMS14NjQuZXhlCXZlcnNpb246My4xMS4xCk5USDZLL0V0YXd0eVNjVXBURzdmUmJ5TnBTdm5uMFdyVmpEZ2xrK2ZVd3NNakZSKzJmQzh6MUZLd0JpU0hqWGh4MXpob1hnRmo3TEZnQzd2YmMvZ0NBPT0K"
+      "url": "https://github.com/wang-stares/qidian/releases/download/v3.11.2/QiDian-Setup-3.11.2-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdXdEYndCenlpaGF5YXcvWWE5YUVYK215anJnSFo5WHJBRWpiMnQvUUt5QzZhTkc5ZDF6OUxKWEFKZHpmQThGdG9FWWkrVVV4ZFM1YlNqOWloay8wc1FBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTEyODc4CWZpbGU6UWlEaWFuLVNldHVwLTMuMTEuMi14NjQuZXhlCXZlcnNpb246My4xMS4yCnVCNzVRS2JiVWJWZ2VEbUVYOU03R05BMEJwaTlLMkRobFQ0c3gzUEc0WFFiSkZnTmFiUmtvWERYWnNZZWxRV0dkV3JMNEZjWDR6V25CbDNNUXQwMkJ3PT0K"
     }
   }
 }

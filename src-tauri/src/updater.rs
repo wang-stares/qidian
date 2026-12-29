@@ -5,16 +5,23 @@ use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
 /// 检查更新时单个端点的超时时间；GitHub 直连不可用时尽快切到镜像。
-const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 /// 下载安装包的超时时间；安装包约数 MB，慢速网络下需要更宽松。
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
+/// 连接超时：避免失效镜像长时间挂住，逐个快速回退。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 /// GitHub Release 下载加速镜像；仅替换下载地址，安装包仍会经过签名校验。
 const DOWNLOAD_MIRRORS: &[&str] = &[
     "https://gh-proxy.com/",
     "https://ghproxy.net/",
+    "https://gh.ddlc.top/",
     "https://ghfast.top/",
     "https://github.moeyy.xyz/",
     "https://gh.llkk.cc/",
+    "https://ghproxy.imciel.com/",
+    "https://ghproxy.cn/",
+    "https://ghproxy.cc/",
+    "https://hub.gitmirror.com/",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -29,6 +36,7 @@ pub struct UpdateInfo {
 fn build_updater(app: &AppHandle, timeout: Duration) -> Result<Updater, String> {
     app.updater_builder()
         .timeout(timeout)
+        .configure_client(|builder| builder.connect_timeout(CONNECT_TIMEOUT))
         .build()
         .map_err(|error| format!("更新组件不可用：{error}"))
 }

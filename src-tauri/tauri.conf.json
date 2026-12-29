@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "QiDian",
-  "version": "3.11.1",
+  "version": "3.11.2",
   "identifier": "com.qidian.launcher",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -12,10 +12,15 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/wang-stares/qidian/releases/latest/download/latest.json",
         "https://cdn.jsdelivr.net/gh/wang-stares/qidian@latest/update/latest.json",
         "https://fastly.jsdelivr.net/gh/wang-stares/qidian@latest/update/latest.json",
-        "https://raw.githubusercontent.com/wang-stares/qidian/main/update/latest.json"
+        "https://gcore.jsdelivr.net/gh/wang-stares/qidian@latest/update/latest.json",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/wang-stares/qidian/main/update/latest.json",
+        "https://ghproxy.net/https://raw.githubusercontent.com/wang-stares/qidian/main/update/latest.json",
+        "https://gh.ddlc.top/https://raw.githubusercontent.com/wang-stares/qidian/main/update/latest.json",
+        "https://ghproxy.imciel.com/https://raw.githubusercontent.com/wang-stares/qidian/main/update/latest.json",
+        "https://raw.githubusercontent.com/wang-stares/qidian/main/update/latest.json",
+        "https://github.com/wang-stares/qidian/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJCNUMzMkY3REIxNDA4RDcKUldUWENCVGI5ekpjdTlEOEZ4NU83YWJLRWx6WU1UdkRqYnJDZE5YeUxpUC9yaUlWQ0QvY2JiMU8K",
       "windows": {

@@ -3,6 +3,14 @@
 版本号遵循语义化版本（SemVer），更新公告格式参考 Keep a Changelog。
 每次发布前必须在本文件补充当前版本的条目；`npm run build` 会校验版本号与公告是否一致。
 
+## [3.11.2] - 2026-12-29
+
+### 更新镜像增强
+
+- **更多更新清单端点**：检查更新扩展到 9 个端点，优先 jsDelivr（`cdn` / `fastly` / `gcore`），再回退 `gh-proxy` / `ghproxy` / `gh.ddlc` / `ghproxy.imciel` 的 raw 代理、raw GitHub 与 GitHub Release 直连；单端点超时缩短到 6 秒。
+- **更多下载镜像**：安装包下载镜像扩展到 10 个，新增 `gh.ddlc.top`、`ghproxy.imciel.com`、`ghproxy.cn`、`ghproxy.cc`、`hub.gitmirror.com` 等，保留原有 `gh-proxy` / `ghproxy` / `ghfast` / `moeyy` / `llkk`。
+- **连接超时与总超时控制**：新增 6 秒连接超时，失效镜像快速跳过；单次下载总超时调整为 180 秒，避免慢速网络误杀。
+
 ## [3.11.1] - 2026-12-29
 
 ### 修复
