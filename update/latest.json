@@ -1,11 +1,11 @@
 {
-  "version": "3.11.4",
-  "notes": "### 更新缓存修复\n\n- **绕过镜像缓存旧清单**：请求更新清单时为每个端点追加时间戳查询参数，强制代理与 CDN 回源获取最新 `latest.json`，避免刚发布的新版本被镜像缓存成旧版本；仍按版本号取最高有效清单。",
-  "pub_date": "2026-12-29T03:01:45Z",
+  "version": "3.11.5",
+  "notes": "### 修复开机自启动失败\n\n- **改用计划任务 XML 创建**：不再依赖 `schtasks /TR` 的引号拼接，改用 UTF-16 任务 XML（按当前用户 SID 绑定登录触发），修复含空格或中文用户名路径导致任务命令失效的问题。\n- **关闭电池限制与执行时长上限**：新任务明确设置「使用电池时也启动」「不因切换到电池而停止」「允许错过触发后补跑」「执行时长无限制（PT0S）」，修复笔记本电池供电登录不启动、以及运行超过 72 小时被任务计划程序终止的问题。\n- **登录后延迟与失败重启**：登录触发延迟 5 秒等待桌面与托盘就绪；任务失败后每分钟重试最多 3 次；同时禁止重复实例。\n- **自启动自愈**：启动时校验任务是否存在且未被禁用，发现缺失、被禁用或命令路径变化会重新创建；单次 `schtasks` 失败不再清空自启动状态，避免开关被悄悄关闭。\n- **注册表兜底**：计划任务创建失败时自动退回 HKCU Run 启动项，并清理任务管理器的旧「已禁用」标记；同时正确解码 `schtasks` / `whoami` 的 UTF-16 输出，兼容中文路径。",
+  "pub_date": "2026-12-29T08:09:28Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v3.11.4/QiDian-Setup-3.11.4-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTRKMjJvOVpqTzNwRHJJLzFRS2M2eGFKbjZwT1VwbEFNdU4reHBpRDI5OEF5OXlQb2dpUFBTVlZDSjAvcUVWQjNvVDRpTVlaYVVid0RSR0VsOExzeUFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTEzMzA1CWZpbGU6UWlEaWFuLVNldHVwLTMuMTEuNC14NjQuZXhlCXZlcnNpb246My4xMS40ClNzMlVQNnJYZjh5cTBXV29kSExMTy8yVkN5dkxaZ3JLYXQzQVRPV1lGS1pMbDQvTS9ETGx0SFdRM0RBOFVyWkdVU3BxSTNYK0dOTE5XM1ZzenpJZUFnPT0K"
+      "url": "https://github.com/wang-stares/qidian/releases/download/v3.11.5/QiDian-Setup-3.11.5-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTYzanlWMG55dXRrVXhTb2RydC9IRFhZY3NZRnV0bHlrSXJoeUdCYWE3cTNsWVFSeHMybGtBcXIrcDRSOUZPTUJRRytCS2FrL2dYZ01CMENpT3hoL0E4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTMxNzY4CWZpbGU6UWlEaWFuLVNldHVwLTMuMTEuNS14NjQuZXhlCXZlcnNpb246My4xMS41CjNtSlk3Q0dUMDlxSjRHaDd2dkRIVmxHY1BJMUc1NWljbXZkTzFGbHJldlhYeFRWRFIrU0U2RXAramNQZiswM1V2TnVrazJUTVNiaTRjanY0RHBiN0NBPT0K"
     }
   }
 }
