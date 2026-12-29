@@ -1,11 +1,11 @@
 {
-  "version": "3.11.3",
-  "notes": "### 更新检查增强\n\n- **并发读取全部镜像**：检查更新同时请求全部 9 个端点（6 秒超时），不再因首个端点失败或缓存旧版本而提前结束；汇总所有有效清单后按版本号取最高版本，避免镜像缓存延迟导致漏掉新版本。\n- **最快失败**：全部端点并发请求，离线或全部不可达时约 6 秒内返回错误，不再逐个端点累加等待。\n- **下载仍逐级回退**：确认更新后继续按 GitHub 直连 + 10 个加速镜像逐个尝试下载，连接超时 6 秒、单次下载超时 180 秒，安装包始终经过签名与版本校验。",
-  "pub_date": "2026-12-29T02:58:39Z",
+  "version": "3.11.4",
+  "notes": "### 更新缓存修复\n\n- **绕过镜像缓存旧清单**：请求更新清单时为每个端点追加时间戳查询参数，强制代理与 CDN 回源获取最新 `latest.json`，避免刚发布的新版本被镜像缓存成旧版本；仍按版本号取最高有效清单。",
+  "pub_date": "2026-12-29T03:01:45Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v3.11.3/QiDian-Setup-3.11.3-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTlhM0sxdU1RVnZuR1NuV0NGSU1FK0FDSjdDZ0IvZzhWekV5V09UZFhDaEZNNnpnMjJGVzNJQjhOUFFtQ3JqRGx6MHZSR0ZXZ1h2a1JxT1V5eUhiQkEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTEzMTE5CWZpbGU6UWlEaWFuLVNldHVwLTMuMTEuMy14NjQuZXhlCXZlcnNpb246My4xMS4zCkZES2JSaDd1YmlrWDh3aU82QjN0UUFVTHJJaDRqNnp4aHkyMEFXZ2FtdFkvaTVyYk9LU05OMENuK0NHTWJzOE8rb2t3bW10RkZqU1NiYzdRTnVMb0JBPT0K"
+      "url": "https://github.com/wang-stares/qidian/releases/download/v3.11.4/QiDian-Setup-3.11.4-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTRKMjJvOVpqTzNwRHJJLzFRS2M2eGFKbjZwT1VwbEFNdU4reHBpRDI5OEF5OXlQb2dpUFBTVlZDSjAvcUVWQjNvVDRpTVlaYVVid0RSR0VsOExzeUFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTEzMzA1CWZpbGU6UWlEaWFuLVNldHVwLTMuMTEuNC14NjQuZXhlCXZlcnNpb246My4xMS40ClNzMlVQNnJYZjh5cTBXV29kSExMTy8yVkN5dkxaZ3JLYXQzQVRPV1lGS1pMbDQvTS9ETGx0SFdRM0RBOFVyWkdVU3BxSTNYK0dOTE5XM1ZzenpJZUFnPT0K"
     }
   }
 }

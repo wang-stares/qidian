@@ -103,9 +103,16 @@ async fn fetch_manifest(client: &reqwest::Client, url: &str) -> Result<serde_jso
 /// 并发读取所有更新清单端点，按版本号从高到低返回有效清单。
 async fn fetch_manifests() -> Result<Vec<serde_json::Value>, String> {
     let client = build_http_client()?;
-    let tasks = CHECK_ENDPOINTS
-        .iter()
-        .map(|url| fetch_manifest(&client, url));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let tasks = CHECK_ENDPOINTS.iter().map(|url| {
+        let client = client.clone();
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let target = format!("{url}{separator}t={stamp}");
+        async move { fetch_manifest(&client, &target).await }
+    });
     let results = futures_util::future::join_all(tasks).await;
     let mut manifests: Vec<serde_json::Value> = results
         .into_iter()
