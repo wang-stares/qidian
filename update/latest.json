@@ -1,11 +1,11 @@
 {
-  "version": "3.13.1",
-  "notes": "### 应用升级后自动升级插件\n\n- **启动时自动升级已安装插件**：应用启动时比较内置插件版本与本地 `install.json` 中已安装版本，旧版本（或旧记录缺少版本、内置清单内容变化）会自动覆盖插件清单并更新安装记录，保留原始 `installedAt` 并写入 `updatedAt`；应用降级时不会把已安装的更高版本插件降级。\n- **不重复启动常驻模块**：自动升级只更新插件文件与记录，启动与托盘 / 内存管理等常驻插件的运行时初始化仍由启动流程统一完成，避免重复创建托盘或监视线程；未安装的插件不会被自动安装。\n- **升级提示**：启动后若发生自动升级，会提示一次自动升级的插件名称；以隐藏到托盘方式启动时等回到前台再提示。设置 › 插件直接显示最新版本，无需逐个点击「更新」。",
-  "pub_date": "2026-12-30T03:20:40Z",
+  "version": "3.14.0",
+  "notes": "### 自动更新逻辑升级：后台静默下载，不使用时自动安装\n\n- **默认静默自动更新**：新安装默认开启「静默自动更新」（设置 › 关于 可随时关闭，已保存的开关值保持不变）；检查到新版本后在后台下载安装包，并完成 Tauri 签名与版本校验，全程不弹窗、不阻塞当前操作，只在设置 › 关于 显示后台下载进度。\n- **不打断正在使用的用户**：下载完成后不会在窗口可见时重启；只有窗口隐藏到托盘、最小化、关闭隐藏或退出启点时才会静默安装。隐藏 / 最小化时使用 `/S` 无界面安装并以 `--autostart` 静默重启回托盘，不弹出主窗口、不抢焦点。\n- **退出时静默安装**：通过设置页退出、托盘「退出启点」或关闭窗口直接退出时，自动静默安装后台已下载的更新且不重启，下次启动直接进入新版本。\n- **状态与手动兜底**：关于页更新卡片显示后台下载进度和「新版本已准备好」状态，可随时点击「立即安装」；关闭自动更新会立即丢弃暂存的更新包；下载失败时保留手动重试。原有 9 个清单源并发取最高版本、10 个下载镜像回退与签名 / 版本校验全部保留。\n- **安装器增强**：NSIS 安装脚本支持 `/HIDDEN` 参数，自动更新隐藏重启时传入 `--autostart` 回到托盘；保持与原有 `/S` 静默、`/P` 被动模式兼容。",
+  "pub_date": "2026-12-30T04:00:39Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v3.13.1/QiDian-Setup-3.13.1-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTJzT1U1Unhhbm1GU1BmRTdKR0lScEFEWDExTnhhWVoxRG0wakV2NGRES0VoMlF4ZUZ5M0w3bnBXUGJtSHN5NkpSZXROZ1hMMVJ2RlFDMmxKb2MxSXdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjAwODQwCWZpbGU6UWlEaWFuLVNldHVwLTMuMTMuMS14NjQuZXhlCXZlcnNpb246My4xMy4xClBaTnN4Y1NERVFBOWQrRDRieEZzUnNmaStVWHhZY0lTN1Y3TWZJdDE4WWNiTlc0aVNlcWkrdmRWUjV0L25xb0ZYZ1VTSmM4MUJLT0ZFTVFZcHZjbUNnPT0K"
+      "url": "https://github.com/wang-stares/qidian/releases/download/v3.14.0/QiDian-Setup-3.14.0-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdXpFN0M3QnZtcE04bDA4QWZrS1RjN0w0TTd6WE1jN3RIS1dsZ3ZrbXQ4V3VoMVIyWnpKVWplOVZHMm5ZRWNuVlRyTGZIWHdudnRHU21zems5Q2pQSUFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjAzMjM5CWZpbGU6UWlEaWFuLVNldHVwLTMuMTQuMC14NjQuZXhlCXZlcnNpb246My4xNC4wClhueWpXNzY2L2RVY2RvT0Fud2VBUC8rWlFZYUFTSlFGMTBjS0M2Nkt3TW9jSE9EVmp2M0tXQ2pLdE8vU0FaWkRzQndlMmpQWUhwKytSZGw3V0pDYUN3PT0K"
     }
   }
 }
