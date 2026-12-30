@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 /// 首次提取要经过 Shell 图像工厂与 PNG 编码，串行处理一批会明显等待。
 /// 按最多 4 个线程并行提取，磁盘已缓存的图标仍走同步快路径。
@@ -350,6 +350,27 @@ pub fn cached_icon(paths: &Paths, id: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(bytes)
+}
+
+/// 计算图标响应 ETag（文件长度 + 修改时间毫秒），供自定义协议做条件缓存：
+/// 重复渲染同一应用图标时只检查元数据并回 304，不再每次读整张 PNG。
+pub fn cached_icon_etag(paths: &Paths, id: &str) -> Option<String> {
+    if id.is_empty() {
+        return None;
+    }
+    let path = icon_path(&paths.icons, id);
+    let metadata = fs::metadata(&path).ok()?;
+    let len = metadata.len();
+    if !metadata.is_file() || len == 0 || len > MAX_ICON_BYTES as u64 {
+        return None;
+    }
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+    Some(format!("\"{:x}-{:x}\"", len, modified))
 }
 
 /// 失败分级：永久失败保留 7 天，临时失败只保留 10 分钟。

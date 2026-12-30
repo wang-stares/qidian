@@ -7068,6 +7068,24 @@ mark {
   color: var(--text-3);
 }
 
+.cleanup-detail-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cleanup-detail-copy-row .cleanup-detail-code {
+  flex: 1;
+  min-width: 0;
+}
+
+.cleanup-copy-btn {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 8.8px;
+}
+
 .cleanup-detail-empty {
   color: var(--text-3);
   font-size: 9px;

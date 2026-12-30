@@ -104,6 +104,7 @@ pub fn delete_wallpaper(paths: &Paths, id: &str) -> Result<(), String> {
 }
 
 /// 递归统计目录占用字节数，读不到的条目按 0 计，不因个别文件失败中断。
+/// 使用 symlink_metadata 判断类型并跳过重解析点，避免 junction / 符号链接成环。
 pub fn dir_size(path: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(path) else {
         return 0;
@@ -112,10 +113,16 @@ pub fn dir_size(path: &Path) -> u64 {
         .filter_map(|entry| entry.ok())
         .map(|entry| {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                return 0;
+            };
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                0
+            } else if file_type.is_dir() {
                 dir_size(&path)
             } else {
-                entry.metadata().map(|meta| meta.len()).unwrap_or(0)
+                meta.len()
             }
         })
         .sum()
@@ -134,7 +141,7 @@ pub fn save_custom_apps(
     paths: &Paths,
     apps: &[crate::models::ScannedApp],
 ) -> Result<(), String> {
-    write_json(&paths.base.join("custom-apps.json"), &apps)
+    write_json_compact(&paths.base.join("custom-apps.json"), apps)
 }
 
 pub fn load_cache(paths: &Paths) -> Result<Option<ScanCache>, String> {
@@ -147,7 +154,8 @@ pub fn load_cache(paths: &Paths) -> Result<Option<ScanCache>, String> {
 }
 
 pub fn save_cache(paths: &Paths, cache: &ScanCache) -> Result<(), String> {
-    write_json(&paths.cache, cache)
+    // 扫描缓存只由程序读取，紧凑格式可以明显减少写入量、磁盘占用与启动解析时间。
+    write_json_compact(&paths.cache, cache)
 }
 
 pub fn clear_cache(paths: &Paths) -> Result<(), String> {
@@ -171,6 +179,16 @@ pub fn clear_cache(paths: &Paths) -> Result<(), String> {
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let data = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    write_bytes_atomic(path, data)
+}
+
+/// 紧凑 JSON 写入：只用于程序内部缓存，不追求人工可读。
+fn write_json_compact<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
+    let data = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    write_bytes_atomic(path, data)
+}
+
+fn write_bytes_atomic(path: &Path, data: Vec<u8>) -> Result<(), String> {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())

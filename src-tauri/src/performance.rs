@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 const MODULE_ID: &str = "performance";
-const MODULE_VERSION: &str = "1.6.0";
+const MODULE_VERSION: &str = "1.7.0";
 /// 垃圾清理规则包：编译期嵌入二进制，运行时不需要任何外部文件。
 const CLEANUP_RULES: &str = include_str!("../resources/rules/cleanup-rules.json");
 const CLEANUP_RULES_SCHEMA_VERSION: u32 = 1;
@@ -625,6 +625,7 @@ struct HealthFacts {
     power_error: bool,
     power_saver: bool,
     uptime_seconds: u64,
+    pending_reboot: bool,
     os_caption: String,
     os_version: String,
     os_build: String,
@@ -1155,6 +1156,29 @@ fn health_report(
         });
     }
 
+    // 待重启生效：挂起的系统更新与文件替换只提示，不扣分。
+    checks.push(PerfCheck {
+        id: "pending_reboot".to_string(),
+        label: "待重启生效".to_string(),
+        status: if facts.pending_reboot { "warn" } else { "ok" }.to_string(),
+        value: if facts.pending_reboot { "有挂起更新" } else { "无" }.to_string(),
+        detail: if facts.pending_reboot {
+            "检测到系统更新或文件替换需要重启后完成，建议方便时保存工作并重启。".to_string()
+        } else {
+            "没有等待重启的更新或文件重命名操作。".to_string()
+        },
+        action: "".to_string(),
+    });
+    if facts.pending_reboot {
+        issues.push(PerfIssue {
+            id: "pending_reboot".to_string(),
+            title: "有待重启生效的系统更新".to_string(),
+            detail: "挂起的更新与文件替换通常在重启后完成，重启一次也能释放内核缓存。".to_string(),
+            severity: "low".to_string(),
+            points: 0,
+        });
+    }
+
     // 系统版本：只做提示，不扣分。
     let build_number = facts.os_build.parse::<u32>().unwrap_or(0);
     let os_label = format!("{} {}", facts.os_caption, facts.os_version)
@@ -1259,6 +1283,31 @@ fn health_report(
     (score, label.to_string(), issues, parts, checks)
 }
 
+/// 是否存在等待重启完成的系统更新 / 文件替换；只读注册表，不启动额外进程。
+#[cfg(windows)]
+fn pending_reboot() -> bool {
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    use winreg::RegKey;
+
+    let servicing = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending")
+        .is_ok();
+    let auto_update = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
+        .is_ok();
+    let pending_rename = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager")
+        .and_then(|key| key.get_value::<Vec<String>, _>("PendingFileRenameOperations"))
+        .map(|values| !values.is_empty())
+        .unwrap_or(false);
+    servicing || auto_update || pending_rename
+}
+
+#[cfg(not(windows))]
+fn pending_reboot() -> bool {
+    false
+}
+
 #[cfg(windows)]
 fn battery_info() -> Option<BatteryInfo> {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -1319,7 +1368,7 @@ fn system_info_windows(base: &Path) -> Result<PerfSystemInfo, String> {
     let hw_due = hardware_cache_due(&stats_snapshot);
     // CPU 采样（约 300ms）、电源计划、启动项、电池与磁盘型号探测（首次会启动 PowerShell）
     // 互相独立，并行执行，打开体检页的等待时间取决于最慢的一项而不是累加。
-    let (sample, power_result, app_startups, hardware_disks, battery) =
+    let (sample, power_result, app_startups, hardware_disks, battery, reboot_pending) =
         std::thread::scope(|scope| {
             let cpu = scope.spawn(|| crate::processes::sample_resources(6));
             let power = scope.spawn(power_info);
@@ -1327,6 +1376,7 @@ fn system_info_windows(base: &Path) -> Result<PerfSystemInfo, String> {
             let hardware =
                 scope.spawn(move || if hw_due { Some(probe_physical_disks()) } else { None });
             let battery = scope.spawn(battery_info);
+            let reboot = scope.spawn(pending_reboot);
             (
                 cpu.join().unwrap_or_else(|_| crate::processes::ResourceSample {
                     cpu_percent: 0,
@@ -1336,6 +1386,7 @@ fn system_info_windows(base: &Path) -> Result<PerfSystemInfo, String> {
                 startups.join().unwrap_or_default(),
                 hardware.join().ok().flatten(),
                 battery.join().ok().flatten(),
+                reboot.join().unwrap_or(false),
             )
         });
     let logical = std::thread::available_parallelism()
@@ -1439,6 +1490,7 @@ fn system_info_windows(base: &Path) -> Result<PerfSystemInfo, String> {
         power_error,
         power_saver,
         uptime_seconds,
+        pending_reboot: reboot_pending,
         os_caption: caption.clone(),
         os_version: version.clone(),
         os_build: build.clone(),

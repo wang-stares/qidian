@@ -8,8 +8,8 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "background",
         name: "后台管理",
-        version: "2.0.0",
-        description: "管理注册表、启动文件夹、计划任务与自动服务里的自启动：解析发布者与路径、按用途分类并给出建议原因；支持搜索、筛选与排序，进程页同样支持搜索、筛选、排序与分类标签。",
+        version: "2.1.0",
+        description: "管理注册表、启动文件夹、计划任务与自动服务里的自启动：解析发布者与路径、按用途分类并给出建议原因；支持搜索、筛选与排序，进程页同样支持搜索、筛选、排序与分类标签。计划任务与自动服务并行读取、进程路径缓冲复用，打开页面更快且隐藏后释放缓存。",
         features: &[
             "全量自启动扫描",
             "发布者与路径解析",
@@ -23,6 +23,8 @@ const MODULES: &[ModuleDef] = &[
             "进程用途说明",
             "进程搜索与筛选",
             "关键进程保护",
+            "启动项并行探测",
+            "隐藏释放缓存",
         ],
         dependencies: &[],
         permissions: &["读取注册表", "写入注册表", "修改启动文件夹", "结束进程", "管理计划任务与系统服务"],
@@ -32,8 +34,8 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "performance",
         name: "系统体检",
-        version: "1.6.0",
-        description: "只做体检不插手优化：评分构成（内存/CPU/系统盘/启动项/磁盘健康五维）、逐项体检清单（内存、提交内存、CPU、磁盘、磁盘健康、启动项、电源计划、运行时长、系统版本与电池）、物理磁盘健康、资源排行与评分趋势，并支持一键复制体检报告。",
+        version: "1.7.0",
+        description: "只做体检不插手优化：评分构成（内存/CPU/系统盘/启动项/磁盘健康五维）、逐项体检清单（内存、提交内存、CPU、磁盘、磁盘健康、启动项、电源计划、运行时长、待重启更新、系统版本与电池）、物理磁盘健康、资源排行与评分趋势，并支持一键复制体检报告。",
         features: &[
             "体检评分",
             "评分构成",
@@ -48,6 +50,7 @@ const MODULES: &[ModuleDef] = &[
             "资源排行",
             "评分趋势",
             "清理记录",
+            "待重启检查",
         ],
         dependencies: &[],
         permissions: &["读取系统信息", "采集 CPU 与磁盘状态", "运行 PowerShell 查询", "写入本地体检记录"],
@@ -57,9 +60,9 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "optimize",
         name: "系统优化",
-        version: "2.0.0",
+        version: "2.1.0",
         description: "集中所有主动优化动作：可撤销的一键优化（51 项，逐项标注风险等级与影响说明，支持保守/推荐/激进三套预设、系统还原点、整批撤销）、27 处垃圾清理（含浏览器缓存与 Windows.old）、电源计划（含卓越性能）、DNS 一键切换（阿里/腾讯/Google/Cloudflare，可还原）与网络诊断、深层内存清理；体检监控已拆分到「系统体检」插件。",
-        features: &["一键优化", "风险分级", "影响说明", "预设方案", "系统还原点", "批次撤销", "原值备份", "单项还原", "类别筛选", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "电源计划", "卓越性能", "公共 DNS 切换", "DNS 还原", "网络诊断", "刷新 DNS", "深度内存清理"],
+        features: &["一键优化", "风险分级", "影响说明", "预设方案", "系统还原点", "批次撤销", "原值备份", "单项还原", "类别筛选", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "电源计划", "卓越性能", "公共 DNS 切换", "DNS 快速切换", "DNS 还原", "网络诊断", "刷新 DNS", "深度内存清理"],
         dependencies: &[],
         permissions: &["修改注册表", "需要管理员权限", "修改系统服务与计划任务", "删除临时文件", "切换电源计划", "修改网络 DNS 配置"],
         resident: false,
@@ -68,7 +71,7 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "memory",
         name: "内存管理",
-        version: "2.0.0",
+        version: "2.1.0",
         description: "综合阈值位置、绝对使用率、可用安全余量、提交内存与增长趋势计算内存压力指数，按 60 秒线性回归预测提前降档；支持定时自动释放、近 7 天历史统计、候选应用多选批量释放、进程级展开与单进程释放、保护名单搜索、自适应检查间隔与指数退避冷却、按规模/回收率/新鲜度评分的候选优先级、温和/均衡/深度释放力度与预算控制、逐次释放报告，以及管理员级系统缓存与待机列表清理。",
         features: &["自动识别内存", "智能阈值", "多因子压力指数", "趋势预测", "自适应间隔", "自适应冷却", "工作集释放", "候选优先级评分", "释放力度", "释放预算与冷却", "释放报告", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "定时释放", "近 7 天历史", "候选多选释放", "进程级释放", "保护名单搜索", "提交内存", "提交压力", "采样趋势", "隐藏挂起", "调节记录"],
         dependencies: &[],
@@ -79,7 +82,7 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "cleanup",
         name: "应用管理",
-        version: "2.0.0",
+        version: "2.1.0",
         description: "管理已安装应用：支持按名称/发布者/路径搜索、按可卸载/便携版/用户范围筛选与多字段排序，查看应用详情、实测占用与关联数据目录，导出 CSV 列表；调用自带卸载程序并可彻底清理安装目录，记录卸载历史；同时扫描安装目录与应用数据目录，支持忽略名单与引用保护；新增失效卸载登记（注册表残留）扫描清理与失效快捷方式修复。",
         features: &[
             "已安装应用列表",
@@ -99,6 +102,8 @@ const MODULES: &[ModuleDef] = &[
             "确认后删除",
             "注册表残留扫描",
             "失效快捷方式",
+            "复制卸载命令",
+            "详情并行统计",
         ],
         dependencies: &[],
         permissions: &["需要管理员权限", "删除文件与文件夹", "修改注册表", "调用应用卸载程序"],
@@ -108,9 +113,9 @@ const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: "boot",
         name: "启动与托盘",
-        version: "1.3.0",
+        version: "1.4.0",
         description: "自定义显示/隐藏快捷键，为常用应用设置全局启动快捷键（支持名称/拼音/发布者搜索，可从右键菜单与 Ctrl+K 直达）；全屏或指定应用在前台时自动暂停全部快捷键；托盘右键可直接启动自选的常用应用，关闭窗口可隐藏或退出。",
-        features: &["系统托盘", "自定义全局快捷键", "应用快捷键", "应用搜索选择", "右键/Ctrl+K 直达", "全屏/指定应用避让", "托盘快捷启动", "托盘应用自选", "关闭行为可选", "开机自启动", "单实例"],
+        features: &["系统托盘", "自定义全局快捷键", "应用快捷键", "应用搜索选择", "右键/Ctrl+K 直达", "全屏/指定应用避让", "托盘快捷启动", "托盘应用自选", "托盘按需刷新", "关闭行为可选", "开机自启动", "单实例"],
         dependencies: &[],
         permissions: &["读写系统托盘", "注册全局热键", "安装低级键盘钩子", "修改注册表（开机自启）"],
         resident: true,
@@ -198,6 +203,52 @@ pub fn update(app: &tauri::AppHandle, base: &Path, id: &str) -> Result<Vec<Modul
     write_record(&dir, module, installed_at, Some(now))?;
     crate::module_install_hook(app, id)?;
     Ok(list(base))
+}
+
+/// 应用启动时自动升级已安装插件：内置版本高于已安装版本（或旧记录缺少版本、
+/// 清单内容有变化）时覆盖清单并更新 install.json，保留 installedAt 并写入 updatedAt。
+///
+/// 这里只负责落盘，不重复调用安装钩子：启动流程随后会像往常一样初始化
+/// boot / memory 等常驻模块，避免托盘与内存监视重复启动。
+/// 应用降级时若已安装插件版本更高，则保持不变，不做降级覆盖。
+pub fn auto_update(base: &Path) -> Vec<String> {
+    let mut updated = Vec::new();
+    for module in MODULES {
+        let dir = module_dir(base, module.id);
+        if !present(&dir) {
+            continue;
+        }
+        let record = read_record(&dir);
+        let manifest_outdated = fs::read_to_string(dir.join("manifest.json"))
+            .map(|text| text != module.manifest)
+            .unwrap_or(true);
+        let should_update = match record.module_version.as_deref() {
+            // 旧版本 install.json 没有 moduleVersion 或文件损坏：补全到当前版本。
+            None => true,
+            Some(installed) => match compare_versions(installed, module.version) {
+                Ordering::Less => true,
+                Ordering::Equal => manifest_outdated,
+                // 应用降级时保留更新版本的插件文件，不在启动时悄悄降级。
+                Ordering::Greater => false,
+            },
+        };
+        if !should_update {
+            continue;
+        }
+        let now = crate::store::now_millis();
+        let installed_at = record.installed_at.unwrap_or(now);
+        if fs::create_dir_all(&dir).is_err() {
+            continue;
+        }
+        if write_manifest(&dir, module).is_err() {
+            continue;
+        }
+        if write_record(&dir, module, installed_at, Some(now)).is_err() {
+            continue;
+        }
+        updated.push(format!("{} v{}", module.name, module.version));
+    }
+    updated
 }
 
 pub fn uninstall(
@@ -444,6 +495,44 @@ mod tests {
         assert!(status.updatable);
         assert!(!status.needs_reinstall);
         assert_eq!(status.installed_at, Some(456));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn auto_update_upgrades_installed_outdated_modules_only() {
+        let base = temp_base("auto-update");
+        write_install(
+            &base,
+            r#"{"moduleId":"memory","moduleVersion":"1.2.0","installedAt":123}"#,
+        );
+        let updated = auto_update(&base);
+        assert!(updated.iter().any(|name| name.contains("内存管理")));
+        let memory = get(&base, "memory").expect("插件存在");
+        assert_eq!(memory.installed_version.as_deref(), Some("2.1.0"));
+        assert!(!memory.updatable);
+        assert_eq!(memory.installed_at, Some(123));
+        let record = read_record(&module_dir(&base, "memory"));
+        assert_eq!(record.module_version.as_deref(), Some("2.1.0"));
+        let manifest = fs::read_to_string(module_dir(&base, "memory").join("manifest.json"))
+            .expect("读取清单");
+        assert_eq!(manifest, find("memory").unwrap().manifest);
+        // 未安装的插件不会被自动安装。
+        assert!(!module_dir(&base, "cleanup").exists());
+        // 第二次启动已经是最新版本，不再重复写入或报告更新。
+        assert!(auto_update(&base).is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn auto_update_does_not_downgrade_newer_plugin() {
+        let base = temp_base("auto-downgrade");
+        write_install(
+            &base,
+            r#"{"moduleId":"memory","moduleVersion":"9.9.9","installedAt":456}"#,
+        );
+        assert!(auto_update(&base).is_empty());
+        let memory = get(&base, "memory").expect("插件存在");
+        assert_eq!(memory.installed_version.as_deref(), Some("9.9.9"));
         let _ = fs::remove_dir_all(&base);
     }
 

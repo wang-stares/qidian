@@ -33,7 +33,7 @@ use memory::{MemoryCandidatePlan, MemoryStatus};
 use modules::ModuleStatus;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -62,9 +62,12 @@ static HOTKEY_APPS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 struct AppState {
     paths: store::Paths,
-    settings: Mutex<Settings>,
+    /// 共享只读设置快照：后台线程 / 托盘 / 热键读取时只克隆 Arc，不再深拷贝壁纸与分类数据。
+    settings: Mutex<Arc<Settings>>,
     apps: Mutex<HashMap<String, ScannedApp>>,
     cache_at: Mutex<Option<u64>>,
+    /// 本次启动自动升级的插件名称；前端第一次读取后清空并提示一次。
+    auto_updated_modules: Mutex<Vec<String>>,
 }
 
 /// 窗口四角是否由 DWM 裁切（Windows 11 build 22000+）。
@@ -80,6 +83,7 @@ fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
         .settings
         .lock()
         .map_err(|_| "设置状态不可用".to_string())?
+        .as_ref()
         .clone();
     let mut apps: Vec<AppEntry> = state
         .apps
@@ -127,12 +131,13 @@ async fn prune_missing_apps(app: tauri::AppHandle) -> Result<Vec<AppEntry>, Stri
         }
         let mut hotkeys_changed = false;
         if !removed.is_empty() {
-            if let Ok(mut settings) = state.settings.lock() {
+            if let Ok(mut guard) = state.settings.lock() {
+                let settings = Arc::make_mut(&mut guard);
                 let before_hotkeys = settings.app_hotkeys.len();
                 settings.app_hotkeys.retain(|id, _| !removed.contains(id));
                 if settings.app_hotkeys.len() != before_hotkeys {
                     let snapshot = settings.clone();
-                    drop(settings);
+                    drop(guard);
                     let _ = store::save_settings(&state.paths, &snapshot);
                     hotkeys_changed = true;
                 }
@@ -293,8 +298,9 @@ async fn warm_icons(state: State<'_, AppState>) -> Result<icons::WarmOutcome, St
             .apps
             .lock()
             .map_err(|_| "应用索引不可用".to_string())?;
+        // 全部应用都交给后端过滤已有缓存/失败标记后分批预热；不再只取 HashMap
+        // 迭代到的前 400 个，避免应用很多时后面的图标永远轮不到预热。
         apps.iter()
-            .take(400)
             .map(|(id, item)| (id.clone(), item.target.clone()))
             .collect()
     };
@@ -461,12 +467,14 @@ fn merge_custom_apps(apps: &mut HashMap<String, ScannedApp>, paths: &store::Path
 /// 记录一次启动，供启动台「常用优先」排序使用。
 /// 启动成功才计数；写盘失败不影响启动本身。
 fn record_usage(state: &State<'_, AppState>, id: &str) {
-    let Ok(mut settings) = state.settings.lock() else {
-        return;
+    let snapshot = {
+        let Ok(mut guard) = state.settings.lock() else {
+            return;
+        };
+        let settings = Arc::make_mut(&mut guard);
+        *settings.usage.entry(id.to_string()).or_insert(0) += 1;
+        settings.clone()
     };
-    *settings.usage.entry(id.to_string()).or_insert(0) += 1;
-    let snapshot = settings.clone();
-    drop(settings);
     let _ = store::save_settings(&state.paths, &snapshot);
 }
 
@@ -504,11 +512,15 @@ fn save_settings(
         }
     }
     store::save_settings(&state.paths, &settings)?;
-    let previous = state.settings.lock().map(|item| item.clone()).unwrap_or_default();
+    let previous = state
+        .settings
+        .lock()
+        .map(|item| Arc::clone(&item))
+        .unwrap_or_else(|_| Arc::new(Settings::default()));
     *state
         .settings
         .lock()
-        .map_err(|_| "设置状态不可用".to_string())? = settings.clone();
+        .map_err(|_| "设置状态不可用".to_string())? = Arc::new(settings.clone());
     if previous.hotkey_toggle != settings.hotkey_toggle
         || previous.app_hotkeys != settings.app_hotkeys
     {
@@ -529,7 +541,14 @@ fn save_settings(
             &settings.hotkey_pause_apps,
         );
     }
-    refresh_tray_menu(&app);
+    let tray_changed = previous.hotkey_toggle != settings.hotkey_toggle
+        || previous.tray_quick_apps != settings.tray_quick_apps
+        || previous.tray_quick_app_ids != settings.tray_quick_app_ids
+        || previous.pinned != settings.pinned
+        || previous.recent != settings.recent;
+    if tray_changed {
+        refresh_tray_menu(&app);
+    }
     if MEMORY_ACTIVE.load(Ordering::SeqCst) {
         memory::apply_policy(&app, &settings, "设置变更");
         memory::maybe_scheduled_trim(&app, &settings);
@@ -549,7 +568,7 @@ fn reset_settings(
     *state
         .settings
         .lock()
-        .map_err(|_| "设置状态不可用".to_string())? = settings.clone();
+        .map_err(|_| "设置状态不可用".to_string())? = Arc::new(settings.clone());
     apply_hotkeys(&app, &settings);
     // 默认关闭双击 Ctrl，恢复默认时同步卸载钩子。
     hotkeys::uninstall();
@@ -747,6 +766,16 @@ fn performance_module_uninstall(
 #[tauri::command]
 fn list_modules(state: State<'_, AppState>) -> Vec<ModuleStatus> {
     modules::list(&state.paths.base)
+}
+
+/// 取出并清空本次启动随应用自动升级的插件列表，供前端提示一次。
+#[tauri::command]
+fn take_auto_updated_modules(state: State<'_, AppState>) -> Vec<String> {
+    state
+        .auto_updated_modules
+        .lock()
+        .map(|mut list| std::mem::take(&mut *list))
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1233,10 +1262,11 @@ fn hotkey_restore_defaults(
 ) -> Result<(), String> {
     require_module(&state, "boot")?;
     let snapshot = {
-        let mut settings = state
+        let mut guard = state
             .settings
             .lock()
             .map_err(|_| "设置状态不可用".to_string())?;
+        let settings = Arc::make_mut(&mut guard);
         settings.hotkey_toggle = models::DEFAULT_HOTKEY_TOGGLE.to_string();
         settings.app_hotkeys.clear();
         settings.clone()
@@ -1261,10 +1291,11 @@ fn set_double_ctrl(
         hotkeys::uninstall();
     }
     let snapshot = {
-        let mut settings = state
+        let mut guard = state
             .settings
             .lock()
             .map_err(|_| "设置状态不可用".to_string())?;
+        let settings = Arc::make_mut(&mut guard);
         settings.double_ctrl_enabled = enabled;
         settings.clone()
     };
@@ -1608,11 +1639,20 @@ fn hide_main(app: &tauri::AppHandle) {
     if MEMORY_ACTIVE.load(Ordering::SeqCst) {
         memory::on_hidden(app, &settings);
     }
+    // 窗口隐藏后释放后端进程 / 资源采样与启动项快照缓存，常驻托盘时占用更低。
+    processes::clear_caches();
+    startup::clear_runtime_caches();
 }
 
-fn settings_snapshot(app: &tauri::AppHandle) -> Settings {
+fn settings_snapshot(app: &tauri::AppHandle) -> Arc<Settings> {
     app.try_state::<AppState>()
-        .and_then(|state| state.settings.lock().ok().map(|settings| settings.clone()))
+        .and_then(|state| {
+            state
+                .settings
+                .lock()
+                .ok()
+                .map(|settings| Arc::clone(&settings))
+        })
         .unwrap_or_default()
 }
 
@@ -1856,16 +1896,6 @@ fn tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )?));
 
     if settings.tray_quick_apps {
-        let names: HashMap<String, String> = app
-            .try_state::<AppState>()
-            .and_then(|state| {
-                state.apps.lock().ok().map(|apps| {
-                    apps.iter()
-                        .map(|(id, item)| (id.clone(), item.entry.name.clone()))
-                        .collect()
-                })
-            })
-            .unwrap_or_default();
         let mut ids = settings.tray_quick_app_ids.clone();
         if ids.is_empty() {
             ids = settings.pinned.clone();
@@ -1873,8 +1903,22 @@ fn tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         if ids.is_empty() {
             ids = settings.recent.iter().take(6).map(|item| item.id.clone()).collect();
         }
-        ids.retain(|id| names.contains_key(id));
         ids.truncate(6);
+        // 只查菜单里真正要显示的 6 个应用名，不再每次保存设置都克隆全部应用名称。
+        let names: HashMap<String, String> = app
+            .try_state::<AppState>()
+            .and_then(|state| {
+                state.apps.lock().ok().map(|apps| {
+                    ids.iter()
+                        .filter_map(|id| {
+                            apps.get(id)
+                                .map(|item| (id.clone(), item.entry.name.clone()))
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        ids.retain(|id| names.contains_key(id));
         if !ids.is_empty() {
             items.push(Box::new(PredefinedMenuItem::separator(app)?));
             for id in ids {
@@ -1963,9 +2007,10 @@ fn stop_double_ctrl(app: &tauri::AppHandle) {
         return;
     };
     let snapshot = {
-        let Ok(mut settings) = state.settings.lock() else {
+        let Ok(mut guard) = state.settings.lock() else {
             return;
         };
+        let settings = Arc::make_mut(&mut guard);
         if !settings.double_ctrl_enabled {
             return;
         }
@@ -2143,7 +2188,9 @@ pub fn run() {
             // 只服务当前应用索引里的 id；只读已有缓存，不在这里提取图标，
             // 未预热的应用由前端 onerror 退回 loadIcons / retry_icons 流程。
             let state = ctx.app_handle().try_state::<AppState>();
-            let bytes = state.and_then(|state| {
+            let mut etag: Option<String> = None;
+            let mut not_modified = false;
+            let bytes = if let Some(state) = state {
                 let known = !id.is_empty()
                     && state
                         .apps
@@ -2151,21 +2198,47 @@ pub fn run() {
                         .map(|apps| apps.contains_key(&id))
                         .unwrap_or(false);
                 if known {
-                    icons::cached_icon(&state.paths, &id)
+                    etag = icons::cached_icon_etag(&state.paths, &id);
+                    let requested = request
+                        .headers()
+                        .get(header::IF_NONE_MATCH)
+                        .and_then(|value| value.to_str().ok());
+                    let matched = matches!(
+                        (etag.as_deref(), requested),
+                        (Some(current), Some(requested)) if requested.trim() == current
+                    );
+                    if matched {
+                        not_modified = true;
+                        None
+                    } else {
+                        icons::cached_icon(&state.paths, &id)
+                    }
                 } else {
                     None
                 }
-            });
-            let (status, body) = match bytes {
-                Some(bytes) => (StatusCode::OK, bytes),
-                None => (StatusCode::NOT_FOUND, Vec::new()),
+            } else {
+                None
+            };
+            let (status, body) = if not_modified {
+                (StatusCode::NOT_MODIFIED, Vec::new())
+            } else if let Some(bytes) = bytes {
+                (StatusCode::OK, bytes)
+            } else {
+                (StatusCode::NOT_FOUND, Vec::new())
             };
             let mut response = Response::new(body);
             *response.status_mut() = status;
-            response
-                .headers_mut()
-                .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
-            // 缓存文件会被预热流程改写，不让 WebView 长期复用旧响应。
+            if status == StatusCode::OK {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+            }
+            if let Some(etag) = etag {
+                if let Ok(value) = HeaderValue::from_str(&etag) {
+                    response.headers_mut().insert(header::ETAG, value);
+                }
+            }
+            // 图标缓存更新后 ETag 会变化；WebView 带 If-None-Match 复用时命中 304。
             response
                 .headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -2216,10 +2289,20 @@ pub fn run() {
             merge_custom_apps(&mut apps, &paths);
             app.manage(AppState {
                 paths,
-                settings: Mutex::new(settings),
+                settings: Mutex::new(Arc::new(settings)),
                 apps: Mutex::new(apps),
                 cache_at: Mutex::new(cache_at),
+                auto_updated_modules: Mutex::new(Vec::new()),
             });
+
+            // 应用升级后，已安装的旧版本插件在启动时自动更新清单与安装记录；
+            // 常驻模块的运行时初始化由下方统一完成，这里不重复触发安装钩子。
+            let auto_updated = modules::auto_update(&base);
+            if !auto_updated.is_empty() {
+                if let Ok(mut slot) = app.state::<AppState>().auto_updated_modules.lock() {
+                    *slot = auto_updated;
+                }
+            }
 
             // 显式设置窗口图标：避免系统图标缓存或旧实例导致任务栏继续显示旧版图标。
             if let Some(window) = app.get_webview_window("main") {
@@ -2308,6 +2391,7 @@ pub fn run() {
             list_processes,
             terminate_processes,
             list_modules,
+            take_auto_updated_modules,
             install_module,
             uninstall_module,
             update_module,

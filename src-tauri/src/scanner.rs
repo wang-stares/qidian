@@ -293,19 +293,45 @@ struct ShortcutCandidate {
 }
 
 /// 收集开始菜单、桌面与任务栏固定项里的所有快捷方式。
+/// 多个根目录（当前用户 / 公共 / 其它账户配置）互不依赖，并行遍历后按固定顺序合并。
 #[cfg(windows)]
 fn collect_shortcuts() -> Vec<ShortcutCandidate> {
-    let mut candidates = Vec::new();
+    let mut roots: Vec<(PathBuf, u8, AppSource, bool)> = Vec::new();
     for root in start_menu_roots() {
-        walk_shortcut_files(&root, 0, 6, AppSource::StartMenu, true, &mut candidates);
+        roots.push((root, 6, AppSource::StartMenu, true));
     }
     for root in desktop_roots() {
-        walk_shortcut_files(&root, 0, 2, AppSource::Desktop, false, &mut candidates);
+        roots.push((root, 2, AppSource::Desktop, false));
     }
     for root in taskbar_roots() {
-        walk_shortcut_files(&root, 0, 1, AppSource::Desktop, false, &mut candidates);
+        roots.push((root, 1, AppSource::Desktop, false));
     }
-    candidates
+    std::thread::scope(|scope| {
+        let handles = roots
+            .into_iter()
+            .map(|(root, max_depth, source, skip_startup)| {
+                scope.spawn(move || {
+                    let mut found = Vec::new();
+                    walk_shortcut_files(
+                        &root,
+                        0,
+                        max_depth,
+                        source,
+                        skip_startup,
+                        &mut found,
+                    );
+                    found
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut candidates = Vec::new();
+        for handle in handles {
+            if let Ok(part) = handle.join() {
+                candidates.extend(part);
+            }
+        }
+        candidates
+    })
 }
 
 #[cfg(windows)]

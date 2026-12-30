@@ -213,35 +213,49 @@ pub fn apply_dns(base: &Path, preset: &str) -> Result<String, String> {
         fs::write(backup_path(base), data).map_err(|e| format!("无法保存 DNS 备份：{e}"))?;
 
         let def = DNS_PRESETS.iter().find(|item| item.id == preset);
-        let mut changed = 0usize;
-        let mut failed: Vec<String> = Vec::new();
+        // 所有网卡合并到同一个 PowerShell 进程里设置：未合并前每个接口都要启动一次
+        // PowerShell（每个进程约占 30MB 内存），多网卡时既慢又吃内存。
+        let mut script = String::from(
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
+            $ProgressPreference='SilentlyContinue'; $failed=@(); ",
+        );
         for iface in &interfaces {
             let action = match def {
                 Some(item) => format!("-ServerAddresses ('{}','{}')", item.primary, item.secondary),
                 None => "-ResetServerAddresses".to_string(),
             };
-            let script = format!(
-                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
-                $ErrorActionPreference='Stop'; \
-                try {{ Set-DnsClientServerAddress -InterfaceIndex {} {action} -ErrorAction Stop; '[OK]' }} \
-                catch {{ '[ERR] ' + $_.Exception.Message }}",
-                iface.index
-            );
-            match run_ps(&script) {
-                Ok(output) if ps_error(&output).is_none() => changed += 1,
-                Ok(output) => failed.push(
-                    ps_error(&output).unwrap_or_else(|| format!("接口 {} 设置失败", iface.index)),
-                ),
-                Err(error) => failed.push(error),
-            }
-        }
-        if !failed.is_empty() {
-            return Err(format!(
-                "{} 个接口设置失败：{}（已改动的接口已备份，可用「还原 DNS」恢复）",
-                failed.len(),
-                failed.join("；")
+            script.push_str(&format!(
+                "try {{ Set-DnsClientServerAddress -InterfaceIndex {} {action} -ErrorAction Stop }} \
+                catch {{ $failed += '接口 {}：' + $_.Exception.Message }}; ",
+                iface.index, iface.index
             ));
         }
+        script.push_str(
+            "if($failed.Count -gt 0){ $failed | ForEach-Object { '[ERR] ' + $_ } } else { '[OK]' }",
+        );
+        let output = run_ps(&script)?;
+        let errors: Vec<String> = output
+            .lines()
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("[ERR]")
+                    .map(|message| message.trim().to_string())
+            })
+            .filter(|message| !message.is_empty())
+            .collect();
+        if !errors.is_empty() {
+            return Err(format!(
+                "{} 个接口设置失败：{}（已改动的接口已备份，可用「还原 DNS」恢复）",
+                errors.len(),
+                errors.join("；")
+            ));
+        }
+        if !output.lines().any(|line| line.trim() == "[OK]") {
+            return Err(
+                "DNS 设置未返回成功结果（已备份原配置，可用「还原 DNS」恢复）".to_string(),
+            );
+        }
+        let changed = interfaces.len();
         match def {
             Some(item) => Ok(format!(
                 "已将 {} 个接口的 DNS 切换到{}（{}/{}），原配置已备份，随时可还原",

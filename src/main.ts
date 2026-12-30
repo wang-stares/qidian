@@ -22,6 +22,7 @@ import rewardQr from "./assets/reward-qrcode.png";
 import { RELEASES, type Release } from "./changelog";
 import {
   buildSearchIndex,
+  clearPinyinCache,
   fuzzyMatchScore,
   loadPinyin,
   matchScore,
@@ -900,8 +901,13 @@ function handleProtocolIconError(event: Event): void {
   const id = target.dataset.iconProtocol;
   if (!id) return;
   protocolIconMiss.add(id);
-  const host = target.closest<HTMLElement>("[data-icon-host]");
+  // 协议直读的 <img> 外层就是图标容器（.app-icon / .quick-icon 等）；
+  // 只有回退到 loadIcons 兜底时才把 data-icon-host 标回容器，避免给正常协议图标挂观察器。
+  const host =
+    target.closest<HTMLElement>("[data-icon-host]") ??
+    (target.parentElement instanceof HTMLElement ? target.parentElement : null);
   if (!host) return;
+  host.dataset.iconHost = id;
   host.innerHTML = placeholderIconMarkup();
   enqueueIcons([id], true);
   const attempt = iconRetryCount.get(id) ?? 0;
@@ -909,11 +915,16 @@ function handleProtocolIconError(event: Event): void {
   iconRetryCount.set(id, attempt + 1);
   window.setTimeout(
     () => {
+      if (iconCache.has(id) || state.memorySqueezed || backgroundSuspended) return;
       void api
         .retryIcons([id])
         .then(() => {
+          if (iconCache.has(id) || state.memorySqueezed || backgroundSuspended) {
+            if (iconCache.has(id)) updateIconHosts([id]);
+            return;
+          }
           protocolIconMiss.delete(id);
-          updateIconHosts([id]);
+          enqueueIcons([id], true);
         })
         .catch(() => undefined);
     },
@@ -993,6 +1004,12 @@ let appliedWallpaper: AppliedWallpaper | null = null;
 /** 当前激活壁纸的完整图片缓存（只保留一张，避免壁纸库全部以原始分辨率常驻内存）。 */
 let wallpaperFull: { id: string; data: string } | null = null;
 let wallpaperThumbsLoading = false;
+/** 窗口隐藏 / 最小化：挂起渲染与预热并释放临时缓存，回到前台再恢复。 */
+let backgroundSuspended = false;
+let wallpaperNeedsReload = false;
+let hiddenRenderPending = false;
+let hiddenPanelRefreshPending = false;
+let autoUpdateNoticeDone = false;
 /** 从右键 / Ctrl+K 直达设置某个分区时，渲染完成后滚动到该节点。 */
 let pendingBootSection: string | null = null;
 
@@ -1068,15 +1085,123 @@ state.view = uiPrefs.view;
 
 /* ── boot ─────────────────────────────────────────────────────── */
 
-function squeezeIconMemory(): void {
-  if (!moduleReady("memory") || !state.settings.memoryDropIcons || state.memorySqueezed) return;
+/** 应用升级后启动时后端已自动更新旧插件；这里提示一次，随后插件面板显示最新版本。 */
+async function notifyAutoUpdatedModules(): Promise<void> {
+  if (autoUpdateNoticeDone) return;
+  autoUpdateNoticeDone = true;
+  try {
+    const names = await api.takeAutoUpdatedModules();
+    if (names.length > 0) {
+      showToast(`已随应用升级自动更新 ${names.length} 个插件：${names.join("、")}`, "success");
+    }
+  } catch {
+    // 提示失败不影响启动与插件使用
+  }
+}
+
+/** 从样式层移除当前壁纸图片，释放浏览器保存的完整图片与解码位图。 */
+function clearAppliedWallpaper(): void {
+  if (!appliedWallpaper) return;
+  const layer = els.app.style;
+  layer.removeProperty("--wallpaper-image");
+  layer.removeProperty("--wallpaper-size");
+  layer.removeProperty("--wallpaper-repeat");
+  layer.removeProperty("--wallpaper-x");
+  layer.removeProperty("--wallpaper-y");
+  layer.removeProperty("--wallpaper-zoom");
+  appliedWallpaper = null;
+}
+
+/** 清空临时搜索 / 图标缓存（窗口隐藏或内存回收时调用）。 */
+function clearTransientCaches(): void {
   iconCache.clear();
   iconQueue.length = 0;
   iconRequested.clear();
+  protocolIconMiss.clear();
+  iconRetryCount.clear();
+  highlightMapCache.clear();
+  clearPinyinCache();
+  searchIndexCache = new WeakMap();
+  searchWarmApps = null;
+  searchWarmIndex = 0;
   iconObserver?.disconnect();
   iconObserver = null;
   observedIconHosts = new WeakSet<Element>();
-  highlightMapCache.clear();
+  resetSelectionDom();
+}
+
+/** 释放壁纸原图、缩略图与样式层，避免隐藏到托盘时把大图常驻内存。 */
+function releaseBackgroundWallpaper(): void {
+  const settings = state.settings;
+  if (settings.wallpaper === "custom") {
+    const hadWallpaper = Boolean(
+      state.wallpaperData ||
+        wallpaperFull ||
+        appliedWallpaper ||
+        settings.wallpaperImage,
+    );
+    if (hadWallpaper) {
+      state.wallpaperData = "";
+      wallpaperFull = null;
+      clearAppliedWallpaper();
+      wallpaperNeedsReload = true;
+    }
+  }
+  if (Object.keys(state.wallpaperThumbs).length > 0) {
+    state.wallpaperThumbs = {};
+  }
+}
+
+function suspendForBackground(): void {
+  if (backgroundSuspended) return;
+  backgroundSuspended = true;
+  window.clearTimeout(sectionFlushTimer);
+  sectionFlushTimer = 0;
+  pendingSections = [];
+  window.clearTimeout(iconFlushTimer);
+  iconFlushTimer = 0;
+  window.clearTimeout(warmIconsTimer);
+  warmIconsTimer = 0;
+  window.clearTimeout(searchWarmTimer);
+  searchWarmTimer = 0;
+  if (renderRaf) {
+    window.cancelAnimationFrame(renderRaf);
+    renderRaf = 0;
+  }
+  if (panelRefreshRaf) {
+    window.cancelAnimationFrame(panelRefreshRaf);
+    panelRefreshRaf = 0;
+  }
+  hiddenRenderPending = true;
+  clearTransientCaches();
+  releaseBackgroundWallpaper();
+}
+
+function resumeFromBackground(): void {
+  if (!backgroundSuspended) return;
+  backgroundSuspended = false;
+  if (wallpaperNeedsReload && !deferredWallpaper) {
+    wallpaperNeedsReload = false;
+    void syncWallpaperData();
+  }
+  if (state.settingsOpen && state.settingsTab === "wallpaper") {
+    void ensureWallpaperThumbs();
+  }
+  scheduleSearchWarm(900);
+  scheduleWarmIcons(1500);
+  if (hiddenRenderPending) {
+    hiddenRenderPending = false;
+    hiddenPanelRefreshPending = false;
+    renderAll();
+  } else if (hiddenPanelRefreshPending) {
+    hiddenPanelRefreshPending = false;
+    refreshActive();
+  }
+}
+
+function squeezeIconMemory(): void {
+  if (!moduleReady("memory") || !state.settings.memoryDropIcons || state.memorySqueezed) return;
+  clearTransientCaches();
   state.memorySqueezed = true;
   renderAll();
 }
@@ -1084,6 +1209,7 @@ function squeezeIconMemory(): void {
 function restoreIconMemory(): void {
   if (!state.memorySqueezed) return;
   state.memorySqueezed = false;
+  scheduleSearchWarm(700);
   renderAll();
 }
 
@@ -1134,6 +1260,7 @@ async function boot(): Promise<void> {
       }
     }
     if (!launchHidden) await showWindow();
+    if (!launchHidden) void notifyAutoUpdatedModules();
     // 每次启动自动检查一次更新；发现新版本后提示，窗口在后台时等回到前台再提示。
     window.setTimeout(() => void autoCheckForUpdates(), 3000);
     void api
@@ -1144,12 +1271,15 @@ async function boot(): Promise<void> {
       watchMinimize((minimized) => {
         void setMemorySaver(minimized).catch(() => undefined);
         if (minimized) {
+          suspendForBackground();
           squeezeIconMemory();
         } else {
           restoreIconMemory();
+          resumeFromBackground();
         }
       });
       watchAppFocus(() => {
+        resumeFromBackground();
         if (updateAutoPending && state.settings.autoDownloadUpdates && state.updateInfo) {
           void startAutoUpdate(state.updateInfo);
         } else if (updatePromptPending) {
@@ -1173,7 +1303,10 @@ async function boot(): Promise<void> {
         patchSettings({ recent });
       });
       void watchMemorySqueeze(squeezeIconMemory);
-      void watchMemoryRestore(restoreIconMemory);
+      void watchMemoryRestore(() => {
+        restoreIconMemory();
+        resumeFromBackground();
+      });
       watchHotkeyPause((next) => {
         state.hotkeyPause = next;
         if (state.settingsOpen && state.settingsTab === "boot") refreshActive();
@@ -1349,14 +1482,7 @@ function applyWallpaper(settings: Settings): void {
     appliedWallpaper = { image, fit, x, y, zoom };
     return;
   }
-  if (!appliedWallpaper) return;
-  layer.removeProperty("--wallpaper-image");
-  layer.removeProperty("--wallpaper-size");
-  layer.removeProperty("--wallpaper-repeat");
-  layer.removeProperty("--wallpaper-x");
-  layer.removeProperty("--wallpaper-y");
-  layer.removeProperty("--wallpaper-zoom");
-  appliedWallpaper = null;
+  clearAppliedWallpaper();
 }
 
 function applyAppearance(): void {
@@ -1452,6 +1578,7 @@ async function readWallpaperFull(id: string): Promise<string> {
 
 /** 把设置里的壁纸来源（壁纸库 id 或旧版内联图片）同步到运行时缓存。 */
 async function syncWallpaperData(): Promise<void> {
+  wallpaperNeedsReload = false;
   const settings = state.settings;
   if (settings.wallpaper !== "custom") {
     // 非自定义壁纸不需要保留整张图片数据。
@@ -1484,8 +1611,10 @@ async function ensureWallpaperThumbs(): Promise<void> {
   let changed = false;
   try {
     for (const asset of missing) {
+      if (backgroundSuspended) break;
       try {
         const data = await api.readWallpaper(asset.id);
+        if (backgroundSuspended) break;
         if (!data) continue;
         const thumb = await makeWallpaperThumb(data);
         if (thumb && !state.wallpaperThumbs[asset.id]) {
@@ -1532,6 +1661,10 @@ function patchSettings(patch: Partial<Settings>): void {
 
 function scheduleRender(scope: "all" | "query" = "all"): void {
   if (scope === "all") renderScopeAll = true;
+  if (backgroundSuspended) {
+    hiddenRenderPending = true;
+    return;
+  }
   if (renderRaf) return;
   renderRaf = window.requestAnimationFrame(() => {
     renderRaf = 0;
@@ -1556,6 +1689,10 @@ function renderQueryChange(): void {
 }
 
 function renderAll(): void {
+  if (backgroundSuspended) {
+    hiddenRenderPending = true;
+    return;
+  }
   resultsQuery = "";
   // 设置弹层覆盖整个窗口：此时只需更新弹层与顶层确认框，
   // 不必重复重建被遮挡的启动台网格、侧栏和预览面板，切设置项时明显更轻。
@@ -1652,6 +1789,10 @@ function renderSurface(): void {
 }
 
 function refreshActive(): void {
+  if (backgroundSuspended) {
+    hiddenPanelRefreshPending = true;
+    return;
+  }
   if (state.settingsOpen) {
     // 设置打开时底层页面被遮挡，等关闭设置时 renderAll 会统一重建。
     renderSettings();
@@ -1669,6 +1810,10 @@ let panelRefreshRaf = 0;
 /// 同一帧内的多次状态变化合并成一次重绘：
 /// 后台 / 内存页并行加载多个数据源时不再连续重建整个面板，降低卡顿与渲染占用。
 function schedulePanelRefresh(): void {
+  if (backgroundSuspended) {
+    hiddenPanelRefreshPending = true;
+    return;
+  }
   if (panelRefreshRaf) return;
   panelRefreshRaf = window.requestAnimationFrame(() => {
     panelRefreshRaf = 0;
@@ -2032,6 +2177,8 @@ function renderQuickbar(): void {
 
 function iconHostAttr(app: AppEntry): string {
   if (app.visual || iconCache.has(app.id)) return "";
+  // 有自定义协议直读地址时不挂观察器：只有协议失败（或预览模式无协议）才需要 loadIcons 兜底。
+  if (!protocolIconMiss.has(app.id) && api.iconUrl(app.id)) return "";
   return ` data-icon-host="${escapeHtml(app.id)}"`;
 }
 
@@ -2091,7 +2238,7 @@ function observeIconHosts(root: ParentNode = els.contentBody): void {
 
 /** 分帧追加剩余的分类区块，避免首帧一次性生成几千个 DOM 节点。 */
 function flushPendingSections(): void {
-  if (sectionFlushTimer !== 0) return;
+  if (backgroundSuspended || sectionFlushTimer !== 0) return;
   sectionFlushTimer = window.setTimeout(() => {
     sectionFlushTimer = 0;
     const html = pendingSections.shift();
@@ -2106,13 +2253,13 @@ function flushPendingSections(): void {
 }
 
 function enqueueIcons(ids: string[], force = false): void {
-  if (state.memorySqueezed) return;
+  if (state.memorySqueezed || backgroundSuspended) return;
   const map = appMap();
   for (const id of ids) {
     const app = map.get(id);
     if (!app || app.visual || iconCache.has(id) || iconRequested.has(id)) continue;
-    // 协议能直读磁盘时不必走 IPC；只有协议加载失败的 id（force）才回退到分批加载。
-    if (!force && api.iconUrl(id)) continue;
+    // 协议能直读磁盘时不必走 IPC；协议失败（protocolIconMiss）或显式 force 才回退分批加载。
+    if (!force && !protocolIconMiss.has(id) && api.iconUrl(id)) continue;
     if (!iconQueue.includes(id)) iconQueue.push(id);
   }
   if (iconQueue.length === 0) return;
@@ -2123,18 +2270,23 @@ function enqueueIcons(ids: string[], force = false): void {
 /// 启动或扫描完成后延迟预热图标；窗口隐藏 / 最小化时先挂起，回到前台再继续。
 function scheduleWarmIcons(delay = 3000): void {
   if (!isTauri) return;
+  if (backgroundSuspended) {
+    warmPending = true;
+    return;
+  }
   window.clearTimeout(warmIconsTimer);
   warmIconsTimer = window.setTimeout(() => void warmIconsStep(), delay);
 }
 
 async function warmIconsStep(): Promise<void> {
-  if (state.loading || state.memorySqueezed) return;
+  if (state.loading || state.memorySqueezed || backgroundSuspended) return;
   if (!(await windowActive())) {
     warmPending = true;
     return;
   }
   try {
     const result = await api.warmIcons();
+    if (backgroundSuspended) return;
     if (result.processed > 0) {
       // 预热推进后清掉失败记录，后续渲染可重新走协议加载。
       protocolIconMiss.clear();
@@ -2157,6 +2309,7 @@ async function warmIconsStep(): Promise<void> {
 function flushDeferredStartup(): void {
   if (!deferredStartup) return;
   deferredStartup = false;
+  void notifyAutoUpdatedModules();
   if (deferredWallpaper) {
     deferredWallpaper = false;
     void syncWallpaperData();
@@ -2186,7 +2339,14 @@ async function cleanupLegacyAi(): Promise<void> {
 }
 
 async function flushIconQueue(): Promise<void> {
-  if (state.memorySqueezed || iconInFlight >= ICON_MAX_INFLIGHT || iconQueue.length === 0) return;
+  if (
+    state.memorySqueezed ||
+    backgroundSuspended ||
+    iconInFlight >= ICON_MAX_INFLIGHT ||
+    iconQueue.length === 0
+  ) {
+    return;
+  }
   const batch = iconQueue.splice(0, ICON_BATCH_SIZE);
   iconInFlight += 1;
   batch.forEach((id) => iconRequested.add(id));
@@ -2196,8 +2356,8 @@ async function flushIconQueue(): Promise<void> {
   }
   try {
     const result = await api.loadIcons(batch);
-    // 内存回收后这批结果已经不需要，丢弃即可，恢复时重新按需加载。
-    if (state.memorySqueezed) return;
+    // 内存回收或窗口隐藏后这批结果已经不需要，丢弃即可，恢复时重新按需加载。
+    if (state.memorySqueezed || backgroundSuspended) return;
     const loaded: string[] = [];
     for (const [id, url] of Object.entries(result)) {
       if (!url) continue;
@@ -2209,7 +2369,7 @@ async function flushIconQueue(): Promise<void> {
     // 图标缺失时保留字母占位，不阻塞主流程
   } finally {
     iconInFlight -= 1;
-    if (!state.memorySqueezed && iconQueue.length > 0) {
+    if (!state.memorySqueezed && !backgroundSuspended && iconQueue.length > 0) {
       window.clearTimeout(iconFlushTimer);
       iconFlushTimer = window.setTimeout(() => void flushIconQueue(), 0);
     }
@@ -2230,6 +2390,8 @@ function updateIconHosts(ids: string[]): void {
     host.removeAttribute("data-icon-host");
     observedIconHosts.delete(host);
     iconObserver?.unobserve(host);
+    protocolIconMiss.delete(id);
+    iconRetryCount.delete(id);
   });
 }
 
@@ -2280,7 +2442,7 @@ async function ensurePinyin(): Promise<void> {
 
 /** 空闲时按帧预热搜索索引，避免首次输入关键词时集中做拼音转换造成卡顿。 */
 function scheduleSearchWarm(delay = 400): void {
-  if (!pinyinLoaded() || state.memorySqueezed) return;
+  if (!pinyinLoaded() || state.memorySqueezed || backgroundSuspended) return;
   if (searchWarmApps === state.apps && searchWarmIndex > 0) return;
   window.clearTimeout(searchWarmTimer);
   searchWarmTimer = window.setTimeout(() => {
@@ -2290,7 +2452,7 @@ function scheduleSearchWarm(delay = 400): void {
 }
 
 function warmSearchIndexStep(): void {
-  if (!pinyinLoaded() || state.memorySqueezed) return;
+  if (!pinyinLoaded() || state.memorySqueezed || backgroundSuspended) return;
   if (searchWarmApps !== state.apps) {
     searchWarmApps = state.apps;
     searchWarmIndex = 0;
@@ -5597,7 +5759,7 @@ function perfState(message: string, error = false, action = "perf-refresh"): str
 }
 
 function performanceInstallCard(): string {
-  const version = state.perfStatus?.availableVersion ?? "1.6.0";
+  const version = state.perfStatus?.availableVersion ?? "1.7.0";
   return `<div class="perf-install-card">
     <div class="perf-hero">
       <div class="perf-hero-icon">${icon("monitor")}</div>
@@ -7888,16 +8050,26 @@ function cleanupAppDetailHtml(app: CleanupApp): string {
           )
           .join("")}</div>`
       : `<div class="cleanup-detail-empty">没有找到与名称或发布者匹配的 LocalAppData / Roaming / ProgramData 一级目录。</div>`;
+  const copyButton = (value: string, label: string) =>
+    `<button class="ghost-btn cleanup-copy-btn" data-settings-action="cleanup-copy" data-copy="${escapeHtml(
+      value,
+    )}" aria-label="复制${label}">${icon("doc")}复制</button>`;
   const commands = [
     detail.uninstallCommand
-      ? `<div class="cleanup-detail-code" title="${escapeHtml(
+      ? `<div class="cleanup-detail-copy-row"><div class="cleanup-detail-code" title="${escapeHtml(
           detail.uninstallCommand,
-        )}">${escapeHtml(detail.uninstallCommand)}</div>`
+        )}">${escapeHtml(detail.uninstallCommand)}</div>${copyButton(
+          detail.uninstallCommand,
+          "卸载命令",
+        )}</div>`
       : `<div class="cleanup-detail-empty">没有登记卸载命令（便携版 / 未登记应用）。</div>`,
     detail.quietCommand
-      ? `<div class="cleanup-detail-code is-sub" title="${escapeHtml(
+      ? `<div class="cleanup-detail-copy-row"><div class="cleanup-detail-code is-sub" title="${escapeHtml(
           detail.quietCommand,
-        )}">静默：${escapeHtml(detail.quietCommand)}</div>`
+        )}">静默：${escapeHtml(detail.quietCommand)}</div>${copyButton(
+          detail.quietCommand,
+          "静默卸载命令",
+        )}</div>`
       : "",
   ].join("");
   return `<div class="cleanup-app-detail">
@@ -7916,9 +8088,12 @@ function cleanupAppDetailHtml(app: CleanupApp): string {
     <div class="cleanup-detail-block">
       <span class="cleanup-detail-label">卸载登记</span>
       ${commands}
-      <div class="cleanup-detail-code is-sub" title="${escapeHtml(
+      <div class="cleanup-detail-copy-row"><div class="cleanup-detail-code is-sub" title="${escapeHtml(
         detail.registryKey,
-      )}">${escapeHtml(detail.registryKey)}</div>
+      )}">${escapeHtml(detail.registryKey)}</div>${copyButton(
+        detail.registryKey,
+        "注册表路径",
+      )}</div>
     </div>
   </div>`;
 }
@@ -9092,7 +9267,7 @@ async function runCleanupRegistryDelete(ids: string[]): Promise<void> {
   }
 }
 
-/** 更新下载进度：只在百分比变化时重渲染，避免进度事件过密。 */
+/** 更新下载进度：百分比变化时就地更新进度条与文字，避免每块数据都重建设置页。 */
 function handleUpdateProgress(progress: UpdateProgress): void {
   if (!state.updateInstalling) return;
   const total = progress.contentLength;
@@ -9102,6 +9277,14 @@ function handleUpdateProgress(progress: UpdateProgress): void {
       : null;
   if (percent === state.updateProgress) return;
   state.updateProgress = percent;
+  const wrap = els.modalLayer.querySelector<HTMLElement>(".update-progress");
+  if (wrap) {
+    const label = wrap.querySelector<HTMLElement>(".update-progress-head strong");
+    if (label) label.textContent = percent == null ? "准备中" : `${percent}%`;
+    const bar = wrap.querySelector<HTMLElement>(".update-progress-track span");
+    if (bar) bar.style.width = `${percent ?? 0}%`;
+    return;
+  }
   refreshActive();
 }
 
@@ -10504,7 +10687,7 @@ function memoryPanel(): string {
       }>${state.memoryTrimBusy ? "正在释放…" : "释放一次内存"}</button>
     </div>
     ${memoryTrimReportCard()}
-    <div class="background-note">${icon("info")}<span>“释放一次内存”只收缩进程工作集，不会关闭应用；释放优先级由工作集规模、历史回收率与冷却新鲜度计算，并按“温和 / 均衡 / 深度”限制应用数量与目标回收量。上方列表里的“释放”只作用于该应用，盾牌把它加入保护名单后自动批量释放会跳过。系统级深度清理（待机列表、已修改页面）已移动到「系统优化」插件。自动模式由 Windows 低内存/恢复通知触发，低内存通知会直接降档，恢复通知会尝试回升；定时检查切换带 15 秒起步的指数退避冷却，紧急低内存与提交压力不受冷却限制。压力指数综合阈值位置、绝对使用率、可用余量、提交内存与趋势；开启预测后，60 秒内将越过降档阈值且拟合可信时会提前降档。释放范围默认仅启点，选择全部应用后会影响其它程序的下次载入速度。窗口隐藏时还会挂起 WebView2，显示前自动恢复。今日峰值与最低可用每分钟落盘一次，只保存在本机。</span></div>
+    <div class="background-note">${icon("info")}<span>“释放一次内存”只收缩进程工作集，不会关闭应用；释放优先级由工作集规模、历史回收率与冷却新鲜度计算，并按“温和 / 均衡 / 深度”限制应用数量与目标回收量。上方列表里的“释放”只作用于该应用，盾牌把它加入保护名单后自动批量释放会跳过。系统级深度清理（待机列表、已修改页面）已移动到「系统优化」插件。自动模式由 Windows 低内存/恢复通知触发，低内存通知会直接降档，恢复通知会尝试回升；定时检查切换带 15 秒起步的指数退避冷却，紧急低内存与提交压力不受冷却限制。压力指数综合阈值位置、绝对使用率、可用余量、提交内存与趋势；开启预测后，60 秒内将越过降档阈值且拟合可信时会提前降档。释放范围默认仅启点，选择全部应用后会影响其它程序的下次载入速度。窗口隐藏时还会挂起 WebView2，并自动释放壁纸原图、搜索索引、图标与后端进程/启动项快照缓存，显示前自动恢复。今日峰值与最低可用每分钟落盘一次，只保存在本机。</span></div>
   </div>`;
 }
 
@@ -12312,6 +12495,17 @@ async function onModalClick(event: MouseEvent): Promise<void> {
     case "cleanup-apps-refresh":
       void loadCleanupApps();
       return;
+    case "cleanup-copy": {
+      const text = actionEl.dataset.copy ?? "";
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("已复制到剪贴板", "success");
+      } catch (error) {
+        showToast(`复制失败：${String(error)}`, "error");
+      }
+      return;
+    }
     case "cleanup-apps-measure":
       void measureCleanupApps();
       return;
@@ -14411,7 +14605,12 @@ window.addEventListener("resize", () => closeMenu());
 // 浏览器预览与 Tauri 都会派发这两个事件；互斥由 backgroundScan 保证，不会重复扫描。
 window.addEventListener("focus", maybeFocusRescan);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) maybeFocusRescan();
+  if (document.hidden) {
+    suspendForBackground();
+  } else {
+    resumeFromBackground();
+    maybeFocusRescan();
+  }
 });
 els.content.addEventListener("scroll", () => {
   if (state.menu) closeMenu();

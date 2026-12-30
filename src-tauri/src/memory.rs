@@ -1685,7 +1685,7 @@ fn trim_by_scope(settings: &Settings, source: &str) -> TrimOutcome {
         }
     }
 
-    let report = if system_requested {
+    let mut report = if system_requested {
         execute_system_plan(
             settings,
             source,
@@ -1721,6 +1721,13 @@ fn trim_by_scope(settings: &Settings, source: &str) -> TrimOutcome {
             items: Vec::new(),
         }
     };
+    // 枚举进程、评分与写入记录本身也会让启点工作集上涨；收尾再收缩一次自身，
+    // 让报告里的 selfBytes / reclaimedBytes 包含这部分回收，常驻占用更低。
+    let self_extra = trim_self();
+    if self_extra > 0 {
+        report.self_bytes = report.self_bytes.saturating_add(self_extra);
+        report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(self_extra);
+    }
     let freed = report.reclaimed_bytes;
     if freed > 0 || report.trimmed_apps > 0 {
         note_daily_trim(report.at);

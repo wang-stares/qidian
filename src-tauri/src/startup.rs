@@ -32,6 +32,24 @@ struct AdvancedProbe {
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TasksProbe {
+    #[serde(default)]
+    tasks: Vec<ProbeTask>,
+    #[serde(default = "default_true")]
+    tasks_ok: bool,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServicesProbe {
+    #[serde(default)]
+    services: Vec<ProbeService>,
+    #[serde(default = "default_true")]
+    services_ok: bool,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
 struct ProbeTask {
     #[serde(default)]
     name: String,
@@ -66,6 +84,12 @@ pub fn invalidate_probe_cache() {
     if let Ok(mut cache) = PROBE_CACHE.lock() {
         *cache = None;
     }
+}
+
+/// 窗口隐藏到托盘时释放缓存的启动项快照，避免几百条命令/发布者字符串常驻内存。
+pub(crate) fn clear_runtime_caches() {
+    invalidate_probe_cache();
+    invalidate_app_startup_cache();
 }
 
 pub fn list_startup() -> StartupScan {
@@ -794,10 +818,11 @@ fn probe_advanced() -> Option<AdvancedProbe> {
         }
     }
 
-    let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
+    // 计划任务与自动服务互不依赖：分两个 PowerShell 并行查询，
+    // 首次打开后台页的等待时间由「相加」变成「取最大值」。
+    const TASK_SCRIPT: &str = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
         $ProgressPreference='SilentlyContinue'; \
-        $tasksOk=$true; $servicesOk=$true; \
-        $tasks=@(); \
+        $tasksOk=$true; $tasks=@(); \
         try { $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { \
             $_.TaskPath -notlike '\\Microsoft\\Windows\\*' -and \
             ($_.Triggers | Where-Object { $_.CimClass.CimClassName -match 'LogonTrigger|BootTrigger' }) \
@@ -805,18 +830,44 @@ fn probe_advanced() -> Option<AdvancedProbe> {
             [pscustomobject]@{ name=$_.TaskName; path=$_.TaskPath; \
             enabled=($_.State -ne 'Disabled'); execute=[string]$action.Execute; \
             arguments=[string]$action.Arguments } }) } catch { $tasksOk=$false }; \
-        $services=@(); \
+        [pscustomobject]@{ tasks=$tasks; tasksOk=$tasksOk } | ConvertTo-Json -Depth 4 -Compress";
+    const SERVICE_SCRIPT: &str = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
+        $ProgressPreference='SilentlyContinue'; \
+        $servicesOk=$true; $services=@(); \
         try { $services = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue \
             -Filter \"StartMode='Auto'\" | Where-Object { $_.PathName -and \
             $_.PathName -notmatch '(?i)\\\\(Windows\\\\)?(System32|SysWOW64)\\\\' } | \
             ForEach-Object { [pscustomobject]@{ name=$_.DisplayName; command=$_.PathName; \
             description=[string]$_.Description; state=[string]$_.State } }) \
         } catch { $servicesOk=$false }; \
-        [pscustomobject]@{ tasks=$tasks; services=$services; tasksOk=$tasksOk; \
-            servicesOk=$servicesOk } | ConvertTo-Json -Depth 4 -Compress";
+        [pscustomobject]@{ services=$services; servicesOk=$servicesOk } | ConvertTo-Json -Depth 4 -Compress";
 
-    let stdout = crate::powershell::run_encoded(script)?;
-    let probe: AdvancedProbe = serde_json::from_slice(&stdout).ok()?;
+    let (tasks_stdout, services_stdout) = std::thread::scope(|scope| {
+        let tasks = scope.spawn(|| crate::powershell::run_encoded(TASK_SCRIPT));
+        let services = scope.spawn(|| crate::powershell::run_encoded(SERVICE_SCRIPT));
+        (
+            tasks.join().ok().flatten(),
+            services.join().ok().flatten(),
+        )
+    });
+    let tasks = tasks_stdout.and_then(|bytes| serde_json::from_slice::<TasksProbe>(&bytes).ok());
+    let services =
+        services_stdout.and_then(|bytes| serde_json::from_slice::<ServicesProbe>(&bytes).ok());
+    if tasks.is_none() && services.is_none() {
+        return None;
+    }
+    let probe = AdvancedProbe {
+        tasks: tasks.as_ref().map(|part| part.tasks.clone()).unwrap_or_default(),
+        services: services
+            .as_ref()
+            .map(|part| part.services.clone())
+            .unwrap_or_default(),
+        tasks_ok: tasks.as_ref().map(|part| part.tasks_ok).unwrap_or(false),
+        services_ok: services
+            .as_ref()
+            .map(|part| part.services_ok)
+            .unwrap_or(false),
+    };
     if let Ok(mut cache) = PROBE_CACHE.lock() {
         *cache = Some((Instant::now(), probe.clone()));
     }

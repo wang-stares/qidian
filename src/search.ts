@@ -34,6 +34,11 @@ export function loadPinyin(): Promise<void> {
   return pinyinLoading;
 }
 
+/** 窗口隐藏或内存回收时清空拼音转换缓存，需要时再按需重建。 */
+export function clearPinyinCache(): void {
+  pinyinFormCache.clear();
+}
+
 /**
  * 搜索索引：把应用拆成名称、紧凑名、分词、拼音、路径等多个字段，
  * 每个字段按匹配质量给不同分值，避免「能搜到但排在后面」和短词误命中。
@@ -79,26 +84,41 @@ function splitCompound(value: string): string {
     .replace(/([A-Za-z0-9])([\p{Script=Han}])/gu, "$1 $2");
 }
 
-function pinyinForms(raw: string): { full: string; initials: string } {
-  if (!pinyinFn || !HAN.test(raw)) return { full: "", initials: "" };
-  const full = pinyinFn(raw, { toneType: "none", type: "array", nonZh: "removed" }).join("");
-  const initials = pinyinFn(raw, {
-    toneType: "none",
-    type: "array",
-    nonZh: "removed",
-    pattern: "first",
-  }).join("");
-  return { full: normalizeText(full).replace(/ /g, ""), initials: normalizeText(initials).replace(/ /g, "") };
-}
+type PinyinForms = { full: string; initials: string; mixed: string };
+const EMPTY_PINYIN_FORMS: PinyinForms = { full: "", initials: "", mixed: "" };
+/** 应用名 / 发布者在重建索引与选择器搜索时会反复转换，按原文缓存并限制大小。 */
+const pinyinFormCache = new Map<string, PinyinForms>();
+const PINYIN_CACHE_LIMIT = 600;
 
 /**
- * 混合语言拼音：中文转拼音、原文中的英文/数字原样保留。
- * 用于 QQ音乐 → qqyinyue、微信 WeChat → weixinwechat 这类中英混排名称。
+ * 一次转换得到全拼、首字母与混合拼音：
+ * - 全拼与首字母来自同一次逐字转换，不再分别调用两次 pinyin-pro；
+ * - 纯中文名称的混合拼音与全拼相同，只有中英/数字混排时才需要第二次调用；
+ * 结果按原文缓存，分类改名或重新加载索引时无需重算。
  */
-function mixedPinyin(raw: string): string {
-  if (!pinyinFn || !HAN.test(raw)) return "";
-  const parts = pinyinFn(raw, { toneType: "none", type: "array", nonZh: "consecutive" });
-  return normalizeText(parts.join(" ")).replace(/ /g, "");
+function pinyinForms(raw: string): PinyinForms {
+  if (!pinyinFn || !HAN.test(raw)) return EMPTY_PINYIN_FORMS;
+  const cached = pinyinFormCache.get(raw);
+  if (cached) return cached;
+  const syllables = pinyinFn(raw, { toneType: "none", type: "array", nonZh: "removed" });
+  const full = normalizeText(syllables.join("")).replace(/ /g, "");
+  const initials = normalizeText(
+    syllables.map((syllable) => syllable[0] ?? "").join(""),
+  ).replace(/ /g, "");
+  let mixed = full;
+  if (/[A-Za-z0-9]/.test(raw)) {
+    // 混合语言拼音：中文转拼音、原文中的英文/数字原样保留。
+    // 用于 QQ音乐 → qqyinyue、微信 WeChat → weixinwechat 这类中英混排名称。
+    const parts = pinyinFn(raw, { toneType: "none", type: "array", nonZh: "consecutive" });
+    mixed = normalizeText(parts.join(" ")).replace(/ /g, "");
+  }
+  const result: PinyinForms = { full, initials, mixed };
+  if (pinyinFormCache.size >= PINYIN_CACHE_LIMIT) {
+    const oldest = pinyinFormCache.keys().next().value;
+    if (oldest !== undefined) pinyinFormCache.delete(oldest);
+  }
+  pinyinFormCache.set(raw, result);
+  return result;
 }
 
 function unique(values: string[]): string[] {
@@ -149,7 +169,6 @@ export function buildSearchIndex(app: AppEntry, categoryName: string): SearchInd
     ),
   );
   const nameForms = pinyinForms(app.name);
-  const namePinyinMixed = mixedPinyin(app.name);
 
   const publisherRaw = app.publisher ?? "";
   const publisher = normalizeText(splitCompound(publisherRaw));
@@ -167,7 +186,7 @@ export function buildSearchIndex(app: AppEntry, categoryName: string): SearchInd
     nameVariants,
     namePinyin: nameForms.full,
     nameInitials: nameForms.initials,
-    namePinyinMixed,
+    namePinyinMixed: nameForms.mixed,
     publisher,
     publisherPinyin: publisherForms.full,
     publisherInitials: publisherForms.initials,

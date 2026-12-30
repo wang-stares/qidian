@@ -1259,6 +1259,7 @@ impl Hive {
 }
 
 #[cfg(windows)]
+#[derive(Clone)]
 struct UninstallEntry {
     id: String,
     hive: Hive,
@@ -1278,9 +1279,41 @@ struct UninstallEntry {
 #[cfg(windows)]
 const UNINSTALL_PATH: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 
-/// 合并 64/32 位视图，读一次注册表供列表、引用保护与卸载共用。
+/// 卸载登记短缓存：打开已安装应用列表、展开详情、实测占用与扫描注册表残留
+/// 会连续读取同一份注册表；3 秒内复用，删除卸载项或清理残留后立即失效。
+#[cfg(windows)]
+const REGISTRY_CACHE_TTL: Duration = Duration::from_secs(3);
+
+#[cfg(windows)]
+static REGISTRY_CACHE: std::sync::Mutex<Option<(Instant, Vec<UninstallEntry>)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+fn invalidate_registry_cache() {
+    if let Ok(mut cache) = REGISTRY_CACHE.lock() {
+        *cache = None;
+    }
+}
+
+/// 合并 64/32 位视图，读一次注册表供列表、引用保护与卸载共用（3 秒内复用）。
 #[cfg(windows)]
 fn registry_entries() -> Vec<UninstallEntry> {
+    if let Ok(cache) = REGISTRY_CACHE.lock() {
+        if let Some((at, entries)) = cache.as_ref() {
+            if at.elapsed() < REGISTRY_CACHE_TTL {
+                return entries.clone();
+            }
+        }
+    }
+    let entries = registry_entries_uncached();
+    if let Ok(mut cache) = REGISTRY_CACHE.lock() {
+        *cache = Some((Instant::now(), entries.clone()));
+    }
+    entries
+}
+
+#[cfg(windows)]
+fn registry_entries_uncached() -> Vec<UninstallEntry> {
     use winreg::enums::{KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
     use winreg::RegKey;
 
@@ -1492,20 +1525,27 @@ fn detail_windows(id: &str) -> Result<AppDetail, String> {
         .ok_or_else(|| "应用不存在或已经被卸载".to_string())?;
     let app = app_from_entry(&entry);
     let folder = app.install_location.as_deref().map(PathBuf::from);
-    let (folder_size, folder_files, folder_modified) = match folder.as_deref() {
-        Some(path) if path.is_dir() => {
-            let (size, files) = dir_stats(path);
-            let modified = fs::symlink_metadata(path)
-                .ok()
-                .and_then(|meta| meta.modified().ok())
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_millis() as u64)
-                .unwrap_or(0);
-            (size, files, modified)
-        }
-        _ => (0, 0, 0),
-    };
-    let data_dirs = matching_data_dirs(&entry);
+    // 安装目录实测与关联数据目录匹配互不依赖，并行统计缩短展开详情等待。
+    let ((folder_size, folder_files, folder_modified), data_dirs) = std::thread::scope(|scope| {
+        let folder_task = scope.spawn(|| match folder.as_deref() {
+            Some(path) if path.is_dir() => {
+                let (size, files) = dir_stats(path);
+                let modified = fs::symlink_metadata(path)
+                    .ok()
+                    .and_then(|meta| meta.modified().ok())
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_millis() as u64)
+                    .unwrap_or(0);
+                (size, files, modified)
+            }
+            _ => (0, 0, 0),
+        });
+        let data_task = scope.spawn(|| matching_data_dirs(&entry));
+        (
+            folder_task.join().unwrap_or((0, 0, 0)),
+            data_task.join().unwrap_or_default(),
+        )
+    });
     let registry_key = format!(
         "{}\\{}\\{}",
         entry.hive.path(),
@@ -1715,6 +1755,7 @@ fn delete_registry_orphans(ids: Vec<String>) -> Result<RegistryDeleteReport, Str
             ));
         }
     }
+    invalidate_registry_cache();
     Ok(report)
 }
 
@@ -1872,6 +1913,9 @@ fn uninstall_windows(id: &str, remove_leftovers: bool) -> Result<UninstallReport
         }
     }
     report.registry_removed = delete_entry_key(&entry);
+    if report.registry_removed {
+        invalidate_registry_cache();
+    }
     // 卸载后仍有目录删不掉时，顺带定位占用进程，界面可直接提示用户结束。
     if !report.errors.is_empty() {
         let remaining: Vec<PathBuf> = leftover_dirs(&entry)
@@ -2090,38 +2134,80 @@ fn clean_dir(value: &str) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn probe_running_paths() -> Option<(Vec<String>, Vec<String>, bool)> {
-    let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
-        $ProgressPreference='SilentlyContinue'; \
-        $shortcutsOk=$true; $processesOk=$true; \
-        $shortcuts=@(); \
-        try { $ws=New-Object -ComObject WScript.Shell; \
-            Get-ChildItem \"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\", \
-                \"$env:ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\" \
-                -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { \
-                try { $target=$ws.CreateShortcut($_.FullName).TargetPath; \
-                    if ($target) { $shortcuts += $target } } catch {} } } catch { $shortcutsOk=$false }; \
-        $processes=@(); \
-        try { Get-Process -ErrorAction SilentlyContinue | ForEach-Object { \
-            try { if ($_.Path) { $processes += $_.Path } } catch {} } } catch { $processesOk=$false }; \
-        [pscustomobject]@{ shortcuts=$shortcuts; processes=$processes; \
-            shortcutsOk=$shortcutsOk; processesOk=$processesOk } | \
-            ConvertTo-Json -Compress";
-
-    let stdout = crate::powershell::run_encoded(script)?;
-    let value: serde_json::Value = serde_json::from_slice(&stdout).ok()?;
-    let list = |key: &str| -> Vec<String> {
-        match value.get(key) {
-            Some(serde_json::Value::Array(items)) => items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_string))
-                .collect(),
-            Some(serde_json::Value::String(item)) => vec![item.clone()],
-            _ => Vec::new(),
-        }
+fn collect_lnk_files(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
     };
-    let ok = |key: &str| value.get(key).and_then(|item| item.as_bool()).unwrap_or(false);
-    Some((list("shortcuts"), list("processes"), ok("shortcutsOk") && ok("processesOk")))
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            collect_lnk_files(&path, depth + 1, out);
+            continue;
+        }
+        if path
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("lnk"))
+            .unwrap_or(false)
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// 收集仍被开始菜单快捷方式与运行中进程引用的路径。
+/// 直接在进程内用 Win32 进程枚举 + Shell IShellLink 解析，不再启动 PowerShell，
+/// 残留扫描更快，也少一个约 30MB 的临时 PowerShell 进程。
+#[cfg(windows)]
+fn probe_running_paths() -> Option<(Vec<String>, Vec<String>, bool)> {
+    // 扫描依赖最新进程快照，先清掉可能已过期几秒的缓存。
+    crate::processes::clear_caches();
+    let processes = crate::processes::list_processes().ok()?;
+    let process_paths: Vec<String> = processes.into_iter().filter_map(|item| item.path).collect();
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        roots.push(
+            PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"),
+        );
+    }
+    if let Ok(program_data) = std::env::var("ProgramData") {
+        roots.push(
+            PathBuf::from(program_data).join(r"Microsoft\Windows\Start Menu\Programs"),
+        );
+    }
+    let mut files = Vec::new();
+    for root in &roots {
+        collect_lnk_files(root, 0, &mut files);
+    }
+    let mut shortcuts = Vec::new();
+    if !files.is_empty() {
+        use windows::Win32::System::Com::{
+            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+        };
+        let initialized =
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        for path in files {
+            if let Ok(target) = crate::lnk::resolve_lnk_target(&path) {
+                if !target.trim().is_empty() {
+                    shortcuts.push(target);
+                }
+            }
+        }
+        if initialized {
+            unsafe { CoUninitialize() };
+        }
+    }
+    Some((shortcuts, process_paths, true))
 }
 
 fn extract_path(value: &str) -> Option<PathBuf> {

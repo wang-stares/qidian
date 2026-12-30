@@ -1007,7 +1007,7 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "background",
     name: "后台管理",
-    version: "2.0.0",
+    version: "2.1.0",
     description:
       "管理注册表、启动文件夹、计划任务与自动服务里的自启动，按发布者与路径归类并说明每个进程的用途，支持搜索、筛选与排序。",
     features: [
@@ -1026,7 +1026,7 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "performance",
     name: "系统体检",
-    version: "1.6.0",
+    version: "1.7.0",
     description: "只做体检不插手优化：评分构成、逐项体检清单、提交内存与电池状态、CPU 与多磁盘状态、物理磁盘健康、资源占用排行与评分趋势。",
     features: ["体检评分", "评分构成", "体检项清单", "提交内存", "电池状态", "CPU 采样", "多磁盘状态", "磁盘健康", "资源排行", "评分趋势", "清理记录"],
     sizeBytes: 1680,
@@ -1037,7 +1037,7 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "optimize",
     name: "系统优化",
-    version: "1.1.0",
+    version: "2.1.0",
     description: "集中所有主动优化动作：可撤销的一键优化（13 项）、临时文件与更新缓存清理、电源计划（含卓越性能）、刷新 DNS、深层内存清理。",
     features: ["一键优化", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理"],
     sizeBytes: 1460,
@@ -1048,7 +1048,7 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "memory",
     name: "内存管理",
-    version: "2.0.0",
+    version: "2.1.0",
     description: "综合阈值位置、绝对使用率、可用安全余量、提交内存与增长趋势计算内存压力指数，按 60 秒线性回归预测提前降档；支持定时自动释放、近 7 天历史统计、候选应用多选批量释放、进程级展开与单进程释放、保护名单搜索、自适应检查间隔与指数退避冷却、按规模/回收率/新鲜度评分的候选优先级、温和/均衡/深度释放力度与预算控制、逐次释放报告，以及管理员级系统缓存与待机列表清理。",
     features: ["自动识别内存", "智能阈值", "多因子压力指数", "趋势预测", "自适应间隔", "自适应冷却", "工作集释放", "候选优先级评分", "释放力度", "释放预算与冷却", "释放报告", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "定时释放", "近 7 天历史", "候选多选释放", "进程级释放", "保护名单搜索", "提交内存", "提交压力", "采样趋势", "隐藏挂起", "调节记录"],
     sizeBytes: 1024,
@@ -1059,7 +1059,7 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "cleanup",
     name: "应用管理",
-    version: "2.0.0",
+    version: "2.1.0",
     description: "管理已安装应用：支持按名称/发布者/路径搜索、按可卸载/便携版/用户范围筛选与多字段排序，查看应用详情、实测占用与关联数据目录，导出 CSV 列表；调用自带卸载程序并可彻底清理安装目录，记录卸载历史；同时扫描安装目录与应用数据目录，支持忽略名单与引用保护；新增失效卸载登记（注册表残留）扫描清理与失效快捷方式修复。",
     features: ["已安装应用列表", "搜索与多条件筛选", "多字段排序", "应用详情与数据目录", "实测占用统计", "导出应用列表", "调用自带卸载程序", "完全清除安装文件夹", "卸载历史记录", "安装目录两级扫描", "应用数据目录扫描", "疑似残留标记", "忽略名单", "引用保护", "确认后删除", "注册表残留扫描", "失效快捷方式"],
     sizeBytes: 1320,
@@ -1070,7 +1070,7 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "boot",
     name: "启动与托盘",
-    version: "1.3.0",
+    version: "1.4.0",
     description: "自定义显示/隐藏快捷键，为常用应用设置全局启动快捷键（支持名称/拼音/发布者搜索，可从右键菜单与 Ctrl+K 直达）；全屏或指定应用在前台时自动暂停全部快捷键；托盘右键可直接启动自选的常用应用，关闭窗口可隐藏或退出。",
     features: ["系统托盘", "自定义全局快捷键", "应用快捷键", "应用搜索选择", "右键/Ctrl+K 直达", "全屏/指定应用避让", "托盘快捷启动", "托盘应用自选", "关闭行为可选", "开机自启动", "单实例"],
     sizeBytes: 820,
@@ -1497,8 +1497,8 @@ let mockTempCategories: PerfTempCategory[] = [
 function mockPerfStatus(): PerfModuleStatus {
   return {
     installed: mockPerfInstalled,
-    installedVersion: mockPerfInstalled ? "1.6.0" : null,
-    availableVersion: "1.6.0",
+    installedVersion: mockPerfInstalled ? "1.7.0" : null,
+    availableVersion: "1.7.0",
     installedAt: mockPerfInstalled ? mockPerfInstalledAt : null,
     sizeBytes: mockPerfInstalled ? 1536 : 0,
     path: mockPerfInstalled
@@ -1623,6 +1623,7 @@ export function mockPerformanceSystemInfo(): PerfSystemInfo {
       { id: "startup", label: "开机启动项", status: "warn", value: "8 / 10 启用", detail: "登录 Windows 时自动启动的应用数量", action: "background" },
       { id: "power", label: "电源计划", status: "ok", value: "均衡", detail: "均衡 / 高性能计划适合日常使用。", action: "optimize" },
       { id: "uptime", label: "系统运行时长", status: "ok", value: "3 天 4 小时", detail: "近期重启过，系统缓存处于较新状态。", action: "" },
+      { id: "pending_reboot", label: "待重启生效", status: "ok", value: "无", detail: "没有等待重启的更新或文件重命名操作。", action: "" },
       { id: "os", label: "系统版本", status: "ok", value: "Windows 11 专业版 23H2", detail: "构建 22631，可继续接收系统更新。", action: "" },
       { id: "battery", label: "电池状态", status: "ok", value: "86%", detail: "已接通电源", action: "" },
     ],

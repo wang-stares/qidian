@@ -620,6 +620,10 @@ const mockBridge = {
     return true;
   },
 
+  async takeAutoUpdatedModules(): Promise<string[]> {
+    return [];
+  },
+
   async modules(): Promise<ModuleStatus[]> {
     await sleep(60);
     const { mockModules } = await mockModule();
@@ -976,6 +980,10 @@ const tauriBridge = {
 
   modules(): Promise<ModuleStatus[]> {
     return tauriInvoke<ModuleStatus[]>("list_modules");
+  },
+
+  takeAutoUpdatedModules(): Promise<string[]> {
+    return tauriInvoke<string[]>("take_auto_updated_modules");
   },
 
   installModule(id: ModuleId): Promise<ModuleStatus[]> {

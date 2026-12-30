@@ -330,6 +330,8 @@ fn list_windows() -> Result<Vec<ProcessItem>, String> {
     };
     let mut result = Vec::new();
     let current = current_process_name();
+    // 路径缓冲区复用一次，避免为几百个进程逐个分配 64KB 长路径缓冲。
+    let mut path_buffer = vec![0u16; 32768];
 
     if unsafe { Process32FirstW(snapshot, &mut entry) }.is_err() {
         let _ = unsafe { CloseHandle(snapshot) };
@@ -349,7 +351,7 @@ fn list_windows() -> Result<Vec<ProcessItem>, String> {
             .trim_end_matches(".EXE")
             .to_lowercase();
         if pid > 4 && !name.is_empty() {
-            let (path, memory_bytes) = process_details(pid);
+            let (path, memory_bytes) = process_details(pid, &mut path_buffer);
             let (company, description) = match path.as_deref() {
                 Some(path) if !is_system_path(path) => file_meta_cached(path),
                 _ => (None, None),
@@ -380,7 +382,7 @@ fn list_windows() -> Result<Vec<ProcessItem>, String> {
 }
 
 #[cfg(windows)]
-fn process_details(pid: u32) -> (Option<String>, u64) {
+fn process_details(pid: u32, buffer: &mut [u16]) -> (Option<String>, u64) {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
@@ -400,7 +402,6 @@ fn process_details(pid: u32) -> (Option<String>, u64) {
         Err(_) => return (None, 0),
     };
 
-    let mut buffer = vec![0u16; 32768];
     let mut length = buffer.len() as u32;
     let path = unsafe {
         QueryFullProcessImageNameW(
@@ -411,7 +412,7 @@ fn process_details(pid: u32) -> (Option<String>, u64) {
         )
     }
     .ok()
-    .map(|_| String::from_utf16_lossy(&buffer[..length as usize]));
+    .map(|_| String::from_utf16_lossy(&buffer[..length.min(buffer.len() as u32) as usize]));
 
     let mut counters = PROCESS_MEMORY_COUNTERS {
         cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
@@ -593,8 +594,19 @@ fn terminate_windows(targets: Vec<ProcessTarget>) -> TerminateReport {
 
 /// 结束进程或释放内存后主动失效进程快照缓存，保证下一次读取拿到最新占用。
 pub(crate) fn invalidate_cache() {
-    if let Ok(mut guard) = PROCESS_CACHE.lock() {
-        *guard = None;
+    clear_caches();
+}
+
+/// 同时释放进程列表与资源采样缓存：隐藏到托盘或结束进程后不把整张进程快照常驻内存。
+pub(crate) fn clear_caches() {
+    #[cfg(windows)]
+    {
+        if let Ok(mut guard) = PROCESS_CACHE.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = RESOURCE_CACHE.lock() {
+            *guard = None;
+        }
     }
 }
 
