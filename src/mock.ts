@@ -506,6 +506,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     quiet: false,
     uninstallable: true,
     installDate: "20210615",
+    installMissing: true,
   },
   {
     id: "cleanup-app-oldplayer",
@@ -651,11 +652,17 @@ export function mockCleanupAppDetail(id: string): CleanupAppDetail {
 export function mockCleanupMeasureApps(ids: string[]): CleanupAppMeasure[] {
   return mockCleanupAppsList
     .filter((item) => ids.length === 0 || ids.includes(item.id))
-    .map((item) => ({
-      id: item.id,
-      sizeBytes: item.sizeBytes > 0 ? Math.round(item.sizeBytes * 1.04) : 0,
-      files: Math.max(1, Math.round(item.sizeBytes / (2.6 * 1024 ** 2))),
-    }));
+    .map((item) => {
+      const sizeBytes = item.sizeBytes > 0 ? Math.round(item.sizeBytes * 1.04) : 0;
+      const dataBytes = item.uninstallable ? Math.round(item.sizeBytes * 0.12) : 0;
+      return {
+        id: item.id,
+        sizeBytes,
+        files: Math.max(1, Math.round(item.sizeBytes / (2.6 * 1024 ** 2))),
+        dataBytes,
+        dataFiles: dataBytes > 0 ? Math.max(4, Math.round(dataBytes / (4 * 1024 ** 2))) : 0,
+      };
+    });
 }
 
 let mockCleanupIgnored: string[] = [];
@@ -851,7 +858,12 @@ export function mockCleanupDeleteRegistry(ids: string[]): CleanupRegistryDeleteR
   return report;
 }
 
-export function mockCleanupExportApps(): string {
+export function mockCleanupExportApps(
+  _measures?: Record<
+    string,
+    { sizeBytes: number; files: number; dataBytes?: number; dataFiles?: number }
+  >,
+): string {
   return "C:\\Users\\you\\Desktop\\qidian-apps-1735468800000.csv";
 }
 
@@ -1059,9 +1071,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "cleanup",
     name: "应用管理",
-    version: "2.1.0",
-    description: "管理已安装应用：支持按名称/发布者/路径搜索、按可卸载/便携版/用户范围筛选与多字段排序，查看应用详情、实测占用与关联数据目录，导出 CSV 列表；调用自带卸载程序并可彻底清理安装目录，记录卸载历史；同时扫描安装目录与应用数据目录，支持忽略名单与引用保护；新增失效卸载登记（注册表残留）扫描清理与失效快捷方式修复。",
-    features: ["已安装应用列表", "搜索与多条件筛选", "多字段排序", "应用详情与数据目录", "实测占用统计", "导出应用列表", "调用自带卸载程序", "完全清除安装文件夹", "卸载历史记录", "安装目录两级扫描", "应用数据目录扫描", "疑似残留标记", "忽略名单", "引用保护", "确认后删除", "注册表残留扫描", "失效快捷方式"],
+    version: "3.0.0",
+    description: "管理已安装应用：支持按名称/发布者/路径/版本搜索，按可卸载/便携版/用户范围/目录缺失筛选与多字段排序；便携版与未登记应用同样可查看详情与实测占用；「计算实际占用」同时统计安装目录、关联数据目录与文件数，详情展示总占用构成，导出 CSV 可携带实测与数据占用；支持调用自带卸载程序、清理安装目录、卸载历史、残留与注册表残留清理、失效快捷方式修复。",
+    features: ["已安装应用列表", "搜索与多条件筛选", "多字段排序", "应用详情与数据目录", "实测占用统计", "导出应用列表", "调用自带卸载程序", "完全清除安装文件夹", "卸载历史记录", "安装目录两级扫描", "应用数据目录扫描", "疑似残留标记", "忽略名单", "引用保护", "确认后删除", "注册表残留扫描", "失效快捷方式", "便携版详情与占用统计", "关联数据占用统计", "目录缺失筛选", "导出实测占用"],
     sizeBytes: 1320,
     dependencies: [],
     permissions: ["调用卸载程序", "删除安装目录", "需要管理员权限"],

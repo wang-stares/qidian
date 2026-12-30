@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
@@ -93,15 +93,37 @@ pub struct CleanupApp {
     /// 注册表 InstallDate 的原始值（通常为 YYYYMMDD）。
     #[serde(default)]
     pub install_date: Option<String>,
+    /// 已登记的安装目录是否存在；用于标记目录缺失的失效应用。
+    #[serde(default)]
+    pub install_missing: bool,
 }
 
-/// 已安装应用安装目录的实测占用。
+/// 已安装应用安装目录与关联数据目录的实测占用。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppMeasure {
     pub id: String,
     pub size_bytes: u64,
     pub files: u64,
+    /// 关联数据目录实测占用（LocalAppData / Roaming / ProgramData）。
+    #[serde(default)]
+    pub data_bytes: u64,
+    #[serde(default)]
+    pub data_files: u64,
+}
+
+/// 前端导出 CSV 时传入的实测占用（list 里已有结果的复用，避免导出时重新遍历目录）。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportMeasure {
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub files: u64,
+    #[serde(default)]
+    pub data_bytes: u64,
+    #[serde(default)]
+    pub data_files: u64,
 }
 
 /// 应用关联的数据目录（LocalAppData / Roaming / ProgramData 下的同名目录）。
@@ -243,16 +265,33 @@ pub fn set_ignored(base: &Path, path: &str, ignored: bool) -> Result<Vec<String>
     Ok(list)
 }
 
-pub fn measure_apps(base: &Path, ids: Vec<String>) -> Result<Vec<AppMeasure>, String> {
+pub fn measure_apps(
+    base: &Path,
+    ids: Vec<String>,
+    extra: Vec<CleanupApp>,
+) -> Result<Vec<AppMeasure>, String> {
     require_installed(base)?;
     #[cfg(windows)]
     {
-        measure_windows(&ids)
+        measure_windows(&ids, &extra)
     }
     #[cfg(not(windows))]
     {
-        let _ = ids;
+        let _ = (ids, extra);
         Err("应用占用统计目前只支持 Windows".to_string())
+    }
+}
+
+/// 便携版 / 未登记应用的详情：没有注册表登记，直接按安装目录与关联数据目录统计。
+pub fn detail_for_app(app: &CleanupApp) -> Result<AppDetail, String> {
+    #[cfg(windows)]
+    {
+        Ok(detail_from_app(app))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("应用详情目前只支持 Windows".to_string())
     }
 }
 
@@ -308,15 +347,18 @@ pub fn clear_history(base: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn export_apps(base: &Path) -> Result<String, String> {
+pub fn export_apps(
+    base: &Path,
+    measures: Option<HashMap<String, ExportMeasure>>,
+) -> Result<String, String> {
     require_installed(base)?;
     #[cfg(windows)]
     {
-        export_windows(base)
+        export_windows(base, measures)
     }
     #[cfg(not(windows))]
     {
-        let _ = base;
+        let _ = (base, measures);
         Err("导出应用列表目前只支持 Windows".to_string())
     }
 }
@@ -324,6 +366,11 @@ pub fn export_apps(base: &Path) -> Result<String, String> {
 pub fn open(base: &Path, path: &str) -> Result<(), String> {
     require_installed(base)?;
     let candidate = PathBuf::from(path);
+    // 打开目录是只读操作：允许打开便携版 / 自定义应用在其它位置的目录；
+    // 删除仍严格走 validate_scope 的安装 / 数据目录范围校验。
+    if candidate.is_dir() {
+        return crate::launch::open_folder(&candidate);
+    }
     validate_scope(&candidate)?;
     crate::launch::open_folder(&candidate)
 }
@@ -1444,23 +1491,28 @@ fn stable_app_id(key_name: &str) -> String {
 
 #[cfg(windows)]
 fn app_from_entry(entry: &UninstallEntry) -> CleanupApp {
+    let install_location = entry
+        .install_location
+        .as_deref()
+        .and_then(clean_dir)
+        .map(|path| path.to_string_lossy().to_string())
+        .or_else(|| {
+            entry
+                .display_icon
+                .as_deref()
+                .and_then(extract_path)
+                .and_then(|exe| exe.parent().map(|parent| parent.to_string_lossy().to_string()))
+        });
+    let install_missing = install_location
+        .as_deref()
+        .map(|path| !Path::new(path).is_dir())
+        .unwrap_or(false);
     CleanupApp {
         id: entry.id.clone(),
         name: entry.name.clone(),
         publisher: entry.publisher.clone(),
         version: entry.version.clone(),
-        install_location: entry
-            .install_location
-            .as_deref()
-            .and_then(clean_dir)
-            .map(|path| path.to_string_lossy().to_string())
-            .or_else(|| {
-                entry
-                    .display_icon
-                    .as_deref()
-                    .and_then(extract_path)
-                    .and_then(|exe| exe.parent().map(|parent| parent.to_string_lossy().to_string()))
-            }),
+        install_location,
         size_bytes: entry.estimated_kb.map(|kb| u64::from(kb) * 1024).unwrap_or(0),
         scope: entry.hive.label().to_string(),
         icon_path: entry
@@ -1471,6 +1523,7 @@ fn app_from_entry(entry: &UninstallEntry) -> CleanupApp {
         quiet: entry.quiet_uninstall.is_some(),
         uninstallable: true,
         install_date: entry.install_date.clone(),
+        install_missing,
     }
 }
 
@@ -1485,49 +1538,180 @@ fn list_windows() -> Vec<CleanupApp> {
     apps
 }
 
+/// 常见目录 / 通用词不参与数据目录匹配，避免把公共目录算到某个应用头上。
 #[cfg(windows)]
-fn measure_windows(ids: &[String]) -> Result<Vec<AppMeasure>, String> {
-    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
-    let apps = list_windows();
-    let mut targets: Vec<(String, PathBuf)> = Vec::new();
-    let mut measures: Vec<AppMeasure> = Vec::new();
-    for app in apps {
-        if !wanted.is_empty() && !wanted.contains(app.id.as_str()) {
+const DATA_HINT_STOPWORDS: &[&str] = &[
+    "program", "programs", "data", "app", "apps", "common", "commonfiles", "bin",
+    "x64", "x86", "system", "system32", "windows", "microsoft", "client", "desktop",
+    "application", "applicationdata",
+];
+
+#[cfg(windows)]
+fn compact_alnum(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect()
+}
+
+/// 生成用于匹配 LocalAppData / Roaming / ProgramData 一级目录的关键词：
+/// 名称与发布者分词（>=4 字符）、名称/发布者紧凑形式（>=2 字符，支持微信、QQ 这类短名），
+/// 以及图标/卸载命令/安装目录中的可执行文件名与目录名（如 WeChat.exe → wechat）。
+#[cfg(windows)]
+fn data_dir_hints(name: &str, publisher: Option<&str>, paths: &[String]) -> Vec<String> {
+    let mut hints: Vec<String> = name_tokens(name);
+    if let Some(publisher) = publisher {
+        hints.extend(name_tokens(publisher));
+    }
+    let mut add_compact = |value: &str| {
+        let compact = compact_alnum(value);
+        if compact.chars().count() >= 2 && !DATA_HINT_STOPWORDS.contains(&compact.as_str()) {
+            hints.push(compact);
+        }
+    };
+    add_compact(name);
+    if let Some(publisher) = publisher {
+        add_compact(publisher);
+    }
+    for raw in paths {
+        let trimmed = raw.trim().trim_matches('"');
+        if trimmed.is_empty() {
             continue;
         }
-        let path = app.install_location.as_deref().map(PathBuf::from);
-        match path {
-            Some(path) if path.is_dir() => targets.push((app.id, path)),
-            _ => measures.push(AppMeasure {
-                id: app.id,
-                size_bytes: 0,
-                files: 0,
-            }),
+        let path = Path::new(trimmed);
+        if let Some(stem) = path.file_stem().and_then(|value| value.to_str()) {
+            add_compact(stem);
+        }
+        if let Some(parent) = path
+            .parent()
+            .and_then(|value| value.file_name())
+            .and_then(|value| value.to_str())
+        {
+            add_compact(parent);
+        }
+        if let Some(last) = path.file_name().and_then(|value| value.to_str()) {
+            add_compact(last);
         }
     }
-    let paths: Vec<PathBuf> = targets.iter().map(|(_, path)| path.clone()).collect();
-    let stats = stats_parallel(&paths);
-    for ((id, _), (size_bytes, files)) in targets.into_iter().zip(stats) {
-        measures.push(AppMeasure {
-            id,
-            size_bytes,
-            files,
-        });
+    hints.retain(|hint| !hint.is_empty());
+    hints.sort();
+    hints.dedup();
+    hints
+}
+
+/// 三个应用数据根目录的一级子目录（附带紧凑目录名），一次构建供批量匹配复用。
+#[cfg(windows)]
+fn data_root_dirs() -> Vec<Vec<(PathBuf, String)>> {
+    let mut roots: Vec<Vec<(PathBuf, String)>> = Vec::new();
+    for variable in ["LOCALAPPDATA", "APPDATA", "ProgramData"] {
+        let Some(root) = std::env::var_os(variable).map(PathBuf::from) else {
+            continue;
+        };
+        if !root.is_dir() {
+            continue;
+        }
+        let dirs = child_dirs(&root)
+            .into_iter()
+            .filter(|(_, name, _)| !name.eq_ignore_ascii_case("programs"))
+            .map(|(path, name, _)| (path, compact_alnum(&name)))
+            .collect::<Vec<_>>();
+        roots.push(dirs);
     }
-    Ok(measures)
+    roots
 }
 
 #[cfg(windows)]
-fn detail_windows(id: &str) -> Result<AppDetail, String> {
-    let entry = registry_entries()
+fn match_data_dirs_in_roots(
+    roots: &[Vec<(PathBuf, String)>],
+    hints: &[String],
+) -> Vec<PathBuf> {
+    if hints.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    'roots: for root in roots {
+        for (path, compact) in root {
+            if compact.is_empty()
+                || !hints.iter().any(|hint| compact.contains(hint.as_str()))
+                || found.iter().any(|existing| existing == path)
+            {
+                continue;
+            }
+            found.push(path.clone());
+            if found.len() >= MAX_DATA_DIRS {
+                break 'roots;
+            }
+        }
+    }
+    found
+}
+
+#[cfg(windows)]
+fn matching_data_dirs_for(
+    name: &str,
+    publisher: Option<&str>,
+    paths: &[String],
+) -> Vec<AppDataDir> {
+    let hints = data_dir_hints(name, publisher, paths);
+    if hints.is_empty() {
+        return Vec::new();
+    }
+    let roots = data_root_dirs();
+    let found = match_data_dirs_in_roots(&roots, &hints);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let stats = stats_parallel(&found);
+    let mut dirs: Vec<AppDataDir> = found
         .into_iter()
-        .find(|entry| entry.id == id)
-        .ok_or_else(|| "应用不存在或已经被卸载".to_string())?;
-    let app = app_from_entry(&entry);
-    let folder = app.install_location.as_deref().map(PathBuf::from);
-    // 安装目录实测与关联数据目录匹配互不依赖，并行统计缩短展开详情等待。
-    let ((folder_size, folder_files, folder_modified), data_dirs) = std::thread::scope(|scope| {
-        let folder_task = scope.spawn(|| match folder.as_deref() {
+        .zip(stats)
+        .map(|(path, (size_bytes, files))| AppDataDir {
+            path: path.to_string_lossy().to_string(),
+            size_bytes,
+            files,
+        })
+        .collect();
+    dirs.sort_by(|left, right| right.size_bytes.cmp(&left.size_bytes));
+    dirs
+}
+
+#[cfg(windows)]
+fn hint_paths_from_entry(entry: &UninstallEntry, app: &CleanupApp) -> Vec<String> {
+    let mut paths = Vec::new();
+    for value in [
+        entry.display_icon.as_deref(),
+        entry.uninstall.as_deref(),
+        entry.quiet_uninstall.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(path) = extract_path(value) {
+            paths.push(path.to_string_lossy().to_string());
+        }
+    }
+    if let Some(location) = app.install_location.as_deref() {
+        paths.push(location.to_string());
+    }
+    paths
+}
+
+/// 遥测 / 目录统计共用的详情构建：并行统计安装目录与关联数据目录。
+#[cfg(windows)]
+fn build_app_detail(
+    app: &CleanupApp,
+    scope: &str,
+    hints: Vec<String>,
+    registry_key: String,
+    uninstall_command: Option<String>,
+    quiet_command: Option<String>,
+    uninstallable: bool,
+) -> AppDetail {
+    let install_location = app.install_location.clone();
+    let folder = install_location.as_deref().map(PathBuf::from);
+    let ((folder_size, folder_files, folder_modified), data_dirs) = std::thread::scope(|scope_| {
+        let folder_task = scope_.spawn(|| match folder.as_deref() {
             Some(path) if path.is_dir() => {
                 let (size, files) = dir_stats(path);
                 let modified = fs::symlink_metadata(path)
@@ -1540,91 +1724,157 @@ fn detail_windows(id: &str) -> Result<AppDetail, String> {
             }
             _ => (0, 0, 0),
         });
-        let data_task = scope.spawn(|| matching_data_dirs(&entry));
+        let data_task =
+            scope_.spawn(|| matching_data_dirs_for(&app.name, app.publisher.as_deref(), &hints));
         (
             folder_task.join().unwrap_or((0, 0, 0)),
             data_task.join().unwrap_or_default(),
         )
     });
+    AppDetail {
+        id: app.id.clone(),
+        name: app.name.clone(),
+        publisher: app.publisher.clone(),
+        version: app.version.clone(),
+        scope: scope.to_string(),
+        install_location,
+        install_date: app.install_date.clone(),
+        folder_size,
+        folder_files,
+        folder_modified,
+        data_dirs,
+        registry_key,
+        uninstall_command,
+        quiet_command,
+        uninstallable,
+    }
+}
+
+#[cfg(windows)]
+fn detail_from_app(app: &CleanupApp) -> AppDetail {
+    let mut hints = Vec::new();
+    if let Some(icon) = app.icon_path.as_deref() {
+        hints.push(icon.to_string());
+    }
+    if let Some(location) = app.install_location.as_deref() {
+        hints.push(location.to_string());
+    }
+    let scope = if app.scope.trim().is_empty() {
+        "便携版 / 未登记"
+    } else {
+        app.scope.as_str()
+    };
+    build_app_detail(app, scope, hints, String::new(), None, None, app.uninstallable)
+}
+
+#[cfg(windows)]
+fn measure_windows(ids: &[String], extra: &[CleanupApp]) -> Result<Vec<AppMeasure>, String> {
+    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut apps = list_windows();
+    for app in extra {
+        if !ids.is_empty() && !wanted.contains(app.id.as_str()) {
+            continue;
+        }
+        if !apps.iter().any(|existing| existing.id == app.id) {
+            apps.push(app.clone());
+        }
+    }
+    let selected: Vec<CleanupApp> = apps
+        .into_iter()
+        .filter(|app| ids.is_empty() || wanted.contains(app.id.as_str()))
+        .collect();
+    if selected.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // 关联数据目录：先一次性列出三个根目录，再为每个应用匹配一次，最后统一并行统计。
+    let data_roots = data_root_dirs();
+    let mut per_app_data: Vec<Vec<PathBuf>> = Vec::with_capacity(selected.len());
+    let mut unique_data: Vec<PathBuf> = Vec::new();
+    for app in &selected {
+        let mut paths = Vec::new();
+        if let Some(icon) = app.icon_path.as_deref() {
+            paths.push(icon.to_string());
+        }
+        if let Some(location) = app.install_location.as_deref() {
+            paths.push(location.to_string());
+        }
+        let hints = data_dir_hints(&app.name, app.publisher.as_deref(), &paths);
+        let matched = match_data_dirs_in_roots(&data_roots, &hints);
+        for path in &matched {
+            if !unique_data.iter().any(|existing| existing == path) {
+                unique_data.push(path.clone());
+            }
+        }
+        per_app_data.push(matched);
+    }
+    let data_stats = stats_parallel(&unique_data);
+    let data_map: HashMap<PathBuf, (u64, u64)> =
+        unique_data.into_iter().zip(data_stats).collect();
+
+    let mut results: Vec<AppMeasure> = selected
+        .iter()
+        .map(|app| AppMeasure {
+            id: app.id.clone(),
+            size_bytes: 0,
+            files: 0,
+            data_bytes: 0,
+            data_files: 0,
+        })
+        .collect();
+    let mut install_targets: Vec<(usize, PathBuf)> = Vec::new();
+    for (index, app) in selected.iter().enumerate() {
+        if let Some(location) = app.install_location.as_deref() {
+            let path = PathBuf::from(location);
+            if path.is_dir() {
+                install_targets.push((index, path));
+            }
+        }
+        let mut data_bytes = 0u64;
+        let mut data_files = 0u64;
+        for path in &per_app_data[index] {
+            if let Some((bytes, files)) = data_map.get(path) {
+                data_bytes = data_bytes.saturating_add(*bytes);
+                data_files = data_files.saturating_add(*files);
+            }
+        }
+        results[index].data_bytes = data_bytes;
+        results[index].data_files = data_files;
+    }
+    let install_paths: Vec<PathBuf> = install_targets.iter().map(|(_, path)| path.clone()).collect();
+    let install_stats = stats_parallel(&install_paths);
+    for ((index, _), (size_bytes, files)) in install_targets.into_iter().zip(install_stats) {
+        results[index].size_bytes = size_bytes;
+        results[index].files = files;
+    }
+    Ok(results)
+}
+
+#[cfg(windows)]
+fn detail_windows(id: &str) -> Result<AppDetail, String> {
+    let entry = registry_entries()
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| "应用不存在或已经被卸载".to_string())?;
+    let app = app_from_entry(&entry);
+    let hints = hint_paths_from_entry(&entry, &app);
     let registry_key = format!(
         "{}\\{}\\{}",
         entry.hive.path(),
         UNINSTALL_PATH,
         entry.key_name
     );
-    Ok(AppDetail {
-        id: entry.id.clone(),
-        name: entry.name.clone(),
-        publisher: entry.publisher.clone(),
-        version: entry.version.clone(),
-        scope: entry.hive.label().to_string(),
-        install_location: app.install_location,
-        install_date: entry.install_date.clone(),
-        folder_size,
-        folder_files,
-        folder_modified,
-        data_dirs,
+    Ok(build_app_detail(
+        &app,
+        entry.hive.label(),
+        hints,
         registry_key,
-        uninstall_command: entry.uninstall.clone(),
-        quiet_command: entry.quiet_uninstall.clone(),
-        uninstallable: entry.uninstall.is_some(),
-    })
+        entry.uninstall.clone(),
+        entry.quiet_uninstall.clone(),
+        entry.uninstall.is_some(),
+    ))
 }
 
-/// 在 LocalAppData / AppData\Roaming / ProgramData 一级目录中按名称与发布者关键词匹配应用数据目录。
-#[cfg(windows)]
-fn matching_data_dirs(entry: &UninstallEntry) -> Vec<AppDataDir> {
-    let mut tokens = name_tokens(&entry.name);
-    if let Some(publisher) = &entry.publisher {
-        tokens.extend(name_tokens(publisher));
-    }
-    if tokens.is_empty() {
-        return Vec::new();
-    }
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Some(path) = std::env::var_os("LOCALAPPDATA") {
-        roots.push(PathBuf::from(path));
-    }
-    if let Some(path) = std::env::var_os("APPDATA") {
-        roots.push(PathBuf::from(path));
-    }
-    if let Some(path) = std::env::var_os("ProgramData") {
-        roots.push(PathBuf::from(path));
-    }
-    let mut found: Vec<PathBuf> = Vec::new();
-    for root in roots {
-        for (path, name, _) in child_dirs(&root) {
-            if name.eq_ignore_ascii_case("programs") {
-                continue;
-            }
-            let lower = name.to_lowercase();
-            if tokens.iter().any(|token| lower.contains(token.as_str()))
-                && !found.iter().any(|item| item == &path)
-            {
-                found.push(path);
-            }
-            if found.len() >= MAX_DATA_DIRS {
-                break;
-            }
-        }
-        if found.len() >= MAX_DATA_DIRS {
-            break;
-        }
-    }
-    if found.is_empty() {
-        return Vec::new();
-    }
-    let stats = stats_parallel(&found);
-    found
-        .into_iter()
-        .zip(stats)
-        .map(|(path, (size_bytes, files))| AppDataDir {
-            path: path.to_string_lossy().to_string(),
-            size_bytes,
-            files,
-        })
-        .collect()
-}
 
 /// 卸载命令是否仍指向存在的程序；msiexec / rundll32 视为系统自带可用程序。
 #[cfg(windows)]
@@ -1760,20 +2010,38 @@ fn delete_registry_orphans(ids: Vec<String>) -> Result<RegistryDeleteReport, Str
 }
 
 #[cfg(windows)]
-fn export_windows(base: &Path) -> Result<String, String> {
+fn export_windows(
+    base: &Path,
+    measures: Option<HashMap<String, ExportMeasure>>,
+) -> Result<String, String> {
     let apps = list_windows();
     let mut lines = Vec::with_capacity(apps.len() + 1);
-    lines.push("名称,发布者,版本,安装目录,占用字节,范围,安装日期,可卸载".to_string());
+    lines.push(
+        "名称,发布者,版本,安装目录,占用字节,文件数,数据占用字节,数据文件数,总占用字节,范围,安装日期,可卸载,静默卸载,目录缺失"
+            .to_string(),
+    );
     for app in apps {
+        let measure = measures.as_ref().and_then(|map| map.get(&app.id));
+        let install_bytes = measure.map(|item| item.size_bytes).unwrap_or(app.size_bytes);
+        let files = measure.map(|item| item.files).unwrap_or(0);
+        let data_bytes = measure.map(|item| item.data_bytes).unwrap_or(0);
+        let data_files = measure.map(|item| item.data_files).unwrap_or(0);
+        let total_bytes = install_bytes.saturating_add(data_bytes);
         let fields = [
             app.name.clone(),
             app.publisher.unwrap_or_default(),
             app.version.unwrap_or_default(),
             app.install_location.unwrap_or_default(),
-            app.size_bytes.to_string(),
+            install_bytes.to_string(),
+            files.to_string(),
+            data_bytes.to_string(),
+            data_files.to_string(),
+            total_bytes.to_string(),
             app.scope,
             app.install_date.unwrap_or_default(),
             if app.uninstallable { "是" } else { "否" }.to_string(),
+            if app.quiet { "是" } else { "否" }.to_string(),
+            if app.install_missing { "是" } else { "否" }.to_string(),
         ];
         lines.push(fields.iter().map(|field| csv_field(field)).collect::<Vec<_>>().join(","));
     }

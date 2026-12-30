@@ -6651,6 +6651,11 @@ mark {
   color: var(--text-2);
 }
 
+.cleanup-badge.is-missing {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+
 .cleanup-list + .cleanup-choice {
   width: 100%;
   margin-top: 8px;
@@ -6999,7 +7004,7 @@ mark {
 
 .cleanup-detail-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 

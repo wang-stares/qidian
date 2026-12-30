@@ -861,6 +861,54 @@ fn check_path_locks(
     Ok(cleanup::file_locks(&paths))
 }
 
+/// 把启动台索引里的便携版 / 未登记可执行程序转换为应用管理列表条目，
+/// 同时返回规范化后的 exe 与目录用于与注册表条目去重。
+fn cleanup_extra_app(
+    item: &ScannedApp,
+) -> Option<(cleanup::CleanupApp, String, String)> {
+    if item.entry.source == AppSource::Uwp {
+        return None;
+    }
+    let LaunchTarget::Executable { path, .. } = &item.target else {
+        return None;
+    };
+    let exe = normalize_app_path(path);
+    if exe.is_empty() || is_system_app_path(&exe) {
+        return None;
+    }
+    let raw_dir = item
+        .entry
+        .install_location
+        .as_deref()
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::path::Path::new(path)
+                .parent()
+                .map(|parent| parent.to_string_lossy().to_string())
+        })?;
+    let normalized_dir = normalize_app_path(&raw_dir);
+    if normalized_dir.is_empty() || is_system_app_path(&format!("{normalized_dir}\\")) {
+        return None;
+    }
+    let install_missing = !std::path::Path::new(&raw_dir).is_dir();
+    let app = cleanup::CleanupApp {
+        id: item.entry.id.clone(),
+        name: item.entry.name.clone(),
+        publisher: item.entry.publisher.clone(),
+        version: item.entry.version.clone(),
+        install_location: Some(raw_dir),
+        size_bytes: 0,
+        scope: String::new(),
+        icon_path: Some(path.clone()),
+        quiet: false,
+        uninstallable: false,
+        install_date: None,
+        install_missing,
+    };
+    Some((app, exe, normalized_dir))
+}
+
 #[tauri::command]
 async fn cleanup_apps(
     state: State<'_, AppState>,
@@ -889,57 +937,26 @@ async fn cleanup_apps(
     let mut seen_dirs = HashSet::new();
     let mut added = 0usize;
     for item in scanned {
-        if item.entry.source == AppSource::Uwp {
-            continue;
-        }
-        let LaunchTarget::Executable { path, .. } = &item.target else {
+        let Some((app, exe, dir)) = cleanup_extra_app(&item) else {
             continue;
         };
-        let exe = normalize_app_path(path);
-        if exe.is_empty() || is_system_app_path(&exe) || known_exes.contains(&exe) {
+        if known_exes.contains(&exe) {
             continue;
         }
         if known_dirs
             .iter()
-            .any(|dir| exe == *dir || exe.starts_with(&format!("{dir}\\")))
+            .any(|known| exe == *known || exe.starts_with(&format!("{known}\\")))
         {
             continue;
         }
-        let dir = item
-            .entry
-            .install_location
-            .as_deref()
-            .map(normalize_app_path)
-            .filter(|dir| !dir.is_empty())
-            .or_else(|| {
-                std::path::Path::new(path)
-                    .parent()
-                    .map(|parent| normalize_app_path(&parent.to_string_lossy()))
-            });
-        let Some(dir) = dir else { continue };
-        if dir.is_empty()
-            || is_system_app_path(&format!("{dir}\\"))
-            || !seen_dirs.insert(dir.clone())
-        {
+        if !seen_dirs.insert(dir) {
             continue;
         }
         if added >= 60 {
             break;
         }
         added += 1;
-        apps.push(cleanup::CleanupApp {
-            id: item.entry.id.clone(),
-            name: item.entry.name.clone(),
-            publisher: item.entry.publisher.clone(),
-            version: item.entry.version.clone(),
-            install_location: Some(dir),
-            size_bytes: 0,
-            scope: String::new(),
-            icon_path: Some(path.clone()),
-            quiet: false,
-            uninstallable: false,
-            install_date: None,
-        });
+        apps.push(app);
     }
     apps.sort_by(|a, b| {
         b.uninstallable
@@ -993,9 +1010,29 @@ async fn cleanup_app_detail(
     id: String,
 ) -> Result<cleanup::AppDetail, String> {
     let base = state.paths.base.clone();
-    tauri::async_runtime::spawn_blocking(move || cleanup::app_detail(&base, &id))
+    let task_id = id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || cleanup::app_detail(&base, &task_id))
         .await
-        .map_err(|_| "读取应用详情失败".to_string())?
+        .map_err(|_| "读取应用详情失败".to_string())?;
+    match result {
+        Ok(detail) => Ok(detail),
+        Err(error) => {
+            // 便携版 / 未登记应用不在卸载注册表里，从启动台索引补充详情。
+            let fallback = state
+                .apps
+                .lock()
+                .ok()
+                .and_then(|apps| apps.get(&id).cloned())
+                .and_then(|item| cleanup_extra_app(&item).map(|(app, _, _)| app));
+            if let Some(app) = fallback {
+                tauri::async_runtime::spawn_blocking(move || cleanup::detail_for_app(&app))
+                    .await
+                    .map_err(|_| "读取应用详情失败".to_string())?
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -1004,7 +1041,18 @@ async fn cleanup_measure_apps(
     ids: Vec<String>,
 ) -> Result<Vec<cleanup::AppMeasure>, String> {
     let base = state.paths.base.clone();
-    tauri::async_runtime::spawn_blocking(move || cleanup::measure_apps(&base, ids))
+    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let extra: Vec<cleanup::CleanupApp> = state
+        .apps
+        .lock()
+        .map(|apps| {
+            apps.values()
+                .filter(|item| ids.is_empty() || wanted.contains(item.entry.id.as_str()))
+                .filter_map(|item| cleanup_extra_app(item).map(|(app, _, _)| app))
+                .collect()
+        })
+        .unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || cleanup::measure_apps(&base, ids, extra))
         .await
         .map_err(|_| "统计应用占用失败".to_string())?
 }
@@ -1061,9 +1109,12 @@ async fn cleanup_clear_history(state: State<'_, AppState>) -> Result<(), String>
 }
 
 #[tauri::command]
-async fn cleanup_export_apps(state: State<'_, AppState>) -> Result<String, String> {
+async fn cleanup_export_apps(
+    state: State<'_, AppState>,
+    measures: Option<HashMap<String, cleanup::ExportMeasure>>,
+) -> Result<String, String> {
     let base = state.paths.base.clone();
-    tauri::async_runtime::spawn_blocking(move || cleanup::export_apps(&base))
+    tauri::async_runtime::spawn_blocking(move || cleanup::export_apps(&base, measures))
         .await
         .map_err(|_| "导出应用列表失败".to_string())?
 }

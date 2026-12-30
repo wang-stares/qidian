@@ -379,7 +379,7 @@ interface UiState {
   cleanupAppsError: string | null;
   /** 已安装应用列表的搜索词、筛选与排序。 */
   cleanupAppQuery: string;
-  cleanupAppFilter: "all" | "uninstallable" | "portable" | "current" | "allUsers";
+  cleanupAppFilter: "all" | "uninstallable" | "portable" | "current" | "allUsers" | "missing";
   cleanupAppSort: "name" | "size" | "date" | "publisher";
   cleanupAppDetailId: string | null;
   cleanupAppDetail: CleanupAppDetail | null;
@@ -7960,6 +7960,7 @@ const CLEANUP_APP_FILTERS = [
   { id: "portable", label: "便携版" },
   { id: "current", label: "当前用户" },
   { id: "allUsers", label: "所有用户" },
+  { id: "missing", label: "目录缺失" },
 ] as const;
 
 const CLEANUP_APP_SORTS = [
@@ -7969,10 +7970,34 @@ const CLEANUP_APP_SORTS = [
   { id: "publisher", label: "发布者" },
 ] as const;
 
-function cleanupAppSize(app: CleanupApp): { bytes: number; measured: boolean } {
+function cleanupAppSize(app: CleanupApp): {
+  bytes: number;
+  installBytes: number;
+  dataBytes: number;
+  files: number;
+  dataFiles: number;
+  measured: boolean;
+} {
   const measured = state.cleanupAppSizes[app.id];
-  if (measured) return { bytes: measured.sizeBytes, measured: true };
-  return { bytes: app.sizeBytes, measured: false };
+  if (measured) {
+    const dataBytes = measured.dataBytes ?? 0;
+    return {
+      bytes: measured.sizeBytes + dataBytes,
+      installBytes: measured.sizeBytes,
+      dataBytes,
+      files: measured.files,
+      dataFiles: measured.dataFiles ?? 0,
+      measured: true,
+    };
+  }
+  return {
+    bytes: app.sizeBytes,
+    installBytes: app.sizeBytes,
+    dataBytes: 0,
+    files: 0,
+    dataFiles: 0,
+    measured: false,
+  };
 }
 
 function formatInstallDate(raw?: string | null): string {
@@ -8008,6 +8033,7 @@ function matchCleanupAppFilter(
   if (filter === "portable") return !app.uninstallable;
   if (filter === "current") return app.scope.includes("当前");
   if (filter === "allUsers") return app.scope.includes("所有");
+  if (filter === "missing") return Boolean(app.installMissing);
   return true;
 }
 
@@ -8024,13 +8050,27 @@ function cleanupAppDetailHtml(app: CleanupApp): string {
   }
   const detail = state.cleanupAppDetail;
   if (!detail || detail.id !== app.id) return "";
+  const dataBytes = detail.dataDirs.reduce((sum, dir) => sum + dir.sizeBytes, 0);
+  const dataFiles = detail.dataDirs.reduce((sum, dir) => sum + dir.files, 0);
+  const totalBytes = detail.folderSize + dataBytes;
   const facts = [
+    {
+      label: "总占用（安装 + 数据）",
+      value: totalBytes > 0 ? formatBytes(totalBytes) : "—",
+    },
     {
       label: "安装目录实测",
       value:
         detail.folderSize > 0
           ? `${formatBytes(detail.folderSize)} · ${detail.folderFiles} 个文件`
           : "目录不存在或为空",
+    },
+    {
+      label: "关联数据合计",
+      value:
+        detail.dataDirs.length > 0
+          ? `${formatBytes(dataBytes)} · ${dataFiles} 个文件`
+          : "未发现关联目录",
     },
     {
       label: "目录最后修改",
@@ -8054,7 +8094,7 @@ function cleanupAppDetailHtml(app: CleanupApp): string {
             </div>`,
           )
           .join("")}</div>`
-      : `<div class="cleanup-detail-empty">没有找到与名称或发布者匹配的 LocalAppData / Roaming / ProgramData 一级目录。</div>`;
+      : `<div class="cleanup-detail-empty">没有找到与名称、发布者或可执行文件名匹配的 LocalAppData / Roaming / ProgramData 一级目录。</div>`;
   const copyButton = (value: string, label: string) =>
     `<button class="ghost-btn cleanup-copy-btn" data-settings-action="cleanup-copy" data-copy="${escapeHtml(
       value,
@@ -8130,6 +8170,12 @@ function cleanupAppRow(app: CleanupApp): string {
         app.uninstallable
           ? ""
           : `<span class="cleanup-badge is-portable" aria-hidden="true">便携版 / 未登记</span>`
+      }${
+        app.installMissing
+          ? `<span class="cleanup-badge is-missing" title="已登记的安装目录不存在，可检查是否已手动删除或磁盘已移除">${icon(
+              "info",
+            )}目录缺失</span>`
+          : ""
       }</div>
       <div class="cleanup-meta">${escapeHtml(meta)}${app.quiet ? " · 支持静默卸载" : ""}</div>
       <div class="cleanup-path" title="${escapeHtml(app.installLocation ?? "")}">${escapeHtml(
@@ -8137,7 +8183,11 @@ function cleanupAppRow(app: CleanupApp): string {
       )}</div>
     </div>
     <div class="cleanup-size" title="${
-      size.measured ? `实测占用${state.cleanupAppSizes[app.id]?.files ? ` · ${state.cleanupAppSizes[app.id].files} 个文件` : ""}` : "注册表登记大小"
+      size.measured
+        ? `实测占用：安装 ${formatBytes(size.installBytes)}${
+            size.dataBytes > 0 ? ` + 数据 ${formatBytes(size.dataBytes)}` : ""
+          }${size.files + size.dataFiles > 0 ? ` · ${size.files + size.dataFiles} 个文件` : ""}`
+        : "注册表登记大小（点击「计算实际占用」获取实测值）"
     }">${size.bytes > 0 ? `${formatBytes(size.bytes)}${size.measured ? " · 实测" : ""}` : "—"}</div>
     <button class="ghost-btn" data-settings-action="cleanup-app-detail" data-id="${escapeHtml(
       app.id,
@@ -8270,7 +8320,7 @@ function cleanupAppsSection(): string {
     <div class="perf-head">
       <div>
         <h3 class="settings-section-title">已安装应用 · 卸载</h3>
-        <p class="background-lead">支持按名称/发布者/路径搜索，按可卸载、便携版与用户范围筛选，按名称/占用/安装时间/发布者排序；展开「详情」可查看安装目录实测占用与关联数据目录，也可导出 CSV 列表。卸载会先运行应用自带的卸载程序，可在确认面板中勾选「同时清理安装目录残留」。</p>
+        <p class="background-lead">支持按名称/发布者/路径/版本搜索，按可卸载、便携版、用户范围与目录缺失筛选，按名称/占用/安装时间/发布者排序；「计算实际占用」同时统计安装目录与关联数据目录，便携版/未登记应用也可展开详情；导出 CSV 会带上已统计的实测占用、数据目录占用与文件数。卸载会先运行应用自带的卸载程序，可在确认面板中勾选「同时清理安装目录残留」。</p>
       </div>
       <div class="cleanup-head-actions">
         <button class="ghost-btn" data-settings-action="cleanup-apps-export" data-focus-key="cleanup-apps-export"${
@@ -8285,7 +8335,7 @@ function cleanupAppsSection(): string {
       </div>
     </div>
     ${body}
-    <div class="background-note">${icon("info")}<span>只列出注册表中带卸载命令的应用；绿色版、便携版与部分 Store 应用没有卸载登记，可在下方“查找已卸载应用的残留”中按目录查看。残留清理只删除 Program Files、Program Files (x86)、ProgramData 与 LocalAppData\\Programs 下的安装目录，且会再次核对其它应用、快捷方式与运行中进程的引用。</span></div>
+    <div class="background-note">${icon("info")}<span>注册表应用之外，还会补入启动台索引里扫描到的绿色版 / 便携版程序（最多 60 个，可直接查看详情与占用统计）；目录缺失表示已登记的安装目录不存在，可结合下方“注册表残留”进一步清理。残留清理只删除 Program Files、Program Files (x86)、ProgramData 与 LocalAppData\\Programs 下的安装目录，且会再次核对其它应用、快捷方式与运行中进程的引用。</span></div>
   </div>`;
 }
 
@@ -9116,7 +9166,11 @@ async function measureCleanupApps(): Promise<void> {
     for (const item of list) next[item.id] = item;
     state.cleanupAppSizes = next;
     const counted = list.filter((item) => item.sizeBytes > 0).length;
-    showToast(`已统计 ${counted} 个应用的安装目录占用`, "success");
+    const dataCounted = list.filter((item) => (item.dataBytes ?? 0) > 0).length;
+    showToast(
+      `已统计 ${counted} 个应用，其中 ${dataCounted} 个含关联数据目录占用`,
+      "success",
+    );
   } catch (error) {
     showToast(`统计实际占用失败：${String(error)}`, "error");
   } finally {
@@ -9130,7 +9184,7 @@ async function exportCleanupApps(): Promise<void> {
   state.cleanupExportBusy = true;
   refreshActive();
   try {
-    const path = await api.cleanupExportApps();
+    const path = await api.cleanupExportApps(state.cleanupAppSizes);
     showToast(`已导出应用列表：${path}`, "success");
   } catch (error) {
     showToast(`导出应用列表失败：${String(error)}`, "error");
@@ -12622,7 +12676,8 @@ async function onModalClick(event: MouseEvent): Promise<void> {
         value === "uninstallable" ||
         value === "portable" ||
         value === "current" ||
-        value === "allUsers"
+        value === "allUsers" ||
+        value === "missing"
       ) {
         state.cleanupAppFilter = value;
         refreshActive();

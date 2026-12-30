@@ -517,13 +517,18 @@ export interface CleanupApp {
   uninstallable: boolean;
   /** 注册表 InstallDate 原始值（通常为 YYYYMMDD）。 */
   installDate?: string | null;
+  /** 已登记的安装目录是否存在。 */
+  installMissing?: boolean;
 }
 
-/** 安装目录实测占用。 */
+/** 安装目录与关联数据目录的实测占用。 */
 export interface CleanupAppMeasure {
   id: string;
   sizeBytes: number;
   files: number;
+  /** 关联数据目录（LocalAppData / Roaming / ProgramData）实测占用。 */
+  dataBytes?: number;
+  dataFiles?: number;
 }
 
 export interface CleanupDataDir {

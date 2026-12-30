@@ -427,7 +427,12 @@ const mockBridge = {
     mockCleanupClearHistory();
   },
 
-  async cleanupExportApps(): Promise<string> {
+  async cleanupExportApps(
+    _measures?: Record<
+      string,
+      { sizeBytes: number; files: number; dataBytes?: number; dataFiles?: number }
+    >,
+  ): Promise<string> {
     await sleep(260);
     const { mockCleanupExportApps } = await mockModule();
     return mockCleanupExportApps();
@@ -961,8 +966,13 @@ const tauriBridge = {
     return tauriInvoke<void>("cleanup_clear_history");
   },
 
-  cleanupExportApps(): Promise<string> {
-    return tauriInvoke<string>("cleanup_export_apps");
+  cleanupExportApps(
+    measures?: Record<
+      string,
+      { sizeBytes: number; files: number; dataBytes?: number; dataFiles?: number }
+    >,
+  ): Promise<string> {
+    return tauriInvoke<string>("cleanup_export_apps", { measures: measures ?? null });
   },
 
   saveSettings(settings: Settings): Promise<void> {
