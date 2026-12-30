@@ -1,11 +1,11 @@
 {
-  "version": "3.12.0",
-  "notes": "### 应用管理全面升级（应用管理插件 2.0.0）\n\n- **应用列表筛选与多字段排序**：已安装应用支持按名称、发布者、安装路径与版本搜索；新增「全部 / 带卸载程序 / 便携版 / 当前用户 / 所有用户」筛选，并按名称、占用、安装时间、发布者排序；列表顶部新增统计总览（已安装应用与合计占用、疑似残留与已忽略、注册表残留、卸载记录）。\n- **应用详情与数据目录**：每个应用可展开「详情」，查看安装目录实测占用、文件数、最后修改时间、安装日期、用户范围，自动匹配 LocalAppData / Roaming / ProgramData 下的关联数据目录并统计大小，同时展示卸载命令与注册表登记位置；详情里的目录可直接打开。\n- **实测占用统计与导出列表**：新增「计算实际占用」，并发统计所有应用安装目录的真实大小与文件数（不受注册表 EstimatedSize 缺失或失真的影响）；新增「导出列表」，把已安装应用导出为带 BOM 的 CSV 到桌面（名称、发布者、版本、安装目录、占用、范围、安装日期、可卸载）。\n- **残留清理增强**：残留列表新增搜索、按占用/最近修改排序与「已忽略」筛选；确认不是残留的目录可一键「忽略」，忽略后不再计入疑似残留，可随时取消忽略；扫描与删除继续保留引用保护与占用进程提示。\n- **注册表残留清理**：新增扫描失效的卸载登记（卸载程序与安装目录/图标路径均已不存在），支持多选删除并二次确认；删除只移除 Uninstall 注册表项，不删除任何文件，删除前会再次校验，权限不足时如实报告。\n- **卸载历史记录**：记录每次通过启点执行的卸载（时间、应用名、是否成功、释放空间、清理目录/文件数与注册表清理状态），最多保留 40 条，仅保存在本机，支持刷新与清空。\n- **插件与数据**：应用管理插件版本升级到 2.0.0，旧版本用户可在 设置 › 插件 看到「可更新」；忽略名单与卸载记录分别保存在本地 `cleanup-ignored.json` 与 `cleanup-history.json`。",
-  "pub_date": "2026-12-29T08:25:27Z",
+  "version": "3.13.1",
+  "notes": "### 应用升级后自动升级插件\n\n- **启动时自动升级已安装插件**：应用启动时比较内置插件版本与本地 `install.json` 中已安装版本，旧版本（或旧记录缺少版本、内置清单内容变化）会自动覆盖插件清单并更新安装记录，保留原始 `installedAt` 并写入 `updatedAt`；应用降级时不会把已安装的更高版本插件降级。\n- **不重复启动常驻模块**：自动升级只更新插件文件与记录，启动与托盘 / 内存管理等常驻插件的运行时初始化仍由启动流程统一完成，避免重复创建托盘或监视线程；未安装的插件不会被自动安装。\n- **升级提示**：启动后若发生自动升级，会提示一次自动升级的插件名称；以隐藏到托盘方式启动时等回到前台再提示。设置 › 插件直接显示最新版本，无需逐个点击「更新」。",
+  "pub_date": "2026-12-30T03:20:40Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v3.12.0/QiDian-Setup-3.12.0-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTh6UEx0Qzg5MkFYaDltL291bzNVaGhaVS9PTnJtWXdVTG5ITmxkMlhnbmRXSmVnSDk1TzRibVJRejJ0Rzdudkx3WThON1JDazIzVTk5eVcza0dudkE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTMyNzI3CWZpbGU6UWlEaWFuLVNldHVwLTMuMTIuMC14NjQuZXhlCXZlcnNpb246My4xMi4wCjdVMmloTmpwWWtYQnJXbnhiRjVsYTRkcGMzT2lXMnZpSWhUWWhnbndNbURpRytZM01lRExXQjhPQ0hLSlVYSlJqbzl4L1N2cTBpQnkzejlLdGFwVUNBPT0K"
+      "url": "https://github.com/wang-stares/qidian/releases/download/v3.13.1/QiDian-Setup-3.13.1-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTJzT1U1Unhhbm1GU1BmRTdKR0lScEFEWDExTnhhWVoxRG0wakV2NGRES0VoMlF4ZUZ5M0w3bnBXUGJtSHN5NkpSZXROZ1hMMVJ2RlFDMmxKb2MxSXdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjAwODQwCWZpbGU6UWlEaWFuLVNldHVwLTMuMTMuMS14NjQuZXhlCXZlcnNpb246My4xMy4xClBaTnN4Y1NERVFBOWQrRDRieEZzUnNmaStVWHhZY0lTN1Y3TWZJdDE4WWNiTlc0aVNlcWkrdmRWUjV0L25xb0ZYZ1VTSmM4MUJLT0ZFTVFZcHZjbUNnPT0K"
     }
   }
 }
