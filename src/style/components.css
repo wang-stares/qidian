@@ -6517,24 +6517,173 @@ mark {
 
 /* ── app cleanup ──────────────────────────────────────────────── */
 
+.cleanup-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 0 14px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--divider);
+  scrollbar-width: none;
+}
+
+.cleanup-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.cleanup-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  height: 38px;
+  margin-bottom: -1px;
+  padding: 0 11px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out),
+    background var(--motion-fast) var(--ease-out);
+}
+
+.cleanup-tab svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cleanup-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.cleanup-tab.is-active {
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+}
+
+.cleanup-tab:focus-visible {
+  border-radius: 6px;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.cleanup-tab small {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 9px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.cleanup-tab.is-active small {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cleanup-pane {
+  min-width: 0;
+}
+
+.cleanup-pane-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.cleanup-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.cleanup-pane-desc {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.cleanup-head-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.cleanup-pane-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  color: var(--text-3);
+  font-size: 9.5px;
+  line-height: 1.55;
+}
+
+.cleanup-pane-note svg {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  margin-top: 1px;
+}
+
 .cleanup-summary {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 8px;
+  margin: 0 0 8px;
   padding: 0 2px;
   color: var(--text-3);
-  font-size: 10px;
+  font-size: 10.5px;
 }
 
 /* 已安装应用搜索与排序 */
-.cleanup-toolbar {
+.cleanup-toolbar-card {
+  display: grid;
+  gap: 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.cleanup-toolbar-main {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 10px;
+  align-items: center;
+  gap: 10px;
+}
+
+.cleanup-toolbar-main .cleanup-search {
+  flex: 1 1 220px;
+}
+
+.cleanup-toolbar-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding-top: 9px;
+  border-top: 1px solid var(--divider);
 }
 
 .cleanup-search {
@@ -6543,11 +6692,18 @@ mark {
   align-items: center;
   gap: 6px;
   min-width: 180px;
-  padding: 0 9px;
+  height: 34px;
+  padding: 0 10px;
   border: 1px solid var(--stroke);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--surface-2);
   color: var(--text-3);
+  transition: border-color var(--motion-fast), background var(--motion-fast);
+}
+
+.cleanup-search:focus-within {
+  border-color: var(--accent-line);
+  background: var(--surface);
 }
 
 .cleanup-search svg {
@@ -6559,12 +6715,12 @@ mark {
 .cleanup-search input {
   flex: 1;
   min-width: 0;
-  padding: 6px 0;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--text);
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: 11px;
   outline: none;
 }
 
@@ -6572,8 +6728,25 @@ mark {
   color: var(--text-3);
 }
 
-.cleanup-toolbar .chips {
+.cleanup-toolbar-label {
+  align-self: center;
+  color: var(--text-3);
+  font-size: 9.5px;
+}
+
+.cleanup-sort {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.cleanup-sort .chip,
+.cleanup-app-filters .chip {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 10px;
 }
 
 .cleanup-roots {
@@ -6623,11 +6796,12 @@ mark {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: 6px;
+  margin-left: 0;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 8px;
+  font-size: 8.5px;
   font-weight: 550;
+  line-height: 1.55;
   vertical-align: middle;
 }
 
@@ -6656,6 +6830,11 @@ mark {
   color: var(--danger);
 }
 
+.cleanup-badge.is-ignored {
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+
 .cleanup-list + .cleanup-choice {
   width: 100%;
   margin-top: 8px;
@@ -6668,6 +6847,10 @@ mark {
 .cleanup-row.is-referenced .perf-check {
   color: var(--text-3);
   cursor: default;
+}
+
+.cleanup-row.is-ignored {
+  opacity: 0.68;
 }
 
 .cleanup-root {
@@ -6688,7 +6871,7 @@ mark {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 11px;
+  padding: 10px 12px;
   border: 1px solid var(--stroke);
   border-radius: 10px;
   background: var(--surface);
@@ -6705,9 +6888,14 @@ mark {
 }
 
 .cleanup-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
   color: var(--text);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1.35;
 }
 
 .cleanup-path {
@@ -6715,7 +6903,7 @@ mark {
   margin-top: 2px;
   color: var(--text-3);
   font-family: ui-monospace, "Cascadia Mono", monospace;
-  font-size: 8.8px;
+  font-size: 9px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -6723,14 +6911,16 @@ mark {
 .cleanup-meta {
   margin-top: 2px;
   color: var(--text-3);
-  font-size: 9px;
+  font-size: 9.5px;
+  line-height: 1.4;
 }
 
 .cleanup-size {
   flex: 0 0 auto;
   color: var(--text-2);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -6741,43 +6931,256 @@ mark {
 /* 已安装应用卸载 */
 .cleanup-app-list {
   display: grid;
-  gap: 6px;
+  gap: 8px;
+}
+
+.cleanup-app-item {
+  overflow: hidden;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  background: var(--surface);
+  transition: border-color var(--motion-fast), box-shadow var(--motion-fast);
+}
+
+.cleanup-app-item:hover {
+  border-color: var(--stroke-2);
+}
+
+.cleanup-app-item.is-open {
+  border-color: var(--accent-line);
+  box-shadow: 0 5px 20px color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
 .cleanup-app-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 11px;
-  border: 1px solid var(--stroke);
-  border-radius: 10px;
-  background: var(--surface);
+  gap: 12px;
+  padding: 11px 12px;
+  background: transparent;
   content-visibility: auto;
-  contain-intrinsic-size: auto 58px;
-}
-
-.cleanup-app-row.is-open {
-  border-color: var(--accent-line);
+  contain-intrinsic-size: auto 64px;
 }
 
 .cleanup-app-glyph {
   display: grid;
   place-items: center;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: color-mix(in srgb, hsl(var(--glyph-hue, 215) 68% 55%) 15%, var(--surface-2));
+  color: hsl(var(--glyph-hue, 215) 55% 42%);
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+[data-mode="dark"] .cleanup-app-glyph {
+  color: hsl(var(--glyph-hue, 215) 72% 74%);
+}
+
+.cleanup-app-size {
+  display: grid;
   flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: var(--surface-2);
+  justify-items: end;
+  gap: 2px;
+  min-width: 88px;
+  text-align: right;
+}
+
+.cleanup-app-size strong {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cleanup-app-size small {
+  color: var(--text-3);
+  font-size: 8.8px;
+  white-space: nowrap;
+}
+
+.cleanup-row-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.cleanup-row-actions .ghost-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 10px;
+}
+
+.cleanup-icon-btn {
+  width: 28px;
+  padding: 0 !important;
+  color: var(--text-3);
+}
+
+.cleanup-icon-btn:hover {
   color: var(--accent);
 }
 
-.cleanup-app-glyph svg {
-  width: 15px;
-  height: 15px;
+.cleanup-detail-btn svg {
+  width: 12px;
+  height: 12px;
+  transition: transform var(--motion-fast);
 }
 
-.cleanup-app-row .ghost-btn {
+.cleanup-app-item.is-open .cleanup-detail-btn {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cleanup-app-item.is-open .cleanup-detail-btn svg {
+  transform: rotate(180deg);
+}
+
+.cleanup-app-detail {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border-top: 1px solid var(--divider);
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+}
+
+.cleanup-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cleanup-detail-fact {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--stroke);
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+.cleanup-detail-fact span,
+.cleanup-detail-label {
+  color: var(--text-3);
+  font-size: 9px;
+}
+
+.cleanup-detail-label {
+  font-weight: 600;
+}
+
+.cleanup-detail-fact strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cleanup-detail-fact small {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 8.8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cleanup-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--text-3);
+  font-size: 9.5px;
+}
+
+.cleanup-detail-block {
+  display: grid;
+  gap: 6px;
+}
+
+.cleanup-detail-dirs {
+  display: grid;
+  gap: 5px;
+}
+
+.cleanup-detail-dir {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.cleanup-detail-dir-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.cleanup-detail-dir .cleanup-path {
+  margin-top: 0;
+}
+
+.cleanup-detail-dir .cleanup-meta {
+  margin-top: 2px;
+  font-size: 9px;
+}
+
+.cleanup-detail-dir .ghost-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 9.5px;
+}
+
+.cleanup-detail-code {
+  overflow: hidden;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: ui-monospace, "Cascadia Mono", monospace;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cleanup-detail-code.is-sub {
+  color: var(--text-3);
+}
+
+.cleanup-detail-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cleanup-detail-copy-row .cleanup-detail-code {
+  flex: 1;
+  min-width: 0;
+}
+
+.cleanup-copy-btn {
   flex: 0 0 auto;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 9px;
+}
+
+.cleanup-detail-empty {
+  color: var(--text-3);
+  font-size: 9.5px;
+  line-height: 1.55;
 }
 
 .cleanup-uninstall {
@@ -6897,215 +7300,6 @@ mark {
   color: var(--accent);
 }
 
-/* 应用管理 2.0：总览、详情、忽略、注册表残留与卸载记录 */
-.cleanup-overview {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
-.cleanup-stat {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 11px 12px;
-  border: 1px solid var(--stroke);
-  border-radius: 11px;
-  background: var(--surface);
-}
-
-.cleanup-stat-icon {
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.cleanup-stat-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
-.cleanup-stat-copy {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.cleanup-stat-label {
-  color: var(--text-3);
-  font-size: 9.5px;
-}
-
-.cleanup-stat-value {
-  color: var(--text);
-  font-size: 17px;
-  font-weight: 650;
-  line-height: 1.2;
-}
-
-.cleanup-stat-note {
-  overflow: hidden;
-  color: var(--text-3);
-  font-size: 9px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cleanup-head-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.cleanup-toolbar-label {
-  align-self: center;
-  color: var(--text-3);
-  font-size: 9px;
-}
-
-.cleanup-app-filters,
-.cleanup-app-sorts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-}
-
-.cleanup-app-filters .chip small {
-  margin-left: 3px;
-  color: var(--text-3);
-  font-size: 8px;
-}
-
-.cleanup-app-filters .chip.is-active small {
-  color: var(--accent);
-}
-
-.cleanup-app-row {
-  flex-wrap: wrap;
-}
-
-.cleanup-app-detail {
-  display: grid;
-  gap: 10px;
-  margin-top: -2px;
-  padding: 12px;
-  border: 1px solid var(--accent-line);
-  border-radius: 10px;
-  background: var(--surface-2);
-}
-
-.cleanup-detail-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.cleanup-detail-fact {
-  display: grid;
-  gap: 2px;
-  padding: 8px 9px;
-  border: 1px solid var(--stroke);
-  border-radius: 8px;
-  background: var(--surface);
-}
-
-.cleanup-detail-fact span,
-.cleanup-detail-label {
-  color: var(--text-3);
-  font-size: 8.8px;
-}
-
-.cleanup-detail-fact strong {
-  overflow: hidden;
-  color: var(--text);
-  font-size: 10px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cleanup-detail-block {
-  display: grid;
-  gap: 5px;
-}
-
-.cleanup-detail-dirs {
-  display: grid;
-  gap: 5px;
-}
-
-.cleanup-detail-dir {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 9px;
-  border: 1px solid var(--stroke);
-  border-radius: 8px;
-  background: var(--surface);
-}
-
-.cleanup-detail-dir-copy {
-  flex: 1;
-  min-width: 0;
-}
-
-.cleanup-detail-code {
-  overflow: hidden;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text-2);
-  font-family: ui-monospace, "Cascadia Mono", monospace;
-  font-size: 8.6px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cleanup-detail-code.is-sub {
-  color: var(--text-3);
-}
-
-.cleanup-detail-copy-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.cleanup-detail-copy-row .cleanup-detail-code {
-  flex: 1;
-  min-width: 0;
-}
-
-.cleanup-copy-btn {
-  flex: 0 0 auto;
-  height: 26px;
-  padding: 0 8px;
-  font-size: 8.8px;
-}
-
-.cleanup-detail-empty {
-  color: var(--text-3);
-  font-size: 9px;
-  line-height: 1.5;
-}
-
-.cleanup-badge.is-ignored {
-  background: var(--surface-2);
-  color: var(--text-3);
-}
-
-.cleanup-row.is-ignored {
-  opacity: 0.68;
-}
-
 .cleanup-history-list {
   display: grid;
   gap: 6px;
@@ -7115,7 +7309,7 @@ mark {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 11px;
+  padding: 10px 12px;
   border: 1px solid var(--stroke);
   border-radius: 10px;
   background: var(--surface);
@@ -7145,10 +7339,28 @@ mark {
   height: 12px;
 }
 
-@media (max-width: 1080px) {
-  .cleanup-overview,
+@media (max-width: 980px) {
+  .cleanup-pane-head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .cleanup-head-actions {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 760px) {
+  .cleanup-app-row {
+    flex-wrap: wrap;
+  }
+
+  .cleanup-row-actions {
+    margin-left: auto;
+  }
+
   .cleanup-detail-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
   }
 }
 
