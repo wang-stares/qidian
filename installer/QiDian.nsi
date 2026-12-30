@@ -43,6 +43,7 @@ InstallDirRegKey HKCU "Software\QiDian" "InstallDir"
 ; 这两种模式下跳过欢迎、目录、组件与完成页，只保留进度页。
 Var SilentMode
 Var RestartAfter
+Var HiddenAfterRestart
 
 Function SkipIfSilent
   ${If} $SilentMode != "interactive"
@@ -111,7 +112,12 @@ SectionEnd
 ; 自动更新以 /R 传入时，安装完成后重新启动启点。
 Section "-更新后重启"
   ${If} $RestartAfter == 1
-    Exec '"$INSTDIR\QiDian.exe"'
+    ${If} $HiddenAfterRestart == 1
+      ; 自动更新发生在窗口隐藏 / 最小化时：静默重启回托盘，不弹出主窗口打断使用。
+      Exec '"$INSTDIR\QiDian.exe" --autostart'
+    ${Else}
+      Exec '"$INSTDIR\QiDian.exe"'
+    ${EndIf}
   ${EndIf}
 SectionEnd
 
@@ -119,6 +125,7 @@ Function .onInit
   SetShellVarContext current
   StrCpy $SilentMode "interactive"
   StrCpy $RestartAfter "0"
+  StrCpy $HiddenAfterRestart "0"
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/S" $R1
@@ -135,6 +142,11 @@ Function .onInit
   ${GetOptions} $R0 "/R" $R1
   ${IfNot} ${Errors}
     StrCpy $RestartAfter "1"
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/HIDDEN" $R1
+  ${IfNot} ${Errors}
+    StrCpy $HiddenAfterRestart "1"
   ${EndIf}
   ${If} $SilentMode == "silent"
     SetSilent silent

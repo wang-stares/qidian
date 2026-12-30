@@ -170,7 +170,7 @@ export const DEFAULT_SETTINGS: Settings = {
   closeToTray: true,
   trayQuickApps: true,
   trayQuickAppIds: [],
-  autoDownloadUpdates: false,
+  autoDownloadUpdates: true,
   cleanupRecycleBin: true,
   categories: DEFAULT_CATEGORIES,
   overrides: {},

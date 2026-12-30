@@ -440,6 +440,10 @@ interface UiState {
   updateChecking: boolean;
   updateChecked: boolean;
   updateInfo: UpdateInfo | null;
+  /** 正在后台下载更新包（不阻塞当前使用）。 */
+  updateDownloading: boolean;
+  /** 更新包已在后台下载并校验完成，等待安全的静默安装时机。 */
+  updateStaged: boolean;
   updateInstalling: boolean;
   /** 下载进度百分比；null 表示尚未收到进度事件。 */
   updateProgress: number | null;
@@ -681,6 +685,8 @@ const state: UiState = {
   updateChecking: false,
   updateChecked: false,
   updateInfo: null,
+  updateDownloading: false,
+  updateStaged: false,
   updateInstalling: false,
   updateProgress: null,
   updateError: null,
@@ -1175,6 +1181,7 @@ function suspendForBackground(): void {
   hiddenRenderPending = true;
   clearTransientCaches();
   releaseBackgroundWallpaper();
+  requestHiddenAutoInstall();
 }
 
 function resumeFromBackground(): void {
@@ -1280,9 +1287,7 @@ async function boot(): Promise<void> {
       });
       watchAppFocus(() => {
         resumeFromBackground();
-        if (updateAutoPending && state.settings.autoDownloadUpdates && state.updateInfo) {
-          void startAutoUpdate(state.updateInfo);
-        } else if (updatePromptPending) {
+        if (updatePromptPending) {
           void promptUpdateAvailable();
         }
         if (deferredStartup) void flushDeferredStartup();
@@ -9269,7 +9274,7 @@ async function runCleanupRegistryDelete(ids: string[]): Promise<void> {
 
 /** 更新下载进度：百分比变化时就地更新进度条与文字，避免每块数据都重建设置页。 */
 function handleUpdateProgress(progress: UpdateProgress): void {
-  if (!state.updateInstalling) return;
+  if (!state.updateInstalling && !state.updateDownloading) return;
   const total = progress.contentLength;
   const percent =
     total > 0
@@ -9285,25 +9290,36 @@ function handleUpdateProgress(progress: UpdateProgress): void {
     if (bar) bar.style.width = `${percent ?? 0}%`;
     return;
   }
-  refreshActive();
+  if (state.settingsOpen && state.settingsTab === "about") refreshActive();
+}
+
+/** 更新状态只影响设置 › 关于，不在主界面触发重绘或弹窗。 */
+function refreshUpdateUi(): void {
+  if (state.settingsOpen && state.settingsTab === "about") refreshActive();
 }
 
 let updatePromptShown = false;
 let updatePromptPending = false;
-let updateAutoPending = false;
 
-/** 启动时自动检查一次更新：失败静默；开启自动下载时直接安装，否则只提示一次。 */
+/** 启动时自动检查一次更新：失败静默；开启自动更新时后台下载，不打断当前使用。 */
 async function autoCheckForUpdates(): Promise<void> {
-  if (state.updateChecking || state.updateInstalling || state.updateChecked) return;
+  if (
+    state.updateChecking ||
+    state.updateInstalling ||
+    state.updateDownloading ||
+    state.updateChecked
+  ) {
+    return;
+  }
   try {
     const info = await api.checkUpdate();
     state.updateChecked = true;
     state.updateLastCheckedAt = Date.now();
     if (!info) return;
     state.updateInfo = info;
-    if (state.settingsOpen) renderSettings();
+    refreshUpdateUi();
     if (state.settings.autoDownloadUpdates) {
-      await startAutoUpdate(info);
+      await startBackgroundUpdate(info);
     } else {
       await promptUpdateAvailable();
     }
@@ -9312,18 +9328,70 @@ async function autoCheckForUpdates(): Promise<void> {
   }
 }
 
-/** 自动更新：窗口在后台时先记下，回到前台再下载安装，避免悄悄重启打断使用。 */
-async function startAutoUpdate(info: UpdateInfo): Promise<void> {
-  if (state.updateInstalling) return;
-  if (!(await windowActive())) {
-    updateAutoPending = true;
+/**
+ * 后台静默下载更新包：下载和签名校验期间应用照常使用，不弹安装程序、不重启。
+ * 下载完成后只等待窗口隐藏、最小化或退出等安全时机再静默安装。
+ */
+async function startBackgroundUpdate(info: UpdateInfo): Promise<void> {
+  if (state.updateInstalling || state.updateDownloading) return;
+  if (state.updateStaged && state.updateInfo?.version === info.version) {
+    await maybeInstallStagedUpdate();
     return;
   }
-  updateAutoPending = false;
-  updatePromptShown = true;
-  updatePromptPending = false;
-  showToast(`发现新版本 v${info.version}，正在自动下载安装`, "info");
-  void startUpdateInstall(true);
+  state.updateDownloading = true;
+  state.updateStaged = false;
+  state.updateProgress = null;
+  state.updateError = null;
+  refreshUpdateUi();
+  try {
+    const staged = await api.downloadUpdate(info.version);
+    state.updateInfo = staged ?? info;
+    state.updateDownloading = false;
+    state.updateProgress = null;
+    if (!state.settings.autoDownloadUpdates) {
+      // 下载期间用户关闭了自动更新：丢弃已下载包，保留更新提示供手动安装。
+      await api.clearStagedUpdate().catch(() => undefined);
+      state.updateStaged = false;
+      refreshUpdateUi();
+      return;
+    }
+    state.updateStaged = true;
+    refreshUpdateUi();
+    if (!backgroundSuspended && (await windowActive())) {
+      showToast(
+        `新版本 v${state.updateInfo.version} 已在后台下载完成，隐藏到托盘或退出时自动安装`,
+        "info",
+      );
+    }
+    await maybeInstallStagedUpdate();
+  } catch (error) {
+    state.updateDownloading = false;
+    state.updateProgress = null;
+    const raw = String(error);
+    state.updateError = raw.startsWith("下载或安装更新失败") ? raw : `更新下载失败：${raw}`;
+    refreshUpdateUi();
+  }
+}
+
+/** 只有窗口不可见、最小化或已隐藏时才真正安装，避免打断正在使用的用户。 */
+async function maybeInstallStagedUpdate(): Promise<void> {
+  if (!state.updateStaged || !state.settings.autoDownloadUpdates || state.updateInstalling) return;
+  if (backgroundSuspended || !(await windowActive())) {
+    await installStagedUpdate(true);
+  }
+}
+
+/** 窗口隐藏 / 最小化时同步触发一次静默安装检查。 */
+function requestHiddenAutoInstall(): void {
+  if (
+    !state.updateStaged ||
+    !state.settings.autoDownloadUpdates ||
+    state.updateInstalling ||
+    state.updateDownloading
+  ) {
+    return;
+  }
+  void installStagedUpdate(true);
 }
 
 /** 有可用更新时提示一次；窗口隐藏或最小化时先记下，回到前台再提示。 */
@@ -9343,7 +9411,7 @@ async function promptUpdateAvailable(): Promise<void> {
 }
 
 async function checkForUpdates(): Promise<void> {
-  if (state.updateChecking || state.updateInstalling) return;
+  if (state.updateChecking || state.updateInstalling || state.updateDownloading) return;
   state.updateChecking = true;
   state.updateError = null;
   refreshActive();
@@ -9353,7 +9421,7 @@ async function checkForUpdates(): Promise<void> {
     state.updateLastCheckedAt = Date.now();
     state.updateInfo = info;
     if (!info) showToast("已是最新版本", "info");
-    else if (state.settings.autoDownloadUpdates) await startAutoUpdate(info);
+    else if (state.settings.autoDownloadUpdates) await startBackgroundUpdate(info);
   } catch (error) {
     const raw = String(error);
     const message = raw.startsWith("检查更新失败") ? raw : `检查更新失败：${raw}`;
@@ -9365,23 +9433,32 @@ async function checkForUpdates(): Promise<void> {
   }
 }
 
-async function startUpdateInstall(auto = false): Promise<void> {
-  if (!state.updateInfo || state.updateInstalling) return;
+/**
+ * 安装更新：hidden=true 时静默安装并以隐藏方式重启回托盘（不弹窗、不抢焦点）；
+ * 手动在关于页点击安装时走可见流程。桌面端安装程序启动后进程会退出。
+ */
+async function installStagedUpdate(hidden: boolean): Promise<void> {
+  if (state.updateInstalling || (!state.updateInfo && !state.updateStaged)) return;
   state.updateInstalling = true;
+  state.updateDownloading = false;
   state.updateProgress = null;
   state.updateError = null;
-  refreshActive();
+  if (!hidden) refreshUpdateUi();
   try {
-    await api.installUpdate();
-    // 桌面端正常路径会直接重启进程，能走到这里说明已安装完成或处于预览模式。
+    await api.installUpdate({ hidden, restart: true });
+    // 桌面端正常路径会退出并交给安装程序，能走到这里说明已安装完成或处于预览模式。
     state.updateInstalling = false;
     state.updateProgress = null;
+    state.updateStaged = false;
     state.updateInfo = null;
     state.updateChecked = true;
-    showToast(
-      isTauri ? "更新已安装，正在重启启点…" : "预览模式：已模拟完成更新安装",
-      "success",
-    );
+    refreshUpdateUi();
+    if (!hidden) {
+      showToast(
+        isTauri ? "更新已安装，正在重启启点…" : "预览模式：已模拟完成更新安装",
+        "success",
+      );
+    }
   } catch (error) {
     state.updateInstalling = false;
     state.updateProgress = null;
@@ -9391,16 +9468,16 @@ async function startUpdateInstall(auto = false): Promise<void> {
         ? raw
         : `更新安装失败：${raw}`;
     state.updateError = message;
-    const detail = raw.replace(/^(下载或安装更新失败|更新安装失败)：/, "");
-    showToast(
-      auto
-        ? `自动更新失败：${detail}；可稍后在关于页手动重试或复制下载地址`
-        : `${message}；可复制下方手动下载地址安装`,
-      "error",
-    );
-  } finally {
-    refreshActive();
+    refreshUpdateUi();
+    if (!hidden) {
+      showToast(`${message}；可复制下方手动下载地址安装`, "error");
+    }
   }
+}
+
+async function startUpdateInstall(): Promise<void> {
+  if (!state.updateInfo || state.updateInstalling || state.updateDownloading) return;
+  await installStagedUpdate(false);
 }
 
 async function exportDiagnosticsBundle(): Promise<void> {
@@ -12082,6 +12159,7 @@ async function hideToTray(): Promise<void> {
   closeSettings();
   try {
     await hideWindow();
+    requestHiddenAutoInstall();
   } catch (error) {
     showToast(`隐藏窗口失败：${String(error)}`, "error");
   }
@@ -12105,7 +12183,14 @@ function requestQuitApp(): void {
     showToast("预览模式不会退出启点；桌面版会结束进程并移除托盘图标", "info");
     return;
   }
-  void api.quitApp().catch((error) => showToast(`退出失败：${String(error)}`, "error"));
+  void (async () => {
+    try {
+      await queueSaveAndWait();
+    } catch {
+      // 保存失败也允许退出
+    }
+    await api.quitApp();
+  })().catch((error) => showToast(`退出失败：${String(error)}`, "error"));
 }
 
 function releaseCard(release: Release, current: boolean): string {
@@ -12134,22 +12219,40 @@ function updateActionResult(): string {
   if (state.updateInstalling) {
     const percent = state.updateProgress;
     return `<div class="update-progress" role="status" aria-live="polite">
-        <div class="update-progress-head"><span>正在下载并安装更新…</span><strong>${
+        <div class="update-progress-head"><span>正在安装更新…</span><strong>${
           percent == null ? "准备中" : `${percent}%`
         }</strong></div>
         <div class="update-progress-track"><span style="width:${percent ?? 0}%"></span></div>
-        <div class="update-sub">安装完成后启点会自动重启，请勿关闭窗口。</div>
+        <div class="update-sub">更新程序正在静默处理，完成后启点会自动重启。</div>
+      </div>`;
+  }
+  if (state.updateDownloading) {
+    const percent = state.updateProgress;
+    return `<div class="update-progress" role="status" aria-live="polite">
+        <div class="update-progress-head"><span>正在后台下载更新…</span><strong>${
+          percent == null ? "准备中" : `${percent}%`
+        }</strong></div>
+        <div class="update-progress-track"><span style="width:${percent ?? 0}%"></span></div>
+        <div class="update-sub">下载完全在后台进行，不影响当前使用；完成后会在隐藏到托盘、最小化或退出时自动静默安装。</div>
       </div>`;
   }
   if (state.updateInfo) {
     const info = state.updateInfo;
     const notes = info.notes.trim();
     const longNotes = notes.length > 160;
+    const staged = state.updateStaged;
     return `<div class="update-found">
-        <div class="setting-title">发现新版本 v${escapeHtml(info.version)}</div>
+        <div class="setting-title">${staged ? "新版本已准备好" : "发现新版本"} v${escapeHtml(info.version)}</div>
         <div class="update-sub">当前 v${escapeHtml(info.currentVersion || APP_VERSION)}${
           info.date ? ` · ${escapeHtml(info.date)}` : ""
         }</div>
+        ${
+          staged
+            ? `<div class="update-sub">已在后台下载并通过签名校验：窗口隐藏到托盘、最小化或退出启点时会自动静默安装；也可以立即安装（会立刻重启启点）。</div>`
+            : state.settings.autoDownloadUpdates
+              ? `<div class="update-sub">自动更新已开启：下载会在后台进行，赶时间可直接点击立即安装。</div>`
+              : ""
+        }
         ${
           notes
             ? `<details class="update-notes"${longNotes ? "" : " open"}><summary>更新说明</summary><div class="update-notes-body">${escapeHtml(
@@ -12165,7 +12268,7 @@ function updateActionResult(): string {
         <div class="update-actions">
           <button class="primary-btn" data-settings-action="update-install" data-focus-key="update-install">${icon(
             "arrow-down",
-          )}下载并安装</button>
+          )}${staged ? "立即安装" : "下载并安装"}</button>
         </div>
         <p class="update-manual">手动下载：<span>${RELEASES_URL}</span><br />可复制到浏览器打开，适用于网络受限或自动更新失败时。</p>
       </div>`;
@@ -12210,27 +12313,27 @@ function updatesPanel(): string {
           <div class="update-sub">构建于 ${escapeHtml(__APP_BUILD_DATE__)} · Windows x64</div>
         </div>
         <span class="update-status">${icon("shield")}${
-          state.settings.autoDownloadUpdates ? "自动下载并安装" : "启动时检查更新"
+          state.settings.autoDownloadUpdates ? "静默自动更新" : "启动时检查更新"
         }</span>
       </div>
       <div class="settings-card update-auto-card">
         <div class="setting-row">
           <div class="setting-copy">
-            <div class="setting-title">自动下载并安装更新</div>
+            <div class="setting-title">静默自动更新</div>
             <div class="setting-desc">${
               state.settings.autoDownloadUpdates
-                ? "已开启：每次启动检查到新版本后会自动下载并安装，完成后自动重启启点；窗口在后台时会等你回到前台再执行。"
-                : "关闭时只提示有新版本，由你点击“下载并安装”；开启后无需确认，发现新版本直接下载安装。"
+                ? "已开启：每次启动检查到新版本后会在后台静默下载并校验签名；只有窗口隐藏到托盘、最小化或退出启点时才会静默安装并重启，不打断正在使用的你。"
+                : "关闭时只提示有新版本，由你点击“下载并安装”；开启后无需确认，新版本会在后台下载并在不使用时自动静默安装。"
             }</div>
           </div>
           <div class="setting-control">
-            <button class="switch" role="switch" aria-checked="${state.settings.autoDownloadUpdates}" aria-label="自动下载并安装更新，当前${
+            <button class="switch" role="switch" aria-checked="${state.settings.autoDownloadUpdates}" aria-label="静默自动更新，当前${
               state.settings.autoDownloadUpdates ? "已开启" : "已关闭"
             }" data-settings-action="update-auto-download" data-focus-key="update-auto-download"></button>
           </div>
         </div>
       </div>
-      <div class="update-note">${icon("info")}<span>启点每次启动会自动检查一次是否有新版本，只请求版本信息、不上传任何数据；关闭自动下载时，发现新版本只会提示，下载与安装由你手动确认。</span></div>
+      <div class="update-note">${icon("info")}<span>启点每次启动会自动检查一次是否有新版本，只请求版本信息、不上传任何数据；自动更新在后台下载，只会在隐藏到托盘、最小化或退出时静默安装，不会在您使用期间强制重启。</span></div>
       ${updateActionResult()}
     </div>
     <div class="settings-section">
@@ -13390,12 +13493,20 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       patchSettings({ autoDownloadUpdates: next });
       showToast(
         next
-          ? "已开启自动下载更新，发现新版本会自动下载并安装"
-          : "已关闭自动下载更新，发现新版本时只提示",
+          ? "已开启静默自动更新：新版本会后台下载，隐藏到托盘或退出时自动安装"
+          : "已关闭自动更新，发现新版本时只提示",
         "info",
       );
-      if (next && state.updateInfo && !state.updateInstalling) {
-        void startUpdateInstall(true);
+      if (next && state.updateInfo && !state.updateInstalling && !state.updateDownloading) {
+        if (state.updateStaged) void maybeInstallStagedUpdate();
+        else void startBackgroundUpdate(state.updateInfo);
+      } else if (!next) {
+        if (state.updateStaged) {
+          state.updateStaged = false;
+          void api.clearStagedUpdate().catch(() => undefined);
+        }
+        state.updateError = null;
+        refreshUpdateUi();
       }
       return;
     }

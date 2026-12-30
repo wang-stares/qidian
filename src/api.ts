@@ -57,6 +57,19 @@ let mockModulePromise: Promise<typeof import("./mock")> | null = null;
 let mockAutostart = localStorage.getItem("qidian.mock.autostart") === "1";
 const mockUpdateListeners = new Set<(progress: UpdateProgress) => void>();
 let mockUpdateInstalled = false;
+let mockUpdateStaged = false;
+
+async function mockDownloadProgress(): Promise<void> {
+  const contentLength = 5_200_000;
+  let chunkLength = 0;
+  while (chunkLength < contentLength) {
+    chunkLength = Math.min(contentLength, chunkLength + 520_000);
+    for (const listener of mockUpdateListeners) {
+      listener({ chunkLength, contentLength });
+    }
+    await sleep(120);
+  }
+}
 
 export const isTauri = TAURI;
 
@@ -788,18 +801,36 @@ const mockBridge = {
     };
   },
 
-  async installUpdate(): Promise<void> {
-    // 预览模式模拟下载进度，方便检查进度条与按钮禁用状态。
-    const contentLength = 5_200_000;
-    let chunkLength = 0;
-    while (chunkLength < contentLength) {
-      chunkLength = Math.min(contentLength, chunkLength + 520_000);
-      for (const listener of mockUpdateListeners) {
-        listener({ chunkLength, contentLength });
-      }
-      await sleep(120);
+  async downloadUpdate(_version?: string): Promise<UpdateInfo> {
+    // 预览模式模拟后台静默下载进度。
+    if (mockUpdateStaged) {
+      return {
+        version: "9.9.9",
+        currentVersion: __APP_VERSION__,
+        notes: "预览数据",
+        date: "2026-11-20",
+      };
     }
+    await mockDownloadProgress();
+    mockUpdateStaged = true;
+    return {
+      version: "9.9.9",
+      currentVersion: __APP_VERSION__,
+      notes: "预览数据：更新已在后台下载完成，隐藏到托盘或退出时自动安装。",
+      date: "2026-11-20",
+    };
+  },
+
+  async installUpdate(_options?: { hidden?: boolean; restart?: boolean }): Promise<void> {
+    // 预览模式模拟下载进度，方便检查进度条与按钮禁用状态。
+    if (!mockUpdateStaged) await mockDownloadProgress();
+    mockUpdateStaged = false;
     mockUpdateInstalled = true;
+  },
+
+  async clearStagedUpdate(): Promise<void> {
+    await sleep(20);
+    mockUpdateStaged = false;
   },
 
   async exportDiagnostics(): Promise<string> {
@@ -1174,8 +1205,19 @@ const tauriBridge = {
     return tauriInvoke<UpdateInfo | null>("check_update");
   },
 
-  installUpdate(): Promise<void> {
-    return tauriInvoke<void>("install_update");
+  downloadUpdate(version?: string): Promise<UpdateInfo> {
+    return tauriInvoke<UpdateInfo>("download_update", { version });
+  },
+
+  installUpdate(options?: { hidden?: boolean; restart?: boolean }): Promise<void> {
+    return tauriInvoke<void>("install_update", {
+      hidden: options?.hidden ?? false,
+      restart: options?.restart ?? true,
+    });
+  },
+
+  clearStagedUpdate(): Promise<void> {
+    return tauriInvoke<void>("clear_staged_update");
   },
 
   exportDiagnostics(): Promise<string> {

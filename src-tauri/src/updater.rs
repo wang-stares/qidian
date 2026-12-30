@@ -1,5 +1,7 @@
-//! 应用更新：每次启动由前端触发一次自动检查；下载与安装仍需用户手动确认。
+//! 应用更新：并发读取清单、后台静默下载并暂存，在用户不使用启点时自动静默安装。
+//! 用户正在使用窗口时绝不主动退出或重启，安装只发生在隐藏到托盘、最小化或退出时。
 use serde::Serialize;
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
@@ -45,10 +47,48 @@ pub struct UpdateInfo {
     pub date: String,
 }
 
+/// 已在后台下载并通过签名校验的更新包；等待合适的静默安装时机。
+struct StagedUpdate {
+    info: UpdateInfo,
+    raw_json: serde_json::Value,
+    bytes: Vec<u8>,
+}
+
+/// 只保留一份暂存更新；`clear_staged_update` 或成功安装后释放内存。
+static STAGED_UPDATE: Mutex<Option<StagedUpdate>> = Mutex::new(None);
+
 fn build_updater(app: &AppHandle, timeout: Duration) -> Result<Updater, String> {
     app.updater_builder()
         .timeout(timeout)
         .configure_client(|builder| builder.connect_timeout(CONNECT_TIMEOUT))
+        .build()
+        .map_err(|error| format!("更新组件不可用：{error}"))
+}
+
+/// 构建带安装参数的 updater：
+/// - `silent` 传入 `/S`，安装器完全静默，不弹进度窗口；
+/// - `hidden` 传入 `/HIDDEN`，安装完成后由安装器以 `--autostart` 静默重启回托盘；
+/// - `restart=false` 时不传 `/R`，安装后不重启（用于退出启点时静默安装，下次启动生效）。
+fn build_installer_updater(
+    app: &AppHandle,
+    silent: bool,
+    hidden: bool,
+    restart: bool,
+) -> Result<Updater, String> {
+    let mut builder = app
+        .updater_builder()
+        .timeout(DOWNLOAD_TIMEOUT)
+        .configure_client(|builder| builder.connect_timeout(CONNECT_TIMEOUT))
+        .restart_after_install(restart);
+    if silent {
+        // GetOptions 需要选项后带值才能稳定解析，额外传一个占位值；
+        // NSIS 原生的 /S 静默开关与脚本里的 $SilentMode 会一起识别。
+        builder = builder.installer_arg("/S").installer_arg("1");
+    }
+    if hidden {
+        builder = builder.installer_arg("/HIDDEN").installer_arg("1");
+    }
+    builder
         .build()
         .map_err(|error| format!("更新组件不可用：{error}"))
 }
@@ -166,6 +206,84 @@ fn with_download_url(raw: &serde_json::Value, url: &str) -> Option<serde_json::V
     changed.then_some(next)
 }
 
+fn progress_payload(chunk_length: usize, content_length: Option<u64>) -> serde_json::Value {
+    serde_json::json!({
+        "chunkLength": chunk_length,
+        "contentLength": content_length,
+    })
+}
+
+fn emit_progress(app: &AppHandle, chunk_length: usize, content_length: Option<u64>) {
+    let _ = app.emit("updater://progress", progress_payload(chunk_length, content_length));
+}
+
+fn emit_progress_reset(app: &AppHandle) {
+    let _ = app.emit("updater://progress", progress_payload(0, Some(0)));
+}
+
+/// 逐级尝试 GitHub 直连与镜像，下载并校验更新包；不启动安装程序。
+async fn download_with_mirrors(app: &AppHandle, update: Update) -> Result<StagedUpdate, String> {
+    let info = UpdateInfo {
+        version: update.version.clone(),
+        current_version: update.current_version.clone(),
+        notes: update.body.clone().unwrap_or_default(),
+        date: update
+            .date
+            .map(|date| date.to_string())
+            .unwrap_or_default(),
+    };
+    let raw_base = update.raw_json.clone();
+    let downloader = build_updater(app, DOWNLOAD_TIMEOUT)?;
+    let primary = update.download_url.to_string();
+    let mut candidates = vec![primary.clone()];
+    for prefix in DOWNLOAD_MIRRORS {
+        candidates.push(format!("{prefix}{primary}"));
+    }
+
+    let mut last_error: Option<String> = None;
+    for url in candidates {
+        let Some(raw) = with_download_url(&raw_base, &url) else {
+            last_error = Some("更新清单缺少可替换的下载地址".to_string());
+            continue;
+        };
+        let candidate: Update = match downloader.restore_update(raw) {
+            Ok(Some(candidate)) => candidate,
+            Ok(None) => continue,
+            Err(error) => {
+                last_error = Some(error.to_string());
+                continue;
+            }
+        };
+
+        let progress_app = app.clone();
+        let result = candidate
+            .download(
+                move |chunk_length, content_length| {
+                    emit_progress(&progress_app, chunk_length, content_length);
+                },
+                || {},
+            )
+            .await;
+        match result {
+            Ok(bytes) => {
+                return Ok(StagedUpdate {
+                    info,
+                    raw_json: raw_base,
+                    bytes,
+                });
+            }
+            Err(error) => {
+                last_error = Some(error.to_string());
+                emit_progress_reset(app);
+            }
+        }
+    }
+
+    Err(download_error(
+        last_error.unwrap_or_else(|| "所有下载地址均不可用".to_string()),
+    ))
+}
+
 /// 检查更新；已是最新版本时返回 `None`。
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
@@ -182,68 +300,141 @@ pub async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> 
     }))
 }
 
-/// 下载并静默安装更新；通过 `updater://progress` 上报下载进度。
+/// 后台静默下载并校验更新包（不安装、不重启）。重复调用同一版本直接复用暂存包。
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
-    let manifests = fetch_manifests().await.map_err(check_error)?;
-    let update = resolve_update(&app, &manifests)?
-        .ok_or_else(|| "当前已是最新版本".to_string())?;
-
-    let downloader = build_updater(&app, DOWNLOAD_TIMEOUT)?;
-    let primary = update.download_url.to_string();
-    let mut candidates = vec![primary.clone()];
-    for prefix in DOWNLOAD_MIRRORS {
-        candidates.push(format!("{prefix}{primary}"));
-    }
-
-    let mut last_error: Option<String> = None;
-    for url in candidates {
-        let Some(raw) = with_download_url(&update.raw_json, &url) else {
-            last_error = Some("更新清单缺少可替换的下载地址".to_string());
-            continue;
-        };
-        let candidate: Update = match downloader.restore_update(raw) {
-            Ok(Some(candidate)) => candidate,
-            Ok(None) => continue,
-            Err(error) => {
-                last_error = Some(error.to_string());
-                continue;
-            }
-        };
-
-        let progress_app = app.clone();
-        let result = candidate
-            .download_and_install(
-                move |chunk_length, content_length| {
-                    let _ = progress_app.emit(
-                        "updater://progress",
-                        serde_json::json!({
-                            "chunkLength": chunk_length,
-                            "contentLength": content_length,
-                        }),
-                    );
-                },
-                || {},
-            )
-            .await;
-
-        match result {
-            Ok(()) => {
-                // Windows 上插件启动安装程序后会先结束当前进程，正常路径下这里不会返回。
-                app.restart();
-            }
-            Err(error) => {
-                last_error = Some(error.to_string());
-                // 下一次重试前清空进度，避免界面停在失败的进度上。
-                let _ = app.emit(
-                    "updater://progress",
-                    serde_json::json!({ "chunkLength": 0, "contentLength": 0 }),
-                );
+pub async fn download_update(app: AppHandle, version: Option<String>) -> Result<UpdateInfo, String> {
+    if let Ok(cache) = STAGED_UPDATE.lock() {
+        if let Some(staged) = cache.as_ref() {
+            let same = version
+                .as_deref()
+                .map(|expected| expected == staged.info.version)
+                .unwrap_or(true);
+            if same {
+                return Ok(staged.info.clone());
             }
         }
     }
+    // 目标版本变化时先清掉旧包，避免占用内存或被误安装。
+    if let Ok(mut cache) = STAGED_UPDATE.lock() {
+        *cache = None;
+    }
 
-    Err(download_error(
-        last_error.unwrap_or_else(|| "所有下载地址均不可用".to_string()),
-    ))
+    let manifests = fetch_manifests().await.map_err(check_error)?;
+    let update = resolve_update(&app, &manifests)?
+        .ok_or_else(|| "当前已是最新版本".to_string())?;
+    let staged = download_with_mirrors(&app, update).await?;
+    let info = staged.info.clone();
+    if let Ok(mut cache) = STAGED_UPDATE.lock() {
+        *cache = Some(staged);
+    }
+    Ok(info)
+}
+
+/// 用已暂存的更新包静默安装；默认保留重启行为，由调用方按场景控制。
+fn install_staged_now(
+    app: &AppHandle,
+    staged: &StagedUpdate,
+    hidden: bool,
+    restart: bool,
+) -> Result<(), String> {
+    let silent = hidden || !restart;
+    let updater = build_installer_updater(app, silent, hidden, restart)?;
+    let candidate = updater
+        .restore_update(staged.raw_json.clone())
+        .map_err(|error| format!("更新清单无效：{error}"))?
+        .ok_or_else(|| "当前已是最新版本".to_string())?;
+    if candidate.version != staged.info.version {
+        return Err("已下载的更新版本与目标版本不一致".to_string());
+    }
+    candidate
+        .install(&staged.bytes)
+        .map_err(|error| download_error(error))?;
+    #[cfg(not(windows))]
+    if restart {
+        app.restart();
+    }
+    Ok(())
+}
+
+fn take_install_staged(app: &AppHandle, hidden: bool, restart: bool) -> Result<(), String> {
+    let staged = {
+        let Ok(mut cache) = STAGED_UPDATE.lock() else {
+            return Err("更新状态不可用".to_string());
+        };
+        cache.take()
+    };
+    let Some(staged) = staged else {
+        return Err("没有已下载的更新包".to_string());
+    };
+    match install_staged_now(app, &staged, hidden, restart) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // 安装未能启动时放回暂存包，允许稍后重试或退出时继续尝试。
+            if let Ok(mut cache) = STAGED_UPDATE.lock() {
+                if cache.is_none() {
+                    *cache = Some(staged);
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
+pub fn has_staged_update() -> bool {
+    STAGED_UPDATE
+        .lock()
+        .map(|cache| cache.is_some())
+        .unwrap_or(false)
+}
+
+/// 在后端事件（隐藏到托盘 / 退出）中同步尝试安装已暂存的更新。
+/// 成功启动安装程序后 Windows 上插件会立即结束当前进程；失败时保留暂存包并返回 false。
+pub fn install_staged_if_ready(app: &AppHandle, hidden: bool, restart: bool) -> bool {
+    if !has_staged_update() {
+        return false;
+    }
+    match take_install_staged(app, hidden, restart) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("[启点] 自动安装更新失败: {error}");
+            false
+        }
+    }
+}
+
+/// 丢弃暂存的更新包（例如用户关闭自动更新或下载完成后要求取消时）。
+#[tauri::command]
+pub fn clear_staged_update() {
+    if let Ok(mut cache) = STAGED_UPDATE.lock() {
+        *cache = None;
+    }
+}
+
+/// 下载并安装更新；通过 `updater://progress` 上报下载进度。
+/// 已暂存的更新直接安装；`hidden=true` 时以静默方式安装并以隐藏方式重启，
+/// `restart=false` 时安装后不重启（用于退出启点时静默安装）。
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    hidden: Option<bool>,
+    restart: Option<bool>,
+) -> Result<(), String> {
+    let hidden = hidden.unwrap_or(false);
+    let restart = restart.unwrap_or(true);
+    if has_staged_update() {
+        return take_install_staged(&app, hidden, restart);
+    }
+    if hidden {
+        return Err("没有已下载的更新包".to_string());
+    }
+
+    let manifests = fetch_manifests().await.map_err(check_error)?;
+    let update = resolve_update(&app, &manifests)?
+        .ok_or_else(|| "当前已是最新版本".to_string())?;
+    let staged = download_with_mirrors(&app, update).await?;
+    if let Ok(mut cache) = STAGED_UPDATE.lock() {
+        *cache = Some(staged);
+    }
+    // install 失败时 take_install_staged 会把更新包放回，便于界面重试。
+    take_install_staged(&app, hidden, restart)
 }

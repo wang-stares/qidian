@@ -1313,9 +1313,21 @@ fn tray_status() -> bool {
     TRAY_OK.load(Ordering::SeqCst)
 }
 
+/// 应用退出 / 隐藏到托盘时，若已开启自动更新且已有后台下载好的更新包，
+/// 则在不妨碍当前使用的位置静默安装：隐藏到托盘时静默重启回托盘，
+/// 真正退出时只静默安装不重启，下次启动直接是新版本。
+fn auto_install_staged_update(app: &tauri::AppHandle, hidden: bool, restart: bool) {
+    if !settings_snapshot(app).auto_download_updates {
+        return;
+    }
+    updater::install_staged_if_ready(app, hidden, restart);
+}
+
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     QUITTING.store(true, Ordering::SeqCst);
+    // 退出前先尝试静默安装后台已下载的更新（不弹出界面、不强制重启）。
+    auto_install_staged_update(&app, false, false);
     app.exit(0);
 }
 
@@ -1642,6 +1654,8 @@ fn hide_main(app: &tauri::AppHandle) {
     // 窗口隐藏后释放后端进程 / 资源采样与启动项快照缓存，常驻托盘时占用更低。
     processes::clear_caches();
     startup::clear_runtime_caches();
+    // 用户已把启点收进托盘 / 最小化，此时静默安装更新并隐藏重启不会打断使用。
+    auto_install_staged_update(app, true, true);
 }
 
 fn settings_snapshot(app: &tauri::AppHandle) -> Arc<Settings> {
@@ -2085,6 +2099,7 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 "tray-hide" => hide_main(app),
                 "tray-quit" => {
                     QUITTING.store(true, Ordering::SeqCst);
+                    auto_install_staged_update(app, false, false);
                     app.exit(0);
                 }
                 _ => {}
@@ -2246,12 +2261,17 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if QUITTING.load(Ordering::SeqCst) || !TRAY_OK.load(Ordering::SeqCst) {
+                if QUITTING.load(Ordering::SeqCst) {
                     return;
                 }
-                if settings_snapshot(window.app_handle()).close_to_tray {
+                let app = window.app_handle();
+                if TRAY_OK.load(Ordering::SeqCst) && settings_snapshot(app).close_to_tray {
                     api.prevent_close();
-                    hide_main(window.app_handle());
+                    hide_main(app);
+                } else {
+                    // 直接关闭窗口即退出：已下载的更新静默安装，不重启，下次启动生效。
+                    QUITTING.store(true, Ordering::SeqCst);
+                    auto_install_staged_update(app, false, false);
                 }
             }
             // 最大化 / 还原后重新同步圆角，最大化时必须是直角。
@@ -2451,7 +2471,9 @@ pub fn run() {
             quit_app,
             set_memory_saver,
             updater::check_update,
+            updater::download_update,
             updater::install_update,
+            updater::clear_staged_update,
             diagnostics::export_diagnostics
         ])
         .build(tauri::generate_context!())
