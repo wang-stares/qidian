@@ -1921,28 +1921,74 @@ fn target_key(target: &LaunchTarget) -> String {
     }
 }
 
-fn classify(name: &str, publisher: &str, extra: &str) -> &'static str {
-    let haystack = format!(
-        " {} {} {} ",
-        name.to_lowercase(),
-        publisher.to_lowercase(),
-        extra.to_lowercase()
-    );
+/// ASCII 关键词按单词边界匹配，避免 word 命中 WordPress、origin 命中 Original；
+/// 含中文或其他非 ASCII 的关键词直接包含匹配。
+fn keyword_matches(field: &str, keyword: &str) -> bool {
+    if keyword.is_empty() {
+        return false;
+    }
+    if !keyword.is_ascii() {
+        return field.contains(keyword);
+    }
+    let bytes = field.as_bytes();
+    let mut from = 0usize;
+    while let Some(pos) = field[from..].find(keyword) {
+        let start = from + pos;
+        let end = start + keyword.len();
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let after_ok = end >= bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
 
+fn keyword_field_score(field: &str, keyword: &str) -> u32 {
+    if !keyword_matches(field, keyword) {
+        return 0;
+    }
+    // 更长的关键词更具体；完整等于字段时再加倍，避免泛词压过精确应用名。
+    let specificity = 12 + keyword.chars().count() as u32;
+    specificity * if field == keyword { 2 } else { 1 }
+}
+
+/// 应用分类：按名称 / 发布者 / 路径三个字段加权评分，取代规则表中的先到先得。
+/// 名称命中权重最高（26），发布者次之（7），安装路径最低（5）；
+/// 关键词越长越具体，得分更高；同分时保持规则表原有顺序。
+fn classify(name: &str, publisher: &str, extra: &str) -> &'static str {
+    let name_lower = name.trim().to_lowercase();
+    let publisher_lower = publisher.trim().to_lowercase();
+    let extra_lower = extra.trim().to_lowercase();
+
+    let mut best_category = "other";
+    let mut best_score = 0u32;
     for (category, keywords) in RULES {
-        if keywords.iter().any(|keyword| haystack.contains(keyword)) {
-            return category;
+        let mut score = 0u32;
+        for keyword in *keywords {
+            score = score
+                .saturating_add(keyword_field_score(&name_lower, keyword).saturating_mul(26))
+                .saturating_add(
+                    keyword_field_score(&publisher_lower, keyword).saturating_mul(7),
+                )
+                .saturating_add(keyword_field_score(&extra_lower, keyword).saturating_mul(5));
+        }
+        if score > best_score {
+            best_score = score;
+            best_category = category;
         }
     }
 
-    let extra_lower = extra.to_lowercase();
-    if extra_lower.contains("administrative tools") {
-        return "system";
+    if best_score == 0 {
+        if extra_lower.contains("administrative tools") {
+            return "system";
+        }
+        if extra_lower.contains(r"\games\") {
+            return "game";
+        }
     }
-    if extra_lower.contains(r"\games\") {
-        return "game";
-    }
-    "other"
+    best_category
 }
 
 const RULES: &[(&str, &[&str])] = &[
@@ -2527,4 +2573,25 @@ mod tests {
         assert!(!app_protocol_url("[InternetShortcut]\r\nURL=mailto:a@b.com\r\n"));
         assert!(!app_protocol_url("[InternetShortcut]\r\nIconIndex=0\r\n"));
     }
+    #[test]
+    fn classification_respects_word_boundaries() {
+        assert_ne!(classify("WordPress", "", ""), "office");
+        assert_ne!(classify("Knowledge Base", "", ""), "network");
+        assert_ne!(classify("Original Intent", "", ""), "game");
+        assert_eq!(classify("Microsoft Word", "Microsoft", ""), "office");
+        assert_eq!(classify("Google Drive", "Microsoft", ""), "network");
+    }
+
+    #[test]
+    fn classification_weights_name_over_publisher_and_specific_phrases() {
+        assert_eq!(classify("QQ音乐", "腾讯", ""), "media");
+        assert_eq!(classify("QQ", "Tencent", ""), "social");
+        assert_eq!(classify("企业微信", "腾讯", ""), "office");
+        assert_eq!(classify("Visual Studio Code", "Microsoft", ""), "dev");
+        assert_eq!(
+            classify("WPS Office 文档", "金山", r"C:\Program Files\WPS Office\wps.exe"),
+            "office"
+        );
+    }
+
 }

@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 const MODULE_ID: &str = "performance";
-const MODULE_VERSION: &str = "1.7.0";
+const MODULE_VERSION: &str = "1.8.0";
 /// 垃圾清理规则包：编译期嵌入二进制，运行时不需要任何外部文件。
 const CLEANUP_RULES: &str = include_str!("../resources/rules/cleanup-rules.json");
 const CLEANUP_RULES_SCHEMA_VERSION: u32 = 1;
@@ -632,6 +632,35 @@ struct HealthFacts {
     battery: Option<BatteryInfo>,
 }
 
+/// 分段线性评分：`points` 按 x 升序给出「取值 → 得分」锚点，区间内线性插值，
+/// 超出两端取端点。相比阶梯式阈值，占用率每变化一点都会平滑反映到得分上，
+/// 不会在 79% 与 80% 之间突然跳一档；同时保留关键阈值处的既有分值。
+fn piecewise_score(value: u32, points: &[(u32, u32)]) -> u32 {
+    if points.is_empty() {
+        return 0;
+    }
+    if points.len() == 1 || value <= points[0].0 {
+        return points[0].1;
+    }
+    let last = points[points.len() - 1];
+    if value >= last.0 {
+        return last.1;
+    }
+    for pair in points.windows(2) {
+        let (x0, y0) = pair[0];
+        let (x1, y1) = pair[1];
+        if value >= x0 && value <= x1 {
+            if x1 == x0 {
+                return y1;
+            }
+            let t = (value - x0) as f64 / (x1 - x0) as f64;
+            let result = y0 as f64 + (y1 as f64 - y0 as f64) * t;
+            return result.round().clamp(0.0, 100.0) as u32;
+        }
+    }
+    last.1
+}
+
 fn health_report(
     facts: &HealthFacts,
 ) -> (u32, String, Vec<PerfIssue>, Vec<ScorePart>, Vec<PerfCheck>) {
@@ -639,16 +668,11 @@ fn health_report(
     let mut parts: Vec<ScorePart> = Vec::new();
     let mut checks: Vec<PerfCheck> = Vec::new();
 
-    // 内存：30 分
-    let memory_points = if facts.memory_percent >= 90 {
-        8
-    } else if facts.memory_percent >= 80 {
-        18
-    } else if facts.memory_percent >= 70 {
-        26
-    } else {
-        30
-    };
+    // 内存：30 分（70% / 80% / 90% 处保持原阈值分值，区间内平滑过渡）
+    let memory_points = piecewise_score(
+        facts.memory_percent,
+        &[(0, 30), (55, 30), (70, 26), (80, 18), (90, 8), (100, 0)],
+    );
     parts.push(ScorePart {
         id: "memory".to_string(),
         label: "内存".to_string(),
@@ -737,16 +761,11 @@ fn health_report(
         });
     }
 
-    // CPU：20 分
-    let cpu_points = if facts.cpu_percent >= 90 {
-        4
-    } else if facts.cpu_percent >= 75 {
-        12
-    } else if facts.cpu_percent >= 60 {
-        17
-    } else {
-        20
-    };
+    // CPU：20 分（60% / 75% / 90% 处保持原阈值分值，区间内平滑过渡）
+    let cpu_points = piecewise_score(
+        facts.cpu_percent,
+        &[(0, 20), (45, 20), (60, 17), (75, 12), (90, 4), (100, 0)],
+    );
     parts.push(ScorePart {
         id: "cpu".to_string(),
         label: "CPU".to_string(),
@@ -793,16 +812,11 @@ fn health_report(
         action: "background".to_string(),
     });
 
-    // 系统盘：25 分
-    let disk_points = if facts.disk_percent >= 92 {
-        8
-    } else if facts.disk_percent >= 85 {
-        15
-    } else if facts.disk_percent >= 75 {
-        21
-    } else {
-        25
-    };
+    // 系统盘：25 分（75% / 85% / 92% 处保持原阈值分值，区间内平滑过渡）
+    let disk_points = piecewise_score(
+        facts.disk_percent,
+        &[(0, 25), (65, 25), (75, 21), (85, 15), (92, 8), (100, 0)],
+    );
     parts.push(ScorePart {
         id: "disk".to_string(),
         label: "系统盘".to_string(),
@@ -1012,17 +1026,19 @@ fn health_report(
         action: "".to_string(),
     });
 
-    // 启动项：15 分
+    // 启动项：15 分（6 / 10 项处保持原阈值分值，并保留「启用超半数」折减）
     let startup_points = if facts.startup_total == 0 {
         15
-    } else if facts.startup_enabled >= 10 {
-        3
-    } else if facts.startup_enabled >= 6 {
-        9
-    } else if facts.startup_enabled * 2 > facts.startup_total {
-        12
     } else {
-        15
+        let base = piecewise_score(
+            facts.startup_enabled,
+            &[(0, 15), (1, 15), (6, 9), (10, 3), (15, 0), (25, 0)],
+        );
+        if facts.startup_enabled * 2 > facts.startup_total {
+            base.min(12)
+        } else {
+            base
+        }
     };
     parts.push(ScorePart {
         id: "startup".to_string(),
@@ -2632,4 +2648,87 @@ mod tests {
         assert_eq!(expand_env_vars("%CLEANUP_RULES_TEST_UNSET%\\x"), None);
         assert!(compile_path("%CLEANUP_RULES_TEST_UNSET%\\x").is_empty());
     }
+    #[test]
+    fn piecewise_score_interpolates_and_clamps() {
+        let points = &[(0, 30), (50, 30), (100, 0)];
+        assert_eq!(piecewise_score(0, points), 30);
+        assert_eq!(piecewise_score(25, points), 30);
+        assert_eq!(piecewise_score(50, points), 30);
+        assert_eq!(piecewise_score(75, points), 15);
+        assert_eq!(piecewise_score(100, points), 0);
+        assert_eq!(piecewise_score(150, points), 0);
+    }
+
+    #[test]
+    fn health_score_is_smooth_and_keeps_threshold_points() {
+        let base = HealthFacts {
+            memory_percent: 50,
+            memory_used: 8 * 1024 * 1024 * 1024,
+            memory_total: 16 * 1024 * 1024 * 1024,
+            memory_free: 8 * 1024 * 1024 * 1024,
+            commit_percent: 40,
+            commit_used: 4 * 1024 * 1024 * 1024,
+            commit_total: 16 * 1024 * 1024 * 1024,
+            disk_percent: 40,
+            system_drive: "C:".to_string(),
+            disk_free: 300 * 1024 * 1024 * 1024,
+            disk_total: 500 * 1024 * 1024 * 1024,
+            other_disks: Vec::new(),
+            physical_disks: Vec::new(),
+            cpu_percent: 20,
+            cpu_logical: 8,
+            cpu_name: "Test CPU".to_string(),
+            startup_total: 4,
+            startup_enabled: 2,
+            power_name: "均衡".to_string(),
+            power_error: false,
+            power_saver: false,
+            uptime_seconds: 3600,
+            pending_reboot: false,
+            os_caption: "Windows 11 Pro".to_string(),
+            os_version: "24H2".to_string(),
+            os_build: "26100".to_string(),
+            battery: None,
+        };
+        let memory_points = |percent: u32| {
+            let facts = HealthFacts {
+                memory_percent: percent,
+                memory_used: base.memory_used,
+                memory_total: base.memory_total,
+                memory_free: base.memory_free,
+                commit_percent: base.commit_percent,
+                commit_used: base.commit_used,
+                commit_total: base.commit_total,
+                disk_percent: base.disk_percent,
+                system_drive: base.system_drive.clone(),
+                disk_free: base.disk_free,
+                disk_total: base.disk_total,
+                other_disks: Vec::new(),
+                physical_disks: Vec::new(),
+                cpu_percent: base.cpu_percent,
+                cpu_logical: base.cpu_logical,
+                cpu_name: base.cpu_name.clone(),
+                startup_total: base.startup_total,
+                startup_enabled: base.startup_enabled,
+                power_name: base.power_name.clone(),
+                power_error: base.power_error,
+                power_saver: base.power_saver,
+                uptime_seconds: base.uptime_seconds,
+                pending_reboot: base.pending_reboot,
+                os_caption: base.os_caption.clone(),
+                os_version: base.os_version.clone(),
+                os_build: base.os_build.clone(),
+                battery: None,
+            };
+            let (_, _, _, parts, _) = health_report(&facts);
+            parts.iter().find(|part| part.id == "memory").unwrap().points
+        };
+        assert_eq!(memory_points(50), 30);
+        assert_eq!(memory_points(70), 26);
+        assert_eq!(memory_points(80), 18);
+        assert_eq!(memory_points(90), 8);
+        assert!(memory_points(85) > memory_points(90));
+        assert!(memory_points(75) < memory_points(70));
+    }
+
 }

@@ -24,6 +24,8 @@ pub const RECOVER_SCORE_MAX: u32 = 30;
 
 /// 趋势回归至少要有 3 个点、且拟合优度达到该值才用于提前降档。
 pub const TREND_GUARD_MIN_CONFIDENCE: u32 = 35;
+/// 趋势回归的时间衰减半衰期：越近期的采样权重越高，旧波动更快淡出。
+pub const TREND_HALF_LIFE_SEC: f64 = 120.0;
 pub const TREND_RISING_SLOPE: f64 = 0.6;
 pub const TREND_FALLING_SLOPE: f64 = -0.6;
 
@@ -135,13 +137,26 @@ pub fn reserve_bytes(total: u64) -> u64 {
     ((total as f64 * 0.08) as u64).clamp(GB, 3 * GB)
 }
 
-/// 对最近一段时间的采样做一元线性回归，得到斜率、拟合优度与 60 秒预测值。
+/// 对最近一段时间的采样做时间加权一元线性回归，得到斜率、拟合优度与 60 秒预测值。
+///
+/// 权重按 `0.5^(采样年龄 / TREND_HALF_LIFE_SEC)` 指数衰减：近期变化主导预测，
+/// 旧尖峰的影响会随时间快速衰减；对严格线性序列仍保持零偏差。
+/// 拟合优度再乘以样本量置信因子（3 个点约 40%，6 个点以上达到完整置信度），
+/// 避免只有两三个点恰好共线就触发提前降档。
 pub fn analyze_trend(samples: &[TrendSample], now: u64, used_now: f64) -> TrendEstimate {
     let cutoff = now.saturating_sub(TREND_WINDOW_MS);
-    let points: Vec<(f64, f64)> = samples
+    let points: Vec<(f64, f64, f64)> = samples
         .iter()
         .filter(|sample| sample.at <= now && sample.at >= cutoff)
-        .map(|sample| (sample.at as f64 / 1000.0, sample.used.clamp(0.0, 100.0)))
+        .filter_map(|sample| {
+            let age_sec = now.saturating_sub(sample.at) as f64 / 1000.0;
+            let weight = 0.5_f64.powf(age_sec / TREND_HALF_LIFE_SEC);
+            (weight > 0.0).then_some((
+                sample.at as f64 / 1000.0,
+                sample.used.clamp(0.0, 100.0),
+                weight,
+            ))
+        })
         .collect();
 
     if points.len() < 2 {
@@ -152,18 +167,21 @@ pub fn analyze_trend(samples: &[TrendSample], now: u64, used_now: f64) -> TrendE
         return TrendEstimate::flat(used_now);
     }
 
-    let count = points.len() as f64;
-    let mean_x = points.iter().map(|point| point.0).sum::<f64>() / count;
-    let mean_y = points.iter().map(|point| point.1).sum::<f64>() / count;
+    let total_weight: f64 = points.iter().map(|point| point.2).sum();
+    if total_weight <= f64::EPSILON {
+        return TrendEstimate::flat(used_now);
+    }
+    let mean_x = points.iter().map(|point| point.0 * point.2).sum::<f64>() / total_weight;
+    let mean_y = points.iter().map(|point| point.1 * point.2).sum::<f64>() / total_weight;
     let mut sxx = 0.0;
     let mut sxy = 0.0;
     let mut syy = 0.0;
-    for (x, y) in &points {
+    for (x, y, weight) in &points {
         let dx = *x - mean_x;
         let dy = *y - mean_y;
-        sxx += dx * dx;
-        sxy += dx * dy;
-        syy += dy * dy;
+        sxx += *weight * dx * dx;
+        sxy += *weight * dx * dy;
+        syy += *weight * dy * dy;
     }
     if sxx <= f64::EPSILON {
         return TrendEstimate::flat(used_now);
@@ -171,9 +189,10 @@ pub fn analyze_trend(samples: &[TrendSample], now: u64, used_now: f64) -> TrendE
     let slope_per_sec = sxy / sxx;
     // 对外展示与预测统一按分钟计；限制极端斜率，避免一两个尖峰把预测拉飞。
     let slope_per_min = (slope_per_sec * 60.0).clamp(-30.0, 30.0);
+    let count_factor = ((points.len() as f64 - 1.0) / 5.0).clamp(0.35, 1.0);
     let confidence = if points.len() >= 3 && syy > 1e-9 {
         let r2 = (sxy * sxy) / (sxx * syy);
-        ((r2.clamp(0.0, 1.0) * 100.0).round()) as u32
+        ((r2.clamp(0.0, 1.0) * count_factor * 100.0).round()) as u32
     } else {
         0
     };
@@ -232,8 +251,11 @@ pub fn evaluate_pressure(params: PressureParams, trend: &TrendEstimate) -> Press
     let rising_with_confidence = params.predictive
         && trend.slope_per_min > 0.0
         && trend.confidence >= TREND_GUARD_MIN_CONFIDENCE;
+    // 趋势分按置信度缩放：刚过门槛的低置信趋势只贡献部分分数，
+    // 避免偶发波动和明确上升趋势拿到同样高的提前降档加分。
+    let trend_confidence = (trend.confidence.min(100) as f64 / 100.0).clamp(0.0, 1.0);
     let trend_raw = if rising_with_confidence {
-        ((forecast_used - used).max(0.0) / span * 12.0).clamp(0.0, 12.0)
+        (((forecast_used - used).max(0.0) / span * 12.0).clamp(0.0, 12.0)) * trend_confidence
     } else {
         0.0
     };
@@ -314,17 +336,18 @@ pub fn adaptive_interval(configured_sec: u32, adaptive: bool, result: &PressureR
     if !adaptive {
         return base;
     }
+    let confident_rising = trend.rising() && trend.confidence >= TREND_GUARD_MIN_CONFIDENCE;
     if result.score >= PRESSURE_CRITICAL_MIN || result.trend_guard {
         15
     } else if result.score >= PRESSURE_STRAINED_MIN {
         30
     } else if result.score >= PRESSURE_BALANCED_MIN {
-        if trend.rising() {
+        if confident_rising {
             30
         } else {
             base.clamp(30, 60)
         }
-    } else if trend.rising() {
+    } else if confident_rising {
         base.clamp(30, 60)
     } else {
         base.clamp(120, 300)
@@ -437,7 +460,7 @@ pub fn select_plan(slots: &[PlanSlot], profile: &DepthProfile) -> Vec<usize> {
     });
     let mut selected = Vec::new();
     let mut expected = 0u64;
-    for index in indices {
+    for &index in &indices {
         if selected.len() >= profile.max_apps as usize {
             break;
         }
@@ -446,6 +469,44 @@ pub fn select_plan(slots: &[PlanSlot], profile: &DepthProfile) -> Vec<usize> {
         }
         expected = expected.saturating_add(slots[index].expected_reclaim);
         selected.push(index);
+    }
+    // 受应用数量上限限制仍未达到目标时，用未选中的更大回收项替换已选中的最小回收项。
+    // 只有优先级不明显下降（差值不超过 20）且预计回收确实增加时才替换，
+    // 既避免高优先级的小应用占满名额却达不到目标，也不为了凑数牺牲安全性。
+    while expected < profile.target_bytes
+        && !selected.is_empty()
+        && selected.len() >= profile.max_apps as usize
+    {
+        let Some((selected_pos, &weakest)) = selected
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, index)| (slots[**index].expected_reclaim, slots[**index].priority))
+        else {
+            break;
+        };
+        let Some(replacement) = indices
+            .iter()
+            .copied()
+            .filter(|index| !selected.contains(index))
+            .max_by_key(|index| (slots[*index].expected_reclaim, slots[*index].priority))
+        else {
+            break;
+        };
+        let current = slots[weakest];
+        let candidate = slots[replacement];
+        if candidate.expected_reclaim <= current.expected_reclaim
+            || candidate.priority + 20 < current.priority
+        {
+            break;
+        }
+        let next_expected = expected
+            .saturating_sub(current.expected_reclaim)
+            .saturating_add(candidate.expected_reclaim);
+        if next_expected <= expected {
+            break;
+        }
+        selected[selected_pos] = replacement;
+        expected = next_expected;
     }
     selected
 }
@@ -721,4 +782,94 @@ mod tests {
         let none: Vec<PlanSlot> = slots.iter().map(|slot| PlanSlot { eligible: false, ..*slot }).collect();
         assert!(select_plan(&none, &profile).is_empty());
     }
+    #[test]
+    fn trend_confidence_scales_with_sample_count() {
+        let three = vec![
+            TrendSample { at: 1_000_000, used: 50.0 },
+            TrendSample { at: 1_010_000, used: 52.0 },
+            TrendSample { at: 1_020_000, used: 54.0 },
+        ];
+        let trend = analyze_trend(&three, 1_020_000, 54.0);
+        assert!((trend.slope_per_min - 12.0).abs() < 0.01);
+        assert_eq!(trend.confidence, 40, "3 个点的置信度应打折");
+        assert_eq!(trend.samples, 3);
+
+        let six: Vec<TrendSample> = (0..6)
+            .map(|index| TrendSample {
+                at: 1_000_000 + index * 4_000,
+                used: 50.0 + index as f64,
+            })
+            .collect();
+        let full = analyze_trend(&six, 1_020_000, 55.0);
+        assert_eq!(full.confidence, 100);
+    }
+
+    #[test]
+    fn trend_score_is_weighted_by_confidence() {
+        let params = PressureParams {
+            used_percent: 70.0,
+            avail: 4_600 * MB,
+            ..base_params()
+        };
+        let make = |confidence: u32| TrendEstimate {
+            slope_per_min: 10.0,
+            confidence,
+            samples: 6,
+            forecast_used: 80.0,
+            trend: "rising",
+        };
+        let low = evaluate_pressure(params, &make(40));
+        let high = evaluate_pressure(params, &make(100));
+        assert!(low.components.trend > 0);
+        assert!(
+            low.components.trend < high.components.trend,
+            "低置信趋势应只占部分趋势分：low={} high={}",
+            low.components.trend,
+            high.components.trend
+        );
+    }
+
+    #[test]
+    fn adaptive_interval_ignores_low_confidence_rising_trend() {
+        let calm = evaluate_pressure(base_params(), &TrendEstimate::flat(56.25));
+        let noisy = TrendEstimate {
+            slope_per_min: 2.0,
+            confidence: 20,
+            samples: 4,
+            forecast_used: 60.0,
+            trend: "rising",
+        };
+        assert_eq!(adaptive_interval(300, true, &calm, &noisy), 300);
+        let confident = TrendEstimate {
+            confidence: 80,
+            ..noisy
+        };
+        assert_eq!(adaptive_interval(300, true, &calm, &confident), 60);
+    }
+
+    #[test]
+    fn plan_swaps_in_larger_reclaim_when_budget_would_miss_target() {
+        let profile = DepthProfile {
+            max_apps: 2,
+            cooldown_ms: 60_000,
+            min_working_set: 0,
+            target_bytes: 300,
+        };
+        let slots = vec![
+            PlanSlot { eligible: true, priority: 90, expected_reclaim: 20 },
+            PlanSlot { eligible: true, priority: 80, expected_reclaim: 20 },
+            PlanSlot { eligible: true, priority: 70, expected_reclaim: 500 },
+        ];
+        let selected = select_plan(&slots, &profile);
+        assert_eq!(selected, vec![0, 2], "应换入回收更多的应用以接近目标");
+
+        // 回收大但优先级低太多时不替换，保持高优先级安全策略。
+        let slots = vec![
+            PlanSlot { eligible: true, priority: 95, expected_reclaim: 20 },
+            PlanSlot { eligible: true, priority: 90, expected_reclaim: 20 },
+            PlanSlot { eligible: true, priority: 30, expected_reclaim: 500 },
+        ];
+        assert_eq!(select_plan(&slots, &profile), vec![0, 1]);
+    }
+
 }

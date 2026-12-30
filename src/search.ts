@@ -57,6 +57,7 @@ export interface SearchIndex {
   publisher: string;
   publisherPinyin: string;
   publisherInitials: string;
+  publisherPinyinMixed: string;
   category: string;
   version: string;
   /** 安装目录 / 快捷方式中的有效目录名与文件名（含去空格形式）。 */
@@ -99,7 +100,12 @@ const PINYIN_CACHE_LIMIT = 600;
 function pinyinForms(raw: string): PinyinForms {
   if (!pinyinFn || !HAN.test(raw)) return EMPTY_PINYIN_FORMS;
   const cached = pinyinFormCache.get(raw);
-  if (cached) return cached;
+  if (cached) {
+    // Map 按插入顺序淘汰；命中后重新插入，保持真正的 LRU 顺序。
+    pinyinFormCache.delete(raw);
+    pinyinFormCache.set(raw, cached);
+    return cached;
+  }
   const syllables = pinyinFn(raw, { toneType: "none", type: "array", nonZh: "removed" });
   const full = normalizeText(syllables.join("")).replace(/ /g, "");
   const initials = normalizeText(
@@ -190,6 +196,7 @@ export function buildSearchIndex(app: AppEntry, categoryName: string): SearchInd
     publisher,
     publisherPinyin: publisherForms.full,
     publisherInitials: publisherForms.initials,
+    publisherPinyinMixed: publisherForms.mixed,
     category: normalizeText(categoryName),
     version: normalizeText(app.version ?? ""),
     pathSegments: segments,
@@ -338,6 +345,8 @@ export function fuzzyMatchScore(
           index.namePinyin,
           index.namePinyinMixed,
           index.publisher,
+          index.publisherPinyin,
+          index.publisherPinyinMixed,
           ...index.pathSegments,
         ];
     let best = 0;
@@ -352,6 +361,7 @@ export function fuzzyMatchScore(
         index.namePinyin,
         index.namePinyinMixed,
         ...index.nameWords,
+        ...index.nameVariants,
         ...index.pathSegments,
       ];
       if (words.some((word) => word.length >= 5 && withinOneEdit(word, token))) {
@@ -366,58 +376,79 @@ export function fuzzyMatchScore(
   return 240 + total + bonus;
 }
 
+interface TokenMatch {
+  score: number;
+  /** 是否命中名称、紧凑名、缩写、拼音等名称类字段。 */
+  inName: boolean;
+}
+
 /**
- * 单个关键词的匹配得分；0 表示不匹配。
+ * 单个关键词的匹配得分明细；0 表示不匹配。
  * 拉丁词长度不足 3 时不做裸子串匹配（避免 mi 命中 terminal 这类误找），
  * 但保留前缀 / 词首 / 拼音首字母匹配。
  */
-export function tokenScore(index: SearchIndex, token: string): number {
-  if (!token) return 0;
+function scoreToken(index: SearchIndex, token: string): TokenMatch {
+  if (!token) return { score: 0, inName: false };
   const cjk = HAN.test(token);
   const single = token.length === 1;
   const allowContains = cjk || token.length >= 3;
   let best = 0;
-  const take = (score: number) => {
-    if (score > best) best = score;
+  let inName = false;
+  const take = (score: number, nameField = false) => {
+    if (score > best) {
+      best = score;
+      inName = nameField;
+    }
   };
 
   // 名称：拉丁词只做词首 / 前缀匹配，中文允许包含匹配（「音乐」能命中「QQ音乐」）
-  if (index.name === token) take(1000);
-  else if (index.name.startsWith(token)) take(900);
-  else if (index.nameWords.includes(token)) take(860);
-  else if (index.nameWords.some((word) => word.startsWith(token))) take(820);
-  else if (cjk && index.name.includes(token)) take(720);
+  if (index.name === token) take(1000, true);
+  else if (index.name.startsWith(token)) take(900, true);
+  else if (index.nameWords.includes(token)) take(860, true);
+  else if (index.nameWords.some((word) => word.startsWith(token))) take(820, true);
+  else if (cjk && index.name.includes(token)) take(720, true);
 
   // 紧凑名（去空格）：visualstudio / qq音乐
   if (allowContains) {
-    if (index.nameCompact === token) take(950);
-    else if (index.nameCompact.startsWith(token)) take(880);
-    else if (cjk && index.nameCompact.includes(token)) take(700);
-    if (index.nameAbbr === token) take(640);
-    else if (!single && index.nameAbbr.startsWith(token)) take(600);
+    if (index.nameCompact === token) take(950, true);
+    else if (index.nameCompact.startsWith(token)) take(880, true);
+    else if (cjk && index.nameCompact.includes(token)) take(700, true);
+    if (index.nameAbbr === token) take(640, true);
+    else if (!single && index.nameAbbr.startsWith(token)) take(600, true);
   }
 
   // 词首缩写 + 完整单词：vscode / vstudio / 7zip（精确或前缀，误命中风险低）
   if (!cjk && !single) {
-    if (index.nameVariants.includes(token)) take(760);
-    else if (index.nameVariants.some((variant) => variant.startsWith(token))) take(660);
+    if (index.nameVariants.includes(token)) take(760, true);
+    else if (index.nameVariants.some((variant) => variant.startsWith(token))) take(660, true);
   }
 
   // 拼音：输入 xiaomi / xm / weixin 也能命中中文名称
   if (!cjk && !single) {
-    if (index.namePinyin === token) take(780);
-    else if (index.namePinyin.startsWith(token)) take(720);
-    else if (allowContains && index.namePinyin.includes(token)) take(620);
-    if (index.nameInitials === token) take(640);
-    else if (index.nameInitials.startsWith(token)) take(590);
+    if (index.namePinyin === token) take(780, true);
+    else if (index.namePinyin.startsWith(token)) take(720, true);
+    else if (allowContains && index.namePinyin.includes(token)) take(620, true);
+    if (index.nameInitials === token) take(640, true);
+    else if (index.nameInitials.startsWith(token)) take(590, true);
     // 混合拼音：qqyinyue / weixinwechat，中英混排名称也能整串命中
     if (index.namePinyinMixed) {
-      if (index.namePinyinMixed === token) take(770);
-      else if (index.namePinyinMixed.startsWith(token)) take(710);
-      else if (allowContains && index.namePinyinMixed.includes(token)) take(610);
+      if (index.namePinyinMixed === token) take(770, true);
+      else if (index.namePinyinMixed.startsWith(token)) take(710, true);
+      else if (allowContains && index.namePinyinMixed.includes(token)) take(610, true);
     }
     // 2 个字符的拉丁词不做发布者拼音的子串匹配（in → jinshan 这类误命中）
     take(exactPrefixContains(index.publisherPinyin, token, 540, 500, allowContains ? 460 : 0));
+    if (index.publisherPinyinMixed) {
+      take(
+        exactPrefixContains(
+          index.publisherPinyinMixed,
+          token,
+          520,
+          480,
+          allowContains ? 440 : 0,
+        ),
+      );
+    }
     // 发布者首字母：腾讯 → tx（只做精确 / 3 字符以上前缀，避免短词乱入）
     if (index.publisherInitials === token) take(500);
     else if (token.length >= 3 && index.publisherInitials.startsWith(token)) take(450);
@@ -446,12 +477,21 @@ export function tokenScore(index: SearchIndex, token: string): number {
     }
   }
 
-  return best;
+  return { score: best, inName };
+}
+
+/**
+ * 单个关键词的匹配得分；0 表示不匹配。
+ */
+export function tokenScore(index: SearchIndex, token: string): number {
+  return scoreToken(index, token).score;
 }
 
 /**
  * 所有关键词都要命中（AND），返回总分；任一关键词无匹配返回 null。
- * 整串在名称中连续出现时给短语加分，保证「小米互联」排在「小米」系列前面。
+ * 多关键词还加入名称覆盖、顺序命中与整串短语加分：
+ * 全部关键词命中名称/拼音 > 部分命中名称、其余落在发布者或路径；
+ * 保证「小米互联」排在「小米」系列前面，「Visual Studio Code」排在仅路径命中的应用前面。
  */
 export function matchScore(
   index: SearchIndex,
@@ -460,13 +500,45 @@ export function matchScore(
 ): number | null {
   if (tokens.length === 0) return null;
   let total = 0;
+  let nameHits = 0;
   for (const token of tokens) {
-    const score = tokenScore(index, token);
-    if (score <= 0) return null;
-    total += score;
+    const detail = scoreToken(index, token);
+    if (detail.score <= 0) return null;
+    total += detail.score;
+    if (detail.inName) nameHits += 1;
   }
-  // 中文短词或多关键词整串连续命中才加权，避免 "mi" 这类短拉丁串误给所有含该串的名称加分
+
+  if (tokens.length > 1) {
+    if (nameHits === tokens.length) total += 48 + tokens.length * 8;
+    const haystacks = [
+      index.name,
+      index.nameCompact,
+      index.namePinyin,
+      index.namePinyinMixed,
+      `${index.name} ${index.publisher}`,
+    ];
+    const ordered = haystacks.some((haystack) => {
+      let cursor = 0;
+      for (const token of tokens) {
+        const pos = haystack.indexOf(token, cursor);
+        if (pos < 0) return false;
+        cursor = pos + token.length;
+      }
+      return true;
+    });
+    if (ordered) total += 28;
+  }
+
+  // 中文短词或多关键词整串连续命中才加权，避免 "mi" 这类短拉丁串误给所有含该串的名称加分。
   const phraseEligible = HAN.test(phrase) || phrase.includes(" ");
-  if (phraseEligible && phrase.length > 1 && index.name.includes(phrase)) total += 180;
+  if (phraseEligible && phrase.length > 1) {
+    const phraseInName = [
+      index.name,
+      index.nameCompact,
+      index.namePinyin,
+      index.namePinyinMixed,
+    ].some((value) => value.includes(phrase));
+    if (phraseInName) total += 180;
+  }
   return total;
 }

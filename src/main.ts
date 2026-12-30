@@ -946,7 +946,17 @@ document.addEventListener("error", handleProtocolIconError, true);
 let pendingSections: string[] = [];
 let sectionFlushTimer = 0;
 
+/** 读取图标并刷新其 LRU 位置；Map 只在重新插入时更新顺序。 */
+function cachedIcon(id: string): string | undefined {
+  const url = iconCache.get(id);
+  if (url === undefined) return undefined;
+  iconCache.delete(id);
+  iconCache.set(id, url);
+  return url;
+}
+
 function cacheIcon(id: string, url: string): void {
+  iconCache.delete(id);
   iconCache.set(id, url);
   if (iconCache.size <= MAX_ICON_CACHE) return;
   // Map 迭代顺序即插入顺序：删掉最旧的一批，同时放行对应的请求标记，重新滚动时可重载。
@@ -2190,7 +2200,7 @@ function iconHostAttr(app: AppEntry): string {
 }
 
 function renderIconMarkup(app: AppEntry): string {
-  const cached = iconCache.get(app.id);
+  const cached = cachedIcon(app.id);
   if (cached) {
     return `<img src="${cached}" alt="" draggable="false" loading="lazy" decoding="async" />`;
   }
@@ -2391,7 +2401,7 @@ function updateIconHosts(ids: string[]): void {
   document.querySelectorAll<HTMLElement>("[data-icon-host]").forEach((host) => {
     const id = host.dataset.iconHost;
     if (!id || !pending.has(id)) return;
-    const url = iconCache.get(id);
+    const url = cachedIcon(id);
     if (!url) return;
     host.innerHTML = `<img src="${url}" alt="" draggable="false" loading="lazy" decoding="async" />`;
     host.removeAttribute("data-icon-host");
@@ -2524,7 +2534,11 @@ function searchResults(tokens = searchTokens()): AppEntry[] {
 /** 归一化文本并保留每个字符对应的原文下标，用于高亮定位；按名称缓存避免逐键重复计算。 */
 function highlightMaps(text: string): HighlightMap {
   const cached = highlightMapCache.get(text);
-  if (cached) return cached;
+  if (cached) {
+    highlightMapCache.delete(text);
+    highlightMapCache.set(text, cached);
+    return cached;
+  }
   let value = "";
   let compact = "";
   const map: number[] = [];
@@ -5766,7 +5780,7 @@ function perfState(message: string, error = false, action = "perf-refresh"): str
 }
 
 function performanceInstallCard(): string {
-  const version = state.perfStatus?.availableVersion ?? "1.7.0";
+  const version = state.perfStatus?.availableVersion ?? "1.8.0";
   return `<div class="perf-install-card">
     <div class="perf-hero">
       <div class="perf-hero-icon">${icon("monitor")}</div>

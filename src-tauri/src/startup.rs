@@ -306,8 +306,39 @@ fn contains_word(text: &str, keyword: &str) -> bool {
     false
 }
 
-fn matches_any(text: &str, words: &[&str]) -> bool {
-    words.iter().any(|word| contains_word(text, word))
+/// 单个字段的关键词匹配分：关键词越长越具体，完整等于字段时再加倍。
+fn startup_keyword_score(field: &str, keyword: &str) -> u32 {
+    if !contains_word(field, keyword) {
+        return 0;
+    }
+    let specificity = 10 + keyword.chars().count() as u32;
+    specificity * if field == keyword { 2 } else { 1 }
+}
+
+/// 更新器关键词是明确的用途信号：即使产品名同时命中办公/通讯等类别，
+/// 名称里带 Update / Updater / Installer 的启动项也应归为更新器。
+fn startup_keyword_boost(keyword: &str) -> u32 {
+    match keyword {
+        "update" | "updater" | "autoupdate" | "installer" | "upgrade" | "更新" | "升级"
+        | "更新器" => 2,
+        _ => 1,
+    }
+}
+
+/// 按名称 / 路径 / 发布者 / 描述加权计算某个用途分类的得分。
+fn startup_category_score(words: &[&str], fields: &[(&str, u32)]) -> u32 {
+    let mut total = 0u32;
+    for word in words {
+        let boost = startup_keyword_boost(word);
+        for (field, weight) in fields {
+            total = total.saturating_add(
+                startup_keyword_score(field, word)
+                    .saturating_mul(*weight)
+                    .saturating_mul(boost),
+            );
+        }
+    }
+    total
 }
 
 struct StartupAssessment {
@@ -325,40 +356,46 @@ fn assess_startup(
     publisher: Option<&str>,
     description: Option<&str>,
 ) -> StartupAssessment {
-    let haystack = format!(
-        "{}|{}|{}|{}",
-        name.to_lowercase(),
-        path.unwrap_or("").to_lowercase(),
-        publisher.unwrap_or("").to_lowercase(),
-        description.unwrap_or("").to_lowercase(),
-    );
-    let category = if matches_any(&haystack, SECURITY_WORDS) {
-        StartupCategory::Security
-    } else if matches_any(&haystack, INPUT_WORDS) {
-        StartupCategory::Input
-    } else if matches_any(&haystack, DRIVER_WORDS) {
-        StartupCategory::Driver
-    } else if matches_any(&haystack, UPDATER_WORDS) {
-        StartupCategory::Updater
-    } else if matches_any(&haystack, REMOTE_WORDS) {
-        StartupCategory::Remote
-    } else if matches_any(&haystack, SYNC_WORDS) {
-        StartupCategory::Sync
-    } else if matches_any(&haystack, GAMING_WORDS) {
-        StartupCategory::Gaming
-    } else if matches_any(&haystack, CHAT_WORDS) {
-        StartupCategory::Chat
-    } else if matches_any(&haystack, MEDIA_WORDS) {
-        StartupCategory::Media
-    } else if matches_any(&haystack, OFFICE_WORDS) {
-        StartupCategory::Office
-    } else if matches_any(&haystack, DEV_WORDS) {
-        StartupCategory::Dev
-    } else if matches_any(&haystack, SYSTEM_WORDS) {
-        StartupCategory::System
-    } else {
-        StartupCategory::Other
-    };
+    let name_lower = name.trim().to_lowercase();
+    let path_lower = path.unwrap_or("").trim().to_lowercase();
+    let publisher_lower = publisher.unwrap_or("").trim().to_lowercase();
+    let description_lower = description.unwrap_or("").trim().to_lowercase();
+    let fields = [
+        (name_lower.as_str(), 24u32),
+        (path_lower.as_str(), 8u32),
+        (publisher_lower.as_str(), 6u32),
+        (description_lower.as_str(), 4u32),
+    ];
+    let categories: [(StartupCategory, &[&str]); 12] = [
+        (StartupCategory::Security, SECURITY_WORDS),
+        (StartupCategory::Input, INPUT_WORDS),
+        (StartupCategory::Driver, DRIVER_WORDS),
+        (StartupCategory::Updater, UPDATER_WORDS),
+        (StartupCategory::Remote, REMOTE_WORDS),
+        (StartupCategory::Sync, SYNC_WORDS),
+        (StartupCategory::Gaming, GAMING_WORDS),
+        (StartupCategory::Chat, CHAT_WORDS),
+        (StartupCategory::Media, MEDIA_WORDS),
+        (StartupCategory::Office, OFFICE_WORDS),
+        (StartupCategory::Dev, DEV_WORDS),
+        (StartupCategory::System, SYSTEM_WORDS),
+    ];
+    let mut category = StartupCategory::Other;
+    let mut best_score = 0u32;
+    for (rank, (candidate, words)) in categories.iter().enumerate() {
+        let raw = startup_category_score(words, &fields);
+        if raw == 0 {
+            continue;
+        }
+        // 保留规则表原有的保守优先级：靠前的类别在得分接近时优先，
+        // 但名称中更长、更具体的命中可以超越它。
+        let priority_bonus = ((categories.len() - rank) as u32) * 6;
+        let score = raw.saturating_add(priority_bonus);
+        if score > best_score {
+            best_score = score;
+            category = *candidate;
+        }
+    }
 
     let impact = match source {
         "service" => "high",
@@ -994,4 +1031,60 @@ fn stable_id(source: &str, scope: &str, key: &str) -> String {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("startup-{hash:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_category_uses_weighted_fields_and_boundaries() {
+        let update = assess_startup(
+            "Adobe Acrobat Update",
+            "registry",
+            Some(r"C:\Program Files\Adobe\Acrobat\Acrobat.exe"),
+            Some("Adobe"),
+            Some("Adobe Acrobat"),
+        );
+        assert_eq!(update.category, "updater");
+
+        let wordpress = assess_startup("WordPress", "registry", None, None, None);
+        assert_ne!(wordpress.category, "office");
+
+        let wechat = assess_startup(
+            "WeChat",
+            "registry",
+            Some(r"C:\Program Files\Tencent\WeChat\WeChat.exe"),
+            Some("Tencent"),
+            Some("WeChat"),
+        );
+        assert_eq!(wechat.category, "chat");
+        assert_eq!(wechat.recommendation, "optional");
+    }
+
+    #[test]
+    fn startup_recommendations_follow_category_and_source() {
+        let security = assess_startup(
+            "Huorong Security",
+            "service",
+            Some(r"C:\Program Files\Huorong\Sysdiag\bin\wsctrl.exe"),
+            Some("Huorong"),
+            None,
+        );
+        assert_eq!(security.category, "security");
+        assert_eq!(security.recommendation, "keep");
+        assert_eq!(security.impact, "high");
+
+        let gaming = assess_startup("Steam", "registry", None, Some("Valve"), None);
+        assert_eq!(gaming.category, "gaming");
+        assert_eq!(gaming.recommendation, "disable");
+
+        let sync = assess_startup("OneDrive", "registry", None, Some("Microsoft"), None);
+        assert_eq!(sync.category, "sync");
+        assert_eq!(sync.recommendation, "optional");
+
+        let once = assess_startup("SomeTool", "runOnce", None, None, None);
+        assert_eq!(once.recommendation, "optional");
+        assert!(once.reason.contains("一次性"));
+    }
 }

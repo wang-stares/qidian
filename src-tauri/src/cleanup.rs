@@ -655,6 +655,8 @@ fn name_tokens(name: &str) -> Vec<String> {
 struct References {
     paths: Vec<String>,
     tokens: HashSet<String>,
+    /// 应用名 / 发布者的紧凑形式（去符号转小写），用于保护 QQ 这类 2 字符短名目录。
+    compact_names: HashSet<String>,
 }
 
 impl References {
@@ -675,7 +677,11 @@ impl References {
 
     fn matches_name(&self, name: &str) -> bool {
         let tokens = name_tokens(name);
-        tokens.iter().any(|token| self.tokens.contains(token))
+        if tokens.iter().any(|token| self.tokens.contains(token)) {
+            return true;
+        }
+        let compact = compact_alnum(name);
+        compact.chars().count() >= 2 && self.compact_names.contains(&compact)
     }
 }
 
@@ -1232,14 +1238,23 @@ fn dir_stats(root: &Path) -> (u64, u64) {
 fn collect_references(exclude: Option<&str>) -> Option<References> {
     let mut paths: HashSet<String> = HashSet::new();
     let mut tokens: HashSet<String> = HashSet::new();
+    let mut compact_names: HashSet<String> = HashSet::new();
 
     for entry in registry_entries() {
         if exclude == Some(entry.id.as_str()) {
             continue;
         }
         tokens.extend(name_tokens(&entry.name));
+        let compact = compact_alnum(&entry.name);
+        if compact.chars().count() >= 2 {
+            compact_names.insert(compact);
+        }
         if let Some(publisher) = &entry.publisher {
             tokens.extend(name_tokens(publisher));
+            let compact = compact_alnum(publisher);
+            if compact.chars().count() >= 2 {
+                compact_names.insert(compact);
+            }
         }
         for value in [
             entry.install_location.as_deref(),
@@ -1271,6 +1286,7 @@ fn collect_references(exclude: Option<&str>) -> Option<References> {
     Some(References {
         paths: paths.into_iter().collect(),
         tokens,
+        compact_names,
     })
 }
 
@@ -1539,14 +1555,26 @@ fn list_windows() -> Vec<CleanupApp> {
 }
 
 /// 常见目录 / 通用词不参与数据目录匹配，避免把公共目录算到某个应用头上。
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const DATA_HINT_STOPWORDS: &[&str] = &[
     "program", "programs", "data", "app", "apps", "common", "commonfiles", "bin",
     "x64", "x86", "system", "system32", "windows", "microsoft", "client", "desktop",
     "application", "applicationdata",
 ];
 
-#[cfg(windows)]
+/// 数据目录匹配的最低得分；低权重的发布者子串命中会被过滤，避免误关联公共目录。
+#[cfg(any(windows, test))]
+const MIN_DATA_MATCH_SCORE: u32 = 20;
+
+/// 一条数据目录匹配线索：`text` 为紧凑字母数字形式，`weight` 表示线索可信度。
+/// 应用名 / 可执行文件名权重最高，安装路径父目录次之，发布者权重最低（同一厂商共享）。
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DataHint {
+    text: String,
+    weight: u32,
+}
+
 fn compact_alnum(value: &str) -> String {
     value
         .chars()
@@ -1555,24 +1583,39 @@ fn compact_alnum(value: &str) -> String {
         .collect()
 }
 
-/// 生成用于匹配 LocalAppData / Roaming / ProgramData 一级目录的关键词：
-/// 名称与发布者分词（>=4 字符）、名称/发布者紧凑形式（>=2 字符，支持微信、QQ 这类短名），
-/// 以及图标/卸载命令/安装目录中的可执行文件名与目录名（如 WeChat.exe → wechat）。
-#[cfg(windows)]
-fn data_dir_hints(name: &str, publisher: Option<&str>, paths: &[String]) -> Vec<String> {
-    let mut hints: Vec<String> = name_tokens(name);
-    if let Some(publisher) = publisher {
-        hints.extend(name_tokens(publisher));
+#[cfg(any(windows, test))]
+fn push_data_hint(hints: &mut Vec<DataHint>, value: &str, weight: u32) {
+    let compact = compact_alnum(value);
+    if compact.chars().count() < 2 || DATA_HINT_STOPWORDS.contains(&compact.as_str()) {
+        return;
     }
-    let mut add_compact = |value: &str| {
-        let compact = compact_alnum(value);
-        if compact.chars().count() >= 2 && !DATA_HINT_STOPWORDS.contains(&compact.as_str()) {
-            hints.push(compact);
-        }
-    };
-    add_compact(name);
+    if let Some(existing) = hints.iter_mut().find(|hint| hint.text == compact) {
+        existing.weight = existing.weight.max(weight);
+    } else {
+        hints.push(DataHint {
+            text: compact,
+            weight,
+        });
+    }
+}
+
+/// 生成带权重的数据目录匹配线索：
+/// - 应用名紧凑形式权重最高（微信 / QQ / Chrome）；
+/// - 名称分词（>=4 字节）次之；
+/// - 图标、卸载命令与安装目录中的可执行文件名 / 父目录名再次之；
+/// - 发布者与发布者分词权重最低，只在没有更具体线索时兜底。
+#[cfg(any(windows, test))]
+fn data_dir_hints(name: &str, publisher: Option<&str>, paths: &[String]) -> Vec<DataHint> {
+    let mut hints: Vec<DataHint> = Vec::new();
+    push_data_hint(&mut hints, name, 100);
+    for token in name_tokens(name) {
+        push_data_hint(&mut hints, &token, 78);
+    }
     if let Some(publisher) = publisher {
-        add_compact(publisher);
+        push_data_hint(&mut hints, publisher, 52);
+        for token in name_tokens(publisher) {
+            push_data_hint(&mut hints, &token, 34);
+        }
     }
     for raw in paths {
         let trimmed = raw.trim().trim_matches('"');
@@ -1581,23 +1624,58 @@ fn data_dir_hints(name: &str, publisher: Option<&str>, paths: &[String]) -> Vec<
         }
         let path = Path::new(trimmed);
         if let Some(stem) = path.file_stem().and_then(|value| value.to_str()) {
-            add_compact(stem);
+            push_data_hint(&mut hints, stem, 96);
         }
         if let Some(parent) = path
             .parent()
             .and_then(|value| value.file_name())
             .and_then(|value| value.to_str())
         {
-            add_compact(parent);
+            push_data_hint(&mut hints, parent, 84);
         }
         if let Some(last) = path.file_name().and_then(|value| value.to_str()) {
-            add_compact(last);
+            push_data_hint(&mut hints, last, 46);
         }
     }
-    hints.retain(|hint| !hint.is_empty());
-    hints.sort();
-    hints.dedup();
+    hints.sort_by(|left, right| {
+        right
+            .weight
+            .cmp(&left.weight)
+            .then_with(|| left.text.cmp(&right.text))
+    });
     hints
+}
+
+/// 单个目录名与线索的匹配得分（0 表示不匹配）：
+/// 精确 > 目录以线索开头 > 线索以较长目录名开头 > 包含。
+/// 两个字符以内的线索只接受精确匹配，避免 qq 命中 QQPinyin / QQMusic 这类误关联；
+/// 最终得分再乘以线索权重做排序。
+#[cfg(any(windows, test))]
+fn data_dir_match_score(dir_compact: &str, hint: &DataHint) -> u32 {
+    if dir_compact.is_empty() || hint.text.is_empty() {
+        return 0;
+    }
+    let hint_chars = hint.text.chars().count();
+    let base = if dir_compact == hint.text {
+        100
+    } else if hint_chars <= 2 {
+        0
+    } else if dir_compact.starts_with(&hint.text) {
+        82
+    } else if hint.text.starts_with(dir_compact)
+        && dir_compact.chars().count() >= 4
+    {
+        64
+    } else if dir_compact.contains(&hint.text) {
+        55
+    } else {
+        0
+    };
+    if base == 0 {
+        0
+    } else {
+        (base * hint.weight + 50) / 100
+    }
 }
 
 /// 三个应用数据根目录的一级子目录（附带紧凑目录名），一次构建供批量匹配复用。
@@ -1621,30 +1699,47 @@ fn data_root_dirs() -> Vec<Vec<(PathBuf, String)>> {
     roots
 }
 
-#[cfg(windows)]
+/// 在已构建的根目录缓存中匹配应用数据目录，按匹配得分从高到低返回。
+#[cfg(any(windows, test))]
 fn match_data_dirs_in_roots(
     roots: &[Vec<(PathBuf, String)>],
-    hints: &[String],
+    hints: &[DataHint],
 ) -> Vec<PathBuf> {
     if hints.is_empty() {
         return Vec::new();
     }
-    let mut found: Vec<PathBuf> = Vec::new();
-    'roots: for root in roots {
+    let mut scored: Vec<(PathBuf, u32)> = Vec::new();
+    for root in roots {
         for (path, compact) in root {
-            if compact.is_empty()
-                || !hints.iter().any(|hint| compact.contains(hint.as_str()))
-                || found.iter().any(|existing| existing == path)
-            {
+            if compact.is_empty() {
                 continue;
             }
-            found.push(path.clone());
-            if found.len() >= MAX_DATA_DIRS {
-                break 'roots;
+            let score = hints
+                .iter()
+                .map(|hint| data_dir_match_score(compact, hint))
+                .max()
+                .unwrap_or(0);
+            if score < MIN_DATA_MATCH_SCORE {
+                continue;
+            }
+            if let Some(existing) = scored.iter_mut().find(|(existing, _)| existing == path) {
+                existing.1 = existing.1.max(score);
+            } else {
+                scored.push((path.clone(), score));
             }
         }
     }
-    found
+    scored.sort_by(|left, right| {
+        right
+            .1
+            .cmp(&left.1)
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    scored
+        .into_iter()
+        .take(MAX_DATA_DIRS)
+        .map(|(path, _)| path)
+        .collect()
 }
 
 #[cfg(windows)]
@@ -2567,4 +2662,47 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn data_dir_matching_ranks_exact_matches_and_avoids_short_prefix_noise() {
+        let paths = vec!["C:/Program Files/Tencent/QQ/QQ.exe".to_string()];
+        let hints = data_dir_hints("QQ", Some("Tencent"), &paths);
+        let roots = vec![vec![
+            (PathBuf::from("C:/Demo/QQPinyin"), "qqpinyin".to_string()),
+            (PathBuf::from("C:/Demo/QQMusic"), "qqmusic".to_string()),
+            (PathBuf::from("C:/Demo/Tencent"), "tencent".to_string()),
+            (PathBuf::from("C:/Demo/QQ"), "qq".to_string()),
+        ]];
+        let matched = match_data_dirs_in_roots(&roots, &hints);
+        assert_eq!(matched[0], PathBuf::from("C:/Demo/QQ"));
+        assert!(matched.contains(&PathBuf::from("C:/Demo/Tencent")));
+        assert!(!matched.contains(&PathBuf::from("C:/Demo/QQPinyin")));
+        assert!(!matched.contains(&PathBuf::from("C:/Demo/QQMusic")));
+    }
+
+    #[test]
+    fn data_dir_matching_uses_executable_hint_for_long_app_names() {
+        let paths = vec!["C:/Program Files/Tencent/QQMusic/QQMusic.exe".to_string()];
+        let hints = data_dir_hints("QQ音乐", Some("腾讯"), &paths);
+        let roots = vec![vec![
+            (PathBuf::from("C:/Demo/QQ"), "qq".to_string()),
+            (PathBuf::from("C:/Demo/QQMusic"), "qqmusic".to_string()),
+        ]];
+        let matched = match_data_dirs_in_roots(&roots, &hints);
+        assert_eq!(matched, vec![PathBuf::from("C:/Demo/QQMusic")]);
+    }
+    #[test]
+    fn references_match_short_names_by_compact_form_without_overmatching() {
+        let references = References {
+            paths: Vec::new(),
+            tokens: ["google".to_string(), "chrome".to_string()].into_iter().collect(),
+            compact_names: ["qq".to_string(), "googlechrome".to_string()].into_iter().collect(),
+        };
+        assert!(references.matches_name("QQ"));
+        assert!(references.matches_name("Google"));
+        assert!(!references.matches_name("QQPinyin"));
+        assert!(references.matches_name("Chrome Cache"));
+        assert!(!references.matches_name("Firefox"));
+    }
+
 }

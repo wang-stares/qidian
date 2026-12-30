@@ -342,11 +342,42 @@ function containsWord(text: string, word: string): boolean {
   return false;
 }
 
-/** 按名称、发布者与描述给进程分组归类，用于后台页展示与筛选。 */
+/** 关键词越长越具体，完整等于字段时再加倍，避免短词压过精确应用名。 */
+function categoryWordScore(field: string, word: string): number {
+  if (!containsWord(field, word)) return 0;
+  const specificity = 8 + Math.min(Array.from(word).length, 16);
+  return specificity * (field === word ? 2 : 1);
+}
+
+/**
+ * 按名称、发布者与描述给进程分组归类。
+ * 名称命中权重最高（26），发布者次之（9），描述最低（6）；
+ * 多个类别同时命中时累加得分，并保留规则表顺序作为接近时的优先级。
+ */
 export function processCategory(name: string, company: string, description: string): CategoryRule {
-  const haystack = `${name} ${company} ${description}`.toLowerCase();
-  const matched = CATEGORY_RULES.find((rule) => rule.words.some((word) => containsWord(haystack, word)));
-  return matched ?? { id: "other", label: "其他", words: [] };
+  const fields: [string, number][] = [
+    [name.toLowerCase(), 26],
+    [(company ?? "").toLowerCase(), 9],
+    [(description ?? "").toLowerCase(), 6],
+  ];
+  let best: CategoryRule | null = null;
+  let bestScore = 0;
+  CATEGORY_RULES.forEach((rule, index) => {
+    let score = 0;
+    for (const word of rule.words) {
+      for (const [field, weight] of fields) {
+        if (field) score += categoryWordScore(field, word) * weight;
+      }
+    }
+    if (score <= 0) return;
+    const priority = (CATEGORY_RULES.length - index) * 8;
+    const total = score + priority;
+    if (total > bestScore) {
+      bestScore = total;
+      best = rule;
+    }
+  });
+  return best ?? { id: "other", label: "其他", words: [] };
 }
 
 export interface ProcessGroup {
