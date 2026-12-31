@@ -1,11 +1,11 @@
 {
-  "version": "3.18.1",
-  "notes": "### 修复应用管理图标不显示\n\n- **按可执行文件直接提取图标**：新增 `cleanup_app_icon` 命令，按应用登记的可执行文件路径直接走图标缓存 / Shell 提取链路，不再依赖与启动台应用的名称或路径匹配，也不依赖协议图标是否已预热。\n- **图标队列与回填**：应用管理列表先显示首字母占位，图标加载完成后就地替换对应行，最多 4 个并发；失败时保留首字母，不会重复请求或闪烁。\n- **渲染兜底**：面板切换后同步观察 `data-icon-host` 节点，确保其它 surface 页面中的图标兜底加载同样生效。",
-  "pub_date": "2026-12-31T07:45:02Z",
+  "version": "3.19.0",
+  "notes": "### 应用管理卸载清理增强（应用管理插件 4.1.0）\n\n- **可选清理关联数据目录**：卸载确认面板新增「同时清理关联数据目录」勾选项，默认不勾选；勾选后会在卸载程序正常结束后，按加权匹配规则清理 LocalAppData / Roaming / ProgramData 下关联的数据目录，并提示可能包含聊天记录与本地设置。\n- **安全校验**：数据目录删除前再次校验扫描范围、普通目录 / 非符号链接 / 非重解析点、受保护目录名与其它应用 / 快捷方式 / 进程引用；任一项不满足即保留并写入错误报告。\n- **报告与历史**：卸载报告新增实际清理的数据目录列表；历史记录的清理目录数包含安装目录与数据目录；残留清理页会同步移除已随卸载清理的目录。\n- **插件版本**：应用管理插件升级到 4.1.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
+  "pub_date": "2026-12-31T17:09:46Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v3.18.1/QiDian-Setup-3.18.1-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTMzcGpmMlo5MUtQQUdsNlM3ZE5wZnd2Y1UxMGxJSytwVjJBOFliUG1PcWEvUzJrT1k0bWsybW1sVlFJbnJ1NUk5ajdVdEFzOWFra0NuT1daOGlVSEFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzAzMTAyCWZpbGU6UWlEaWFuLVNldHVwLTMuMTguMS14NjQuZXhlCXZlcnNpb246My4xOC4xCkNjNmh2UjR5NmJzSVc4czNLN1dZSE9EM3N4aWNIWEMveTRLZU9xUkY1WklDT25peHdScjFSS3kwdW1raDF6eHcwLy80Y25HRWR1cGlaQVZHOE1CYkNnPT0K"
+      "url": "https://github.com/wang-stares/qidian/releases/download/v3.19.0/QiDian-Setup-3.19.0-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdXlDOUU2dVM0V1V2Y1N4aGI0R2NiWk16VGV6ZlpDcUxoZFRMOEN4UmNVRXFEZjQyL0dTMWNDOHlPcWJIaGhhUDZ2NGx0ODVkVXFycHJobzl0UXdpbHdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzM2OTg1CWZpbGU6UWlEaWFuLVNldHVwLTMuMTkuMC14NjQuZXhlCXZlcnNpb246My4xOS4wCkQwb2JPejFrTjgrNG5lZnVaRHl0ZEp5U01OUi9WUURYemtkbHJhdC9oa01Lc3lLbWE4TngwNjg2VWhsZGxDN29EdjhvTW9iR2VCbEtYWkpBWEtnOEF3PT0K"
     }
   }
 }
