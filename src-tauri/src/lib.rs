@@ -492,23 +492,31 @@ fn reveal_app(state: State<'_, AppState>, id: String) -> Result<(), String> {
     launch::reveal(&target)
 }
 
-#[tauri::command]
-fn save_settings(
+/// 把设置写入磁盘并同步到运行时状态：热键、托盘、键盘钩子与内存策略都会一起更新。
+/// `merge_usage` 用于普通保存时保留后台线程累加的启动次数；从备份恢复时按备份原样覆盖。
+fn apply_settings_update(
     mut settings: Settings,
-    state: State<'_, AppState>,
-    app: tauri::AppHandle,
-) -> Result<(), String> {
+    state: &AppState,
+    app: &tauri::AppHandle,
+    merge_usage: bool,
+    check_local_wallpapers: bool,
+) -> Result<Settings, String> {
     store::sanitize_settings(&mut settings);
-    // 前端持有的设置副本可能早于最近几次启动，合并时按 id 取较大计数，避免把启动次数写回旧值。
-    let live_usage = state
-        .settings
-        .lock()
-        .map(|item| item.usage.clone())
-        .unwrap_or_default();
-    for (id, count) in live_usage {
-        let entry = settings.usage.entry(id).or_insert(0);
-        if count > *entry {
-            *entry = count;
+    if check_local_wallpapers {
+        store::sanitize_imported_settings(&state.paths, &mut settings);
+    }
+    if merge_usage {
+        // 前端持有的设置副本可能早于最近几次启动，合并时按 id 取较大计数，避免把启动次数写回旧值。
+        let live_usage = state
+            .settings
+            .lock()
+            .map(|item| item.usage.clone())
+            .unwrap_or_default();
+        for (id, count) in live_usage {
+            let entry = settings.usage.entry(id).or_insert(0);
+            if count > *entry {
+                *entry = count;
+            }
         }
     }
     store::save_settings(&state.paths, &settings)?;
@@ -524,19 +532,19 @@ fn save_settings(
     if previous.hotkey_toggle != settings.hotkey_toggle
         || previous.app_hotkeys != settings.app_hotkeys
     {
-        apply_hotkeys(&app, &settings);
+        apply_hotkeys(app, &settings);
     }
     if previous.double_ctrl_enabled != settings.double_ctrl_enabled {
         // 只有启动插件已安装时才真正启动钩子，避免未安装也常驻低级键盘钩子。
         if settings.double_ctrl_enabled && modules::is_installed(&state.paths.base, "boot") {
-            hotkeys::install(&app)?;
+            hotkeys::install(app)?;
         } else {
             hotkeys::uninstall();
         }
     }
     if modules::is_installed(&state.paths.base, "boot") {
         hotkeys::update_guard(
-            &app,
+            app,
             settings.hotkey_pause_fullscreen,
             &settings.hotkey_pause_apps,
         );
@@ -547,15 +555,49 @@ fn save_settings(
         || previous.pinned != settings.pinned
         || previous.recent != settings.recent;
     if tray_changed {
-        refresh_tray_menu(&app);
+        refresh_tray_menu(app);
     }
     if MEMORY_ACTIVE.load(Ordering::SeqCst) {
-        memory::apply_policy(&app, &settings, "设置变更");
-        memory::maybe_scheduled_trim(&app, &settings);
-        ensure_memory_monitor(&app);
+        memory::apply_policy(app, &settings, "设置变更");
+        memory::maybe_scheduled_trim(app, &settings);
+        ensure_memory_monitor(app);
         wake_memory_monitor();
     }
+    Ok(settings)
+}
+
+#[tauri::command]
+fn save_settings(
+    settings: Settings,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    apply_settings_update(settings, &state, &app, true, false)?;
     Ok(())
+}
+
+/// 把设置导出为桌面上的 JSON 备份（不包含壁纸图片文件）。
+#[tauri::command]
+fn export_settings_backup(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<String, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map(|item| Arc::clone(&item))
+        .map_err(|_| "设置状态不可用".to_string())?;
+    diagnostics::write_settings_backup(&app, &settings)
+}
+
+/// 从备份恢复设置，返回服务端脱敏 / 校验后的最终设置。
+#[tauri::command]
+fn import_settings_backup(
+    settings: Settings,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<Settings, String> {
+    apply_settings_update(settings, &state, &app, false, true)
 }
 
 #[tauri::command]
@@ -602,6 +644,11 @@ fn clear_cache(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
     launch::open_folder(&state.paths.base)
+}
+
+#[tauri::command]
+fn open_export_folder(app: tauri::AppHandle, file_path: String) -> Result<(), String> {
+    diagnostics::open_export_folder(&app, &file_path)
 }
 
 #[tauri::command]
@@ -2486,9 +2533,12 @@ pub fn run() {
             lnk::create_shortcut,
             reveal_app,
             save_settings,
+            export_settings_backup,
+            import_settings_backup,
             reset_settings,
             clear_cache,
             open_data_dir,
+            open_export_folder,
             save_wallpaper,
             read_wallpaper,
             delete_wallpaper,

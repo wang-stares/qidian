@@ -283,6 +283,41 @@ fn sanitize_pause_apps(apps: &[String]) -> Vec<String> {
     out
 }
 
+/// 从备份恢复设置后的本地资源校验：备份不包含壁纸图片文件，
+/// 因此丢弃本机不存在的壁纸库记录，并避免引用不存在的资源导致界面空白。
+pub fn sanitize_imported_settings(paths: &Paths, settings: &mut Settings) {
+    let exists = |id: &str| {
+        !id.is_empty()
+            && id
+                .chars()
+                .all(|char| char.is_ascii_alphanumeric() || char == '-' || char == '_')
+            && paths.wallpapers.join(format!("{id}.jpg")).is_file()
+    };
+    settings
+        .wallpaper_library
+        .retain(|asset| exists(&asset.id));
+    if !settings.wallpaper_asset.is_empty() && !exists(&settings.wallpaper_asset) {
+        settings.wallpaper_asset.clear();
+    }
+    if settings.wallpaper == "custom"
+        && settings.wallpaper_asset.is_empty()
+        && settings.wallpaper_image.is_empty()
+    {
+        settings.wallpaper = "none".to_string();
+    }
+    for theme in &mut settings.custom_themes {
+        if !theme.wallpaper_asset.is_empty() && !exists(&theme.wallpaper_asset) {
+            theme.wallpaper_asset.clear();
+        }
+        if theme.wallpaper == "custom"
+            && theme.wallpaper_asset.is_empty()
+            && theme.wallpaper_image.is_empty()
+        {
+            theme.wallpaper = "none".to_string();
+        }
+    }
+}
+
 pub fn sanitize_settings(settings: &mut Settings) {
     const MAX_CATEGORIES: usize = 20;
     settings.hotkey_pause_apps = sanitize_pause_apps(&settings.hotkey_pause_apps);

@@ -16,6 +16,7 @@ import {
   windowActive,
   watchUpdateProgress,
   watchHotkeyPause,
+  normalizeSettings,
 } from "./api";
 import { escapeHtml, icon } from "./icons";
 import rewardQr from "./assets/reward-qrcode.png";
@@ -131,7 +132,7 @@ const SETTINGS_TABS = [
 ] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
 
-type WorkspaceTab = "launcher" | ModuleId;
+type WorkspaceTab = "overview" | "launcher" | ModuleId;
 
 interface WorkspaceMeta {
   id: WorkspaceTab;
@@ -143,6 +144,13 @@ interface WorkspaceMeta {
 }
 
 const WORKSPACE_TABS: WorkspaceMeta[] = [
+  {
+    id: "overview",
+    label: "总览",
+    glyph: "sparkle",
+    title: "总览",
+    description: "一屏查看应用、体检、内存、启动项与功能模块的关键状态",
+  },
   {
     id: "launcher",
     label: "应用",
@@ -226,14 +234,16 @@ interface UiState {
   cursorIndex: number;
   lastResults: AppEntry[];
   inspectorId: string | null;
-  /** 启动台中当前选中的应用：F1 预览与 Ctrl+K 命令面板共用。 */
+  /** 启动台中当前选中的应用：F1 预览与命令中心共用。 */
   selectedId: string | null;
   previewOpen: boolean;
   commandOpen: boolean;
   commandIndex: number;
   commandAppId: string | null;
-  /** 命令面板当前视图：动作列表或「创建快捷方式」表单。 */
-  commandMode: "actions" | "createShortcut";
+  /** 全局命令中心的搜索词；与启动台搜索词相互独立。 */
+  commandQuery: string;
+  /** 命令面板当前视图：全局命令中心、应用动作列表或「创建快捷方式」表单。 */
+  commandMode: "center" | "actions" | "createShortcut";
   shortcutForm: ShortcutForm | null;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
@@ -243,6 +253,10 @@ interface UiState {
   /** 壁纸库缩略图缓存：asset id → data URL。 */
   wallpaperThumbs: Record<string, string>;
   workspace: WorkspaceTab;
+  overviewLoaded: boolean;
+  overviewLoading: boolean;
+  overviewError: string | null;
+  overviewAt: number | null;
   editingCategoryId: string | null;
   pendingCategoryDelete: string | null;
   newCategoryDraft: string;
@@ -408,7 +422,7 @@ interface UiState {
   cleanupHistoryLoading: boolean;
   cleanupHistoryError: string | null;
   cleanupHistoryBusy: boolean;
-  /** 卸载确认面板：应用管理列表与 Ctrl+K 共用同一份流程状态。 */
+  /** 卸载确认面板：应用管理列表与命令中心共用同一份流程状态。 */
   uninstallFlow: UninstallFlow | null;
   modules: ModuleStatus[];
   modulesLoaded: boolean;
@@ -464,6 +478,19 @@ interface UiState {
   updateRetryAt: number | null;
   diagExporting: boolean;
   diagPath: string | null;
+  /** 设置备份导出路径与待确认的导入备份。 */
+  settingsBackupBusy: boolean;
+  settingsBackupPath: string | null;
+  settingsImportPending: {
+    settings: Settings;
+    fileName: string;
+    appVersion: string | null;
+    exportedAt: number | null;
+  } | null;
+  settingsImportBusy: boolean;
+  settingsImportError: string | null;
+  /** 「恢复默认设置」需要两次点击确认，避免误触。 */
+  resetPending: boolean;
   /** 删除/完全清除失败时占用目录的进程，非空时弹确认框。 */
   lockedPrompt: LockedPrompt | null;
   lockedBusy: boolean;
@@ -523,7 +550,8 @@ const state: UiState = {
   commandOpen: false,
   commandIndex: 0,
   commandAppId: null,
-  commandMode: "actions",
+  commandQuery: "",
+  commandMode: "center",
   shortcutForm: null,
   settingsOpen: false,
   settingsTab: "appearance",
@@ -531,6 +559,10 @@ const state: UiState = {
   wallpaperData: "",
   wallpaperThumbs: {},
   workspace: "launcher",
+  overviewLoaded: false,
+  overviewLoading: false,
+  overviewError: null,
+  overviewAt: null,
   editingCategoryId: null,
   pendingCategoryDelete: null,
   newCategoryDraft: "",
@@ -711,6 +743,12 @@ const state: UiState = {
   updateRetryAt: null,
   diagExporting: false,
   diagPath: null,
+  settingsBackupBusy: false,
+  settingsBackupPath: null,
+  settingsImportPending: null,
+  settingsImportBusy: false,
+  settingsImportError: null,
+  resetPending: false,
   lockedPrompt: null,
   lockedBusy: false,
 };
@@ -848,7 +886,7 @@ fileDropLayer.innerHTML = `<div class="file-drop-card">
 </div>`;
 appRoot.appendChild(fileDropLayer);
 
-/** 全局卸载面板与占用进程确认框：不依赖设置弹层，启动台 Ctrl+K 也能直接复用。 */
+/** 全局卸载面板与占用进程确认框：不依赖设置弹层，命令中心也能直接复用。 */
 const overlayLayer = document.createElement("div");
 overlayLayer.className = "overlay-layer";
 overlayLayer.id = "overlay-layer";
@@ -1044,7 +1082,7 @@ let wallpaperNeedsReload = false;
 let hiddenRenderPending = false;
 let hiddenPanelRefreshPending = false;
 let autoUpdateNoticeDone = false;
-/** 从右键 / Ctrl+K 直达设置某个分区时，渲染完成后滚动到该节点。 */
+/** 从右键 / 命令中心直达设置某个分区时，渲染完成后滚动到该节点。 */
 let pendingBootSection: string | null = null;
 
 /**
@@ -1780,6 +1818,8 @@ function workspaceMeta(id: WorkspaceTab): WorkspaceMeta {
 
 function surfacePanel(id: WorkspaceTab): string {
   switch (id) {
+    case "overview":
+      return overviewPanel();
     case "background":
       return backgroundPanel();
     case "performance":
@@ -1799,6 +1839,9 @@ function renderSurface(): void {
   if (state.workspace === "launcher") {
     renderContent();
     return;
+  }
+  if (state.workspace === "overview" && !state.overviewLoading && !state.overviewLoaded) {
+    void loadOverview();
   }
   els.skeleton.hidden = true;
   els.contentBody.hidden = false;
@@ -1856,8 +1899,9 @@ function schedulePanelRefresh(): void {
 }
 
 function setWorkspace(id: WorkspaceTab): void {
-  if (id !== "launcher" && state.modulesLoaded && !moduleReady(id as ModuleId)) {
-    showToast(`${moduleStatus(id as ModuleId)?.name ?? "该功能"}插件未安装，请在设置 › 插件中安装`, "info");
+  const targetMeta = WORKSPACE_TABS.find((tab) => tab.id === id);
+  if (targetMeta?.moduleId && state.modulesLoaded && !moduleReady(targetMeta.moduleId)) {
+    showToast(`${moduleStatus(targetMeta.moduleId)?.name ?? "该功能"}插件未安装，请在设置 › 插件中安装`, "info");
     id = "launcher";
   }
   if (state.workspace === id) {
@@ -1872,6 +1916,7 @@ function setWorkspace(id: WorkspaceTab): void {
   closeCommandPalette();
   closeMenu();
   renderAll();
+  if (id === "overview") void loadOverview();
   if (id === "background") loadBackground();
   if (id === "performance") void loadPerformanceStatus();
   if (id === "optimize") {
@@ -2471,6 +2516,9 @@ async function ensurePinyin(): Promise<void> {
   ) {
     refreshBootPickerRegion(state.hotkeyAppSearch.trim() ? "hotkey" : "tray");
   }
+  if (state.commandOpen && state.commandMode === "center" && state.commandQuery.trim()) {
+    renderCommandResults();
+  }
   scheduleSearchWarm(120);
 }
 
@@ -2512,13 +2560,14 @@ function collectSearchResults(
   tokens: string[],
   phrase: string,
   fuzzy: boolean,
+  source: AppEntry[] = sortedVisibleApps(),
 ): AppEntry[] {
   const scored: { app: AppEntry; score: number; boost: number; order: number }[] = [];
   // 常用 / 最近使用只用来裁决「评分完全相同」的应用，不参与评分本身，
   // 避免热门但弱相关的应用被抬到强相关结果前面（跨档反转）。
   const usage = usageRank();
   const recent = recentRank();
-  sortedVisibleApps().forEach((app, order) => {
+  source.forEach((app, order) => {
     const index = searchIndex(app);
     const score = matchScore(index, tokens, phrase) ??
       (fuzzy ? fuzzyMatchScore(index, tokens, phrase) : null);
@@ -3391,6 +3440,30 @@ interface CommandAction {
   hint?: string;
 }
 
+interface PaletteCommand {
+  id: string;
+  group: "页面" | "设置" | "操作" | "当前应用";
+  label: string;
+  sub: string;
+  glyph: string;
+  keywords: string;
+  shortcut?: string;
+  quick?: boolean;
+  run: () => void;
+}
+
+interface CommandCenterEntry {
+  id: string;
+  group: string;
+  label: string;
+  sub: string;
+  glyph?: string;
+  shortcut?: string;
+  app?: AppEntry;
+  run: () => void;
+  alternate?: () => void;
+}
+
 /**
  * 创建快捷方式时使用的真实启动路径：优先可执行文件（.exe 等），
  * 否则使用应用的 shortcutPath，最后回退安装目录。
@@ -3431,31 +3504,481 @@ function commandActions(app: AppEntry): CommandAction[] {
   ];
 }
 
-function openCommandPalette(): void {
-  if (state.workspace !== "launcher" || state.settingsOpen) return;
-  const app = selectedApp() ?? launcherList()[0];
-  if (!app) {
-    showToast("先选中一个应用，再按 Ctrl + K", "info");
+/** 关闭命令面板；如果设置弹层打开，一并关闭，避免页面跳转被遮挡。 */
+function closeOverlaysForNavigation(): void {
+  closeCommandPalette();
+  if (state.settingsOpen) closeSettings();
+}
+
+function navigateFromCommand(workspace: WorkspaceTab): void {
+  closeOverlaysForNavigation();
+  setWorkspace(workspace);
+}
+
+function openSettingsFromCommand(tab?: SettingsTab): void {
+  closeCommandPalette();
+  if (!tab && state.settingsOpen) {
+    closeSettings();
     return;
   }
+  openSettings(tab);
+}
+
+function toggleLauncherViewFromCommand(): void {
+  const next: ViewMode = state.view === "grid" ? "list" : "grid";
+  state.view = next;
+  saveUiPrefs();
+  state.resetScroll = true;
+  renderAll();
+  showToast(next === "grid" ? "已切换为图标视图" : "已切换为列表视图", "info");
+}
+
+function cycleThemeFromCommand(): void {
+  const index = THEME_OPTIONS.findIndex((item) => item.id === state.settings.theme);
+  const next = THEME_OPTIONS[(index + 1) % THEME_OPTIONS.length] ?? THEME_OPTIONS[0];
+  patchSettings({ theme: next.id });
+  showToast(`已切换到 ${next.name}`, "info");
+}
+
+function cycleColorModeFromCommand(): void {
+  const modes: ColorMode[] = ["system", "light", "dark"];
+  const next = modes[(modes.indexOf(state.settings.colorMode) + 1) % modes.length];
+  patchSettings({ colorMode: next });
+  showToast(
+    next === "system" ? "已跟随系统明暗" : next === "light" ? "已切换为浅色模式" : "已切换为深色模式",
+    "info",
+  );
+}
+
+async function clearIconCacheFromCommand(): Promise<void> {
+  try {
+    await api.clearCache();
+    iconCache.clear();
+    iconRequested.clear();
+    iconQueue.length = 0;
+    showToast("图标缓存已清除，滚动时会按需重新提取", "success");
+    scheduleRender();
+  } catch (error) {
+    showToast(`清除缓存失败：${String(error)}`, "error");
+  }
+}
+
+async function openDataDirFromCommand(): Promise<void> {
+  try {
+    await api.openDataDir();
+  } catch (error) {
+    showToast(`无法打开数据目录：${String(error)}`, "error");
+  }
+}
+
+function refreshCurrentWorkspaceFromCommand(): void {
+  const workspace = state.workspace;
+  if (state.settingsOpen) {
+    openSettings(state.settingsTab);
+    return;
+  }
+  if (workspace === "overview") {
+    void loadOverview(true);
+    return;
+  }
+  if (workspace === "launcher") {
+    void runScan(true);
+    return;
+  }
+  if (workspace === "background") {
+    loadBackground();
+    return;
+  }
+  if (workspace === "performance") {
+    void loadPerformanceStatus();
+    return;
+  }
+  if (workspace === "optimize") {
+    void loadPerformanceOptimize();
+    void loadOptimizePower();
+    void loadOptimizeNetwork();
+    return;
+  }
+  if (workspace === "memory") {
+    void loadMemoryStatus(true);
+    return;
+  }
+  if (workspace === "cleanup") {
+    if (state.cleanupSection === "apps") void loadCleanupApps();
+    else if (state.cleanupSection === "junk") void loadCleanupScan();
+    else if (state.cleanupSection === "registry") void loadCleanupRegistry();
+    else if (state.cleanupSection === "shortcuts") void loadBrokenShortcuts();
+    else void loadCleanupHistory();
+  }
+}
+
+const SETTINGS_COMMAND_KEYWORDS: Record<SettingsTab, string> = {
+  appearance: "外观 theme 主题 风格 配色 强调色 圆角 模糊 密度 low power 低功耗",
+  wallpaper: "壁纸 wallpaper 图片 背景 铺放 模糊 明暗",
+  categories: "分类 category 归类 重命名 排序",
+  apps: "应用 apps 扫描 scan 隐藏 hidden 缓存 cache",
+  boot: "启动 boot 托盘 tray 快捷键 hotkey 热键 自启 autostart",
+  plugins: "插件 plugin 模块 module 安装 卸载",
+  about: "关于 about 更新 update 备份 backup 恢复 restore 诊断 diagnostics 重置 reset 数据目录 data",
+};
+
+/** 全局命令中心的静态命令表；按当前状态动态生成，保证未安装插件不出现入口。 */
+function paletteCommands(): PaletteCommand[] {
+  const commands: PaletteCommand[] = [];
+  const add = (
+    id: string,
+    group: PaletteCommand["group"],
+    label: string,
+    sub: string,
+    glyph: string,
+    keywords: string,
+    run: () => void,
+    options: { shortcut?: string; quick?: boolean } = {},
+  ) => {
+    commands.push({ id, group, label, sub, glyph, keywords, run, ...options });
+  };
+
+  for (const tab of WORKSPACE_TABS) {
+    if (tab.moduleId && !moduleReady(tab.moduleId)) continue;
+    add(
+      `nav-${tab.id}`,
+      "页面",
+      `打开${tab.label}`,
+      tab.title,
+      tab.glyph,
+      `${tab.id} ${tab.title} ${tab.description} 页面 功能 切换`,
+      () => navigateFromCommand(tab.id),
+      { quick: true },
+    );
+  }
+  for (const tab of SETTINGS_TABS) {
+    add(
+      `settings-${tab.id}`,
+      "设置",
+      `设置：${tab.label}`,
+      `打开设置 › ${tab.label}`,
+      tab.glyph,
+      `设置 settings ${tab.label} ${SETTINGS_COMMAND_KEYWORDS[tab.id]}`,
+      () => openSettingsFromCommand(tab.id),
+      { quick: tab.id === "plugins" || tab.id === "about" },
+    );
+  }
+  add("action-scan", "操作", "重新扫描应用", "扫描开始菜单、桌面、注册表与 Store 应用", "refresh", "扫描 scan 刷新 应用索引 重新扫描", () => {
+    if (state.settingsOpen) closeSettings();
+    void runScan(true);
+  }, { shortcut: "Ctrl R", quick: true });
+  add("action-refresh", "操作", "刷新当前页面", "重新读取当前管页的数据", "refresh", "刷新 refresh 重载 reload 当前页面", refreshCurrentWorkspaceFromCommand);
+  add("action-command", "操作", "打开命令中心", "搜索应用、跳转页面与执行快捷操作", "sparkle", "命令 command 中心 palette 搜索 ctrl k", () => {
+    closeCommandPalette();
+    openCommandCenter();
+  }, { shortcut: "Ctrl K", quick: true });
+  add("action-search", "操作", "聚焦启动台搜索", "按名称、拼音、发布者与路径搜索应用", "search", "搜索 search 查找 启动台 ctrl f", () => {
+    closeOverlaysForNavigation();
+    setWorkspace("launcher");
+    window.requestAnimationFrame(() => {
+      els.search.focus({ preventScroll: true });
+      els.search.select();
+    });
+  }, { shortcut: "Ctrl F" });
+  add("action-view", "操作", "切换应用视图", state.view === "grid" ? "当前图标视图，切换为列表" : "当前列表视图，切换为图标", "list", "视图 view 网格 grid 列表 list 图标", () => {
+    if (state.settingsOpen) closeSettings();
+    if (state.workspace !== "launcher") setWorkspace("launcher");
+    toggleLauncherViewFromCommand();
+  });
+  add("action-sort", "操作", "切换应用排序", "在名称 / 最近使用 / 常用优先之间切换", "sort", "排序 sort 名称 最近 常用", () => {
+    if (state.settingsOpen) closeSettings();
+    if (state.workspace !== "launcher") setWorkspace("launcher");
+    cycleSort();
+    saveUiPrefs();
+  });
+  add("action-theme", "操作", "切换界面风格", `下一套外观风格（当前 ${THEME_OPTIONS.find((item) => item.id === state.settings.theme)?.name ?? "Win11"}）`, "layers", "主题 theme 风格 外观 win11 miuix macos mono custom", cycleThemeFromCommand);
+  add("action-color-mode", "操作", "切换明暗模式", "跟随系统 / 浅色 / 深色", "sun", "明暗 深色 dark 浅色 light 系统 system 主题", cycleColorModeFromCommand);
+  add("action-update", "操作", "检查更新", "检查是否有新版本", "refresh", "更新 update 升级 检查版本", () => {
+    closeCommandPalette();
+    void checkForUpdates();
+  }, { quick: true });
+  add("action-diag", "操作", "导出诊断包", "在桌面生成脱敏诊断文本", "doc", "诊断 diagnostic 反馈 报告 导出", () => {
+    closeCommandPalette();
+    void exportDiagnosticsBundle();
+  });
+  add("action-cache", "操作", "清除图标缓存", "下次显示时重新提取应用图标", "trash", "缓存 cache 图标 icon 清理", () => {
+    closeCommandPalette();
+    void clearIconCacheFromCommand();
+  });
+  add("action-data", "操作", "打开数据目录", "打开启点保存设置与壁纸的本地目录", "folder", "数据 data 目录 文件夹 设置", () => {
+    closeCommandPalette();
+    void openDataDirFromCommand();
+  });
+  add("action-settings", "操作", "打开设置", "外观、壁纸、分类、应用、启动、插件与关于", "settings", "设置 settings 配置 选项", () => {
+    openSettingsFromCommand();
+  }, { shortcut: "Ctrl ,", quick: true });
+  add("action-backup", "操作", "打开备份与恢复", "导出或从备份文件恢复设置", "doc", "备份 backup 恢复 restore 导入 导出 设置", () => {
+    openSettingsFromCommand("about");
+  });
+  if (moduleReady("boot")) {
+    add("action-boot", "操作", "打开快捷键与托盘设置", "配置全局快捷键、托盘快捷启动与开机自启", "power", "快捷键 hotkey 托盘 tray 开机 自启 autostart", () => {
+      openSettingsFromCommand("boot");
+    });
+  }
+  return commands;
+}
+
+function searchAppsForCommand(query: string, limit = 8): AppEntry[] {
+  const tokens = normalizeText(query).split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+  const phrase = normalizeText(query);
+  const list = sortedVisibleApps();
+  const strict = collectSearchResults(tokens, phrase, false, list);
+  const results = strict.length > 0 ? strict : collectSearchResults(tokens, phrase, true, list);
+  return results.slice(0, limit);
+}
+
+function paletteCommandMatches(command: PaletteCommand, tokens: string[], phrase: string): number {
+  const haystack = normalizeText(
+    `${command.label} ${command.sub} ${command.group} ${command.keywords}`,
+  );
+  if (!tokens.every((token) => haystack.includes(token))) return 0;
+  const label = normalizeText(command.label);
+  if (label === phrase) return 120;
+  if (label.startsWith(phrase)) return 90;
+  if (label.includes(phrase)) return 70;
+  if (normalizeText(command.sub).includes(phrase)) return 50;
+  return 25;
+}
+
+/** 命令中心当前上下文的条目列表：输入为空时提供快速入口，输入后同时搜索应用与命令。 */
+function commandCenterEntries(): CommandCenterEntry[] {
+  const query = state.commandQuery.trim();
+  const entries: CommandCenterEntry[] = [];
+  const sync = () => {
+    if (!state.modulesLoaded) void loadModules();
+  };
+  sync();
+  if (!query) {
+    const selected = state.workspace === "launcher" ? selectedApp() : undefined;
+    if (selected) {
+      entries.push({
+        id: `actions-${selected.id}`,
+        group: "当前应用",
+        label: `应用操作：${selected.name}`,
+        sub: "打开、管理员运行、快捷键、创建快捷方式、卸载等",
+        glyph: "more",
+        app: selected,
+        run: () => openAppActions(selected),
+      });
+    }
+    const recent = recentApps().slice(0, 5);
+    for (const app of recent) {
+      entries.push({
+        id: `recent-${app.id}`,
+        group: "最近使用",
+        label: app.name,
+        sub: `${app.publisher ?? "未知发布者"} · 按 Enter 启动`,
+        app,
+        run: () => launchFromCommand(app),
+        alternate: () => openAppActions(app),
+      });
+    }
+    const commands = paletteCommands().filter((command) => command.quick);
+    for (const command of commands) {
+      entries.push({
+        id: command.id,
+        group: command.group,
+        label: command.label,
+        sub: command.sub,
+        glyph: command.glyph,
+        shortcut: command.shortcut,
+        run: command.run,
+      });
+    }
+    return entries;
+  }
+
+  const tokens = normalizeText(query).split(/\s+/).filter(Boolean);
+  const phrase = normalizeText(query);
+  const apps = searchAppsForCommand(query, 8);
+  for (const app of apps) {
+    entries.push({
+      id: `app-${app.id}`,
+      group: "应用",
+      label: app.name,
+      sub: [app.publisher, categoryById(effectiveCategory(app))?.name].filter(Boolean).join(" · ") || "应用",
+      app,
+      run: () => launchFromCommand(app),
+      alternate: () => openAppActions(app),
+    });
+  }
+  const commands = paletteCommands()
+    .map((command, order) => ({ command, order, score: paletteCommandMatches(command, tokens, phrase) }))
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .slice(0, 10);
+  for (const { command } of commands) {
+    entries.push({
+      id: command.id,
+      group: command.group === "当前应用" ? "操作" : command.group,
+      label: command.label,
+      sub: command.sub,
+      glyph: command.glyph,
+      shortcut: command.shortcut,
+      run: command.run,
+    });
+  }
+  return entries;
+}
+
+function openCommandCenter(): void {
+  if (state.commandOpen && state.commandMode === "center") {
+    closeCommandPalette();
+    return;
+  }
+  state.commandAppId = null;
+  state.commandMode = "center";
+  state.commandQuery = "";
+  state.commandIndex = 0;
+  state.commandOpen = true;
+  closeMenu();
+  renderCommandPalette();
+  void ensurePinyin().then(() => {
+    if (state.commandOpen && state.commandMode === "center" && state.commandQuery.trim()) {
+      renderCommandResults();
+    }
+  });
+  window.requestAnimationFrame(() => {
+    const input = els.commandLayer.querySelector<HTMLInputElement>("[data-command-input]");
+    input?.focus({ preventScroll: true });
+    input?.select();
+  });
+}
+
+function openAppActions(app: AppEntry): void {
   const actions = commandActions(app);
   const firstEnabled = actions.findIndex((action) => !action.disabled);
   state.selectedId = app.id;
   state.commandAppId = app.id;
   state.commandMode = "actions";
   state.shortcutForm = null;
+  state.commandQuery = "";
   state.commandIndex = firstEnabled >= 0 ? firstEnabled : 0;
   state.commandOpen = true;
   closeMenu();
   renderCommandPalette();
   syncSelectionDom();
-  els.commandLayer.querySelector<HTMLElement>(".command-palette")?.focus({ preventScroll: true });
+  window.requestAnimationFrame(() => {
+    els.commandLayer.querySelector<HTMLElement>(".command-palette")?.focus({ preventScroll: true });
+  });
+}
+
+function launchFromCommand(app: AppEntry): void {
+  closeOverlaysForNavigation();
+  void launchApp(app);
+}
+
+function renderCommandResults(): void {
+  const region = els.commandLayer.querySelector<HTMLElement>(".command-results");
+  if (!region) return;
+  const entries = commandCenterEntries();
+  if (entries.length === 0) {
+    state.commandIndex = 0;
+    region.innerHTML = `<div class="command-empty">${icon("search")}<strong>没有找到匹配项</strong><span>试试应用名称、拼音首字母，或输入「设置」「扫描」「内存」等关键词</span></div>`;
+  } else {
+    state.commandIndex = Math.min(Math.max(0, state.commandIndex), entries.length - 1);
+    let lastGroup = "";
+    const rows: string[] = [];
+    entries.forEach((entry, index) => {
+      if (entry.group !== lastGroup) {
+        lastGroup = entry.group;
+        rows.push(`<div class="command-group-label">${escapeHtml(entry.group)}</div>`);
+      }
+      const active = index === state.commandIndex;
+      const iconMarkup = entry.app
+        ? `<span class="command-icon"${iconHostAttr(entry.app)}>${renderIconMarkup(entry.app)}</span>`
+        : `<span class="command-glyph">${icon(entry.glyph ?? "sparkle")}</span>`;
+      rows.push(`<button class="command-item command-center-item${active ? " is-active" : ""}" role="option" aria-selected="${active}" data-command-center-index="${index}" data-focus-key="command-${index}">
+        ${iconMarkup}
+        <span class="command-item-copy"><strong>${escapeHtml(entry.label)}</strong><small>${escapeHtml(entry.sub)}</small></span>
+        ${entry.shortcut ? `<kbd class="command-item-key">${escapeHtml(entry.shortcut)}</kbd>` : entry.app ? `<span class="command-item-hint">${icon("arrow-up-right")}</span>` : ""}
+      </button>`);
+    });
+    region.innerHTML = rows.join("");
+  }
+  observeIconHosts(region);
+  const active = region.querySelector<HTMLElement>(".command-center-item.is-active");
+  active?.scrollIntoView({ block: "nearest" });
+  const selected = entries[state.commandIndex];
+  const hint = els.commandLayer.querySelector<HTMLElement>("[data-command-hint]");
+  if (hint) {
+    hint.innerHTML = selected?.app
+      ? `<span>${icon("info")}Enter 启动应用</span><span><kbd>Ctrl</kbd><kbd>Enter</kbd> 应用操作</span>`
+      : `<span>${icon("info")}Enter 执行</span><span>输入名称、拼音或功能关键词搜索</span>`;
+  }
+}
+
+function renderCommandCenter(): void {
+  const query = state.commandQuery;
+  els.commandLayer.innerHTML = `<div class="command-palette command-center" role="dialog" aria-modal="true" aria-label="命令中心" tabindex="-1">
+    <div class="command-search">
+      <span class="command-search-icon">${icon("search")}</span>
+      <input type="text" data-command-input value="${escapeHtml(
+        query,
+      )}" placeholder="搜索应用、页面或操作…" spellcheck="false" autocomplete="off" aria-label="搜索应用、页面或操作" />
+      <button class="command-search-clear" data-command-clear aria-label="清除搜索"${
+        query ? "" : " hidden"
+      }>${icon("close")}</button>
+      <kbd class="command-esc">Esc</kbd>
+    </div>
+    <div class="command-results" role="listbox" aria-label="命令结果"></div>
+    <div class="command-foot command-center-foot" data-command-hint></div>
+  </div>`;
+  els.commandLayer.hidden = false;
+  renderCommandResults();
+  const input = els.commandLayer.querySelector<HTMLInputElement>("[data-command-input]");
+  if (input) {
+    input.addEventListener("input", () => {
+      state.commandQuery = input.value;
+      state.commandIndex = 0;
+      if (input.value.trim()) void ensurePinyin();
+      const clear = els.commandLayer.querySelector<HTMLElement>("[data-command-clear]");
+      if (clear) clear.hidden = input.value.length === 0;
+      renderCommandResults();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        event.stopPropagation();
+        moveCommandCursor(event.key === "ArrowDown" ? 1 : -1);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.ctrlKey || event.metaKey) {
+          const entry = commandCenterEntries()[state.commandIndex];
+          if (entry?.app) openAppActions(entry.app);
+          else executeCommandCenterIndex();
+        } else {
+          executeCommandCenterIndex();
+        }
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeCommandPalette();
+      }
+    });
+  }
+  window.requestAnimationFrame(() => {
+    input?.focus({ preventScroll: true });
+    const length = input?.value.length ?? 0;
+    input?.setSelectionRange(length, length);
+  });
 }
 
 function renderCommandPalette(): void {
   if (!state.commandOpen) {
     els.commandLayer.hidden = true;
     els.commandLayer.innerHTML = "";
+    return;
+  }
+  if (state.commandMode === "center") {
+    renderCommandCenter();
     return;
   }
   const app = state.commandAppId ? appMap().get(state.commandAppId) : undefined;
@@ -3470,7 +3993,7 @@ function renderCommandPalette(): void {
   const actions = commandActions(app);
   state.commandIndex = Math.min(Math.max(0, state.commandIndex), actions.length - 1);
   const hint = actions[state.commandIndex]?.hint;
-  els.commandLayer.innerHTML = `<div class="command-palette" role="dialog" aria-label="应用命令" tabindex="-1">
+  els.commandLayer.innerHTML = `<div class="command-palette" role="dialog" aria-modal="true" aria-label="应用命令" tabindex="-1">
     <div class="command-head">
       <span class="command-icon"${iconHostAttr(app)}>${renderIconMarkup(app)}</span>
       <div class="command-meta">
@@ -3509,7 +4032,7 @@ function renderShortcutForm(app: AppEntry): void {
     { id: "startMenu", label: "开始菜单" },
     { id: "sameFolder", label: "与程序同目录" },
   ];
-  els.commandLayer.innerHTML = `<div class="command-palette command-form" role="dialog" aria-label="创建快捷方式" tabindex="-1">
+  els.commandLayer.innerHTML = `<div class="command-palette command-form" role="dialog" aria-modal="true" aria-label="创建快捷方式" tabindex="-1">
     <div class="command-head">
       <span class="command-icon"${iconHostAttr(app)}>${renderIconMarkup(app)}</span>
       <div class="command-meta">
@@ -3587,13 +4110,35 @@ function closeCommandPalette(): void {
   state.commandOpen = false;
   state.commandAppId = null;
   state.commandIndex = 0;
-  state.commandMode = "actions";
+  state.commandMode = "center";
+  state.commandQuery = "";
   state.shortcutForm = null;
   els.commandLayer.hidden = true;
   els.commandLayer.innerHTML = "";
 }
 
 function moveCommandCursor(delta: number): void {
+  if (state.commandMode === "center") {
+    const entries = commandCenterEntries();
+    if (entries.length === 0) return;
+    state.commandIndex = (state.commandIndex + delta + entries.length) % entries.length;
+    const nodes = els.commandLayer.querySelectorAll<HTMLElement>(".command-center-item");
+    nodes.forEach((node, index) => {
+      const active = index === state.commandIndex;
+      node.classList.toggle("is-active", active);
+      node.setAttribute("aria-selected", String(active));
+    });
+    const active = nodes[state.commandIndex];
+    active?.scrollIntoView({ block: "nearest" });
+    const entry = entries[state.commandIndex];
+    const hint = els.commandLayer.querySelector<HTMLElement>("[data-command-hint]");
+    if (hint) {
+      hint.innerHTML = entry?.app
+        ? `<span>${icon("info")}Enter 启动应用</span><span><kbd>Ctrl</kbd><kbd>Enter</kbd> 应用操作</span>`
+        : `<span>${icon("info")}Enter 执行</span><span>输入名称、拼音或功能关键词搜索</span>`;
+    }
+    return;
+  }
   const app = state.commandAppId ? appMap().get(state.commandAppId) : undefined;
   if (!app) return;
   const actions = commandActions(app);
@@ -3607,6 +4152,13 @@ function moveCommandCursor(delta: number): void {
   els.commandLayer.querySelectorAll<HTMLElement>(".command-item").forEach((node, index) => {
     node.classList.toggle("is-active", index === next);
   });
+}
+
+function executeCommandCenterIndex(): void {
+  const entries = commandCenterEntries();
+  const entry = entries[state.commandIndex];
+  if (!entry) return;
+  entry.run();
 }
 
 function executeCommandAction(id: CommandActionId): void {
@@ -3904,6 +4456,7 @@ async function loadModules(): Promise<void> {
     state.modules = await api.modules();
     state.modulesLoaded = true;
     state.modulesError = null;
+    if (state.workspace === "overview") void loadOverview(true);
   } catch (error) {
     state.modulesError = String(error);
   } finally {
@@ -3921,6 +4474,7 @@ async function installModule(id: ModuleId): Promise<void> {
     state.modules = await api.installModule(id);
     state.modulesLoaded = true;
     state.modulesError = null;
+    state.overviewLoaded = false;
     const name = moduleStatus(id)?.name ?? "插件";
     showToast(
       id === "boot" ? `${name}已安装，可在设置 › 启动中配置` : `${name}已安装，已加入顶部标签`,
@@ -3957,6 +4511,7 @@ async function uninstallModule(id: ModuleId): Promise<void> {
     const name = moduleStatus(id)?.name ?? "插件";
     state.modules = await api.uninstallModule(id);
     state.modulesLoaded = true;
+    state.overviewLoaded = false;
     showToast(`${name}已卸载`, "success");
     if (id === "background") {
       state.startupItems = [];
@@ -4053,6 +4608,7 @@ async function updateModule(id: ModuleId): Promise<void> {
     state.modules = await api.updateModule(id);
     state.modulesLoaded = true;
     state.modulesError = null;
+    state.overviewLoaded = false;
     showToast("插件已更新", "success");
     reloadModuleRuntime(id);
   } catch (error) {
@@ -4078,6 +4634,7 @@ async function reinstallModule(id: ModuleId): Promise<void> {
     state.modules = await api.installModule(id);
     state.modulesLoaded = true;
     state.modulesError = null;
+    state.overviewLoaded = false;
     showToast("插件已重新安装", "success");
     reloadModuleRuntime(id);
   } catch (error) {
@@ -4943,6 +5500,411 @@ function scanPanel(): string {
     </div>`;
 }
 
+/* ── overview ─────────────────────────────────────────────────── */
+
+async function loadOverview(force = false): Promise<void> {
+  if (state.overviewLoading) return;
+  if (!force && state.overviewLoaded && state.overviewAt && Date.now() - state.overviewAt < 30_000) {
+    return;
+  }
+  state.overviewLoading = true;
+  state.overviewError = null;
+  schedulePanelRefresh();
+  const errors: string[] = [];
+  const tasks: Promise<void>[] = [];
+  if (moduleReady("performance") && (force || !state.perfSystem)) {
+    tasks.push(
+      api
+        .performanceSystemInfo()
+        .then((info) => {
+          state.perfSystem = info;
+          state.perfSystemAt = Date.now();
+          state.perfSystemError = null;
+        })
+        .catch((error) => {
+          state.perfSystemError = String(error);
+          errors.push(`系统体检：${String(error)}`);
+        }),
+    );
+  }
+  if (moduleReady("memory")) {
+    tasks.push(
+      api
+        .memoryStatus()
+        .then((status) => {
+          setMemoryStatus(status);
+          state.memoryError = null;
+        })
+        .catch((error) => {
+          state.memoryError = String(error);
+          errors.push(`内存状态：${String(error)}`);
+        }),
+    );
+  }
+  if (moduleReady("background")) {
+    if (force || state.startupItems.length === 0) {
+      tasks.push(
+        api
+          .listStartup(false)
+          .then((scan) => {
+            state.startupItems = scan.items;
+            state.startupAdvancedOk = scan.advancedOk;
+            state.startupError = null;
+          })
+          .catch((error) => {
+            state.startupError = String(error);
+            errors.push(`启动项：${String(error)}`);
+          }),
+      );
+    }
+    if (force || state.processes.length === 0) {
+      tasks.push(
+        api
+          .listProcesses()
+          .then((items) => {
+            state.processes = items;
+            state.processesError = null;
+          })
+          .catch((error) => {
+            state.processesError = String(error);
+            errors.push(`进程：${String(error)}`);
+          }),
+      );
+    }
+  }
+  if (moduleReady("cleanup") && (force || state.cleanupHistory === null)) {
+    tasks.push(
+      api
+        .cleanupHistory()
+        .then((history) => {
+          state.cleanupHistory = history;
+          state.cleanupHistoryError = null;
+        })
+        .catch((error) => {
+          state.cleanupHistoryError = String(error);
+          errors.push(`卸载记录：${String(error)}`);
+        }),
+    );
+  }
+  await Promise.all(tasks);
+  state.overviewError = errors.length > 0 ? errors.join("；") : null;
+  state.overviewAt = Date.now();
+  state.overviewLoaded = true;
+  state.overviewLoading = false;
+  schedulePanelRefresh();
+}
+
+function overviewCard(title: string, glyph: string, body: string, action = ""): string {
+  return `<section class="overview-card">
+    <div class="overview-card-head">
+      <div class="overview-card-title">${icon(glyph)}<span>${escapeHtml(title)}</span></div>
+      ${action}
+    </div>
+    ${body}
+  </section>`;
+}
+
+function overviewLauncherCard(): string {
+  const visible = visibleApps();
+  const pinned = pinnedApps().length;
+  const recent = recentApps();
+  const scanText = state.scanning
+    ? "正在扫描本机应用"
+    : state.scannedAt
+      ? `上次扫描 ${relativeTime(state.scannedAt)}`
+      : "尚未扫描";
+  return overviewCard(
+    "应用启动台",
+    "grid",
+    `<div class="overview-stat-row">
+      <div class="overview-stat"><strong>${visible.length}</strong><span>个应用</span></div>
+      <div class="overview-stat"><strong>${pinned}</strong><span>常用固定</span></div>
+      <div class="overview-stat"><strong>${recent.length}</strong><span>最近使用</span></div>
+    </div>
+    <p class="overview-note">${escapeHtml(scanText)}${
+      visible.length > 0
+        ? ` · 已归入 ${new Set(visible.map((app) => effectiveCategory(app))).size} 个分类`
+        : ""
+    }</p>
+    <div class="overview-card-foot">
+      <button class="ghost-btn" data-surface="launcher">${icon("grid")}打开启动台</button>
+      <button class="ghost-btn" data-settings-action="rescan"${state.scanning ? " disabled" : ""}>${icon(
+        "refresh",
+      )}重新扫描</button>
+    </div>`,
+    `<span class="overview-badge">${state.settings.autoRefreshHours === 0 ? "手动刷新" : `每 ${state.settings.autoRefreshHours} 小时刷新`}</span>`,
+  );
+}
+
+function overviewHealthCard(): string {
+  const info = state.perfSystem;
+  if (!info) {
+    if (state.perfSystemError) {
+      return overviewCard(
+        "系统体检",
+        "monitor",
+        `<div class="overview-error">${icon("info")}<span>${escapeHtml(state.perfSystemError)}</span></div>
+        <div class="overview-card-foot"><button class="ghost-btn" data-settings-action="overview-refresh">${icon("refresh")}重试</button></div>`,
+        `<button class="overview-link" data-surface="performance">打开体检 →</button>`,
+      );
+    }
+    return overviewCard(
+      "系统体检",
+      "monitor",
+      `<div class="overview-loading"><span class="inline-spinner"></span><span>正在读取系统状态…</span></div>`,
+      `<button class="overview-link" data-surface="performance">打开体检 →</button>`,
+    );
+  }
+  const score = Math.min(100, Math.max(0, Math.round(info.score)));
+  const tone = score >= 90 ? "is-good" : score >= 65 ? "" : "is-bad";
+  const topIssues = info.issues.filter((issue) => issue.severity !== "ok").slice(0, 2);
+  const issueHtml =
+    topIssues.length > 0
+      ? topIssues
+          .map(
+            (issue) =>
+              `<div class="overview-issue is-${escapeHtml(issue.severity)}"><span></span>${escapeHtml(
+                issue.title,
+              )}</div>`,
+          )
+          .join("")
+      : `<div class="overview-ok">${icon("check")}各项状态正常</div>`;
+  const memoryPercent = info.memory.totalBytes
+    ? Math.round((info.memory.usedBytes / info.memory.totalBytes) * 100)
+    : 0;
+  return overviewCard(
+    "系统体检",
+    "monitor",
+    `<div class="overview-health-main">
+      <div class="overview-score${tone}" style="--score:${score}%"><strong>${score}</strong><span>分</span></div>
+      <div class="overview-health-copy">
+        <strong>${escapeHtml(info.scoreLabel)}</strong>
+        <span>CPU ${Math.round(info.cpu.usagePercent)}% · 内存 ${memoryPercent}% · 自启动 ${info.startupEnabled}/${info.startupTotal}</span>
+      </div>
+    </div>
+    <div class="overview-issues">${issueHtml}</div>
+    <div class="overview-card-foot">
+      <button class="ghost-btn" data-surface="performance">${icon("monitor")}查看完整体检</button>
+    </div>`,
+    state.overviewLoading ? '<span class="overview-badge">刷新中</span>' : "",
+  );
+}
+
+function overviewMemoryCard(): string {
+  const status = state.memoryStatus;
+  if (!status) {
+    return overviewCard(
+      "内存状态",
+      "cpu",
+      state.memoryError
+        ? `<div class="overview-error">${icon("info")}<span>${escapeHtml(state.memoryError)}</span></div>`
+        : `<div class="overview-loading"><span class="inline-spinner"></span><span>正在读取内存状态…</span></div>`,
+      `<button class="overview-link" data-surface="memory">打开内存管理 →</button>`,
+    );
+  }
+  const used = Math.min(100, Math.max(0, Math.round(status.systemUsedPercent)));
+  const pressure = memoryPressureLabel(status.pressureLevel);
+  const tone =
+    status.pressureLevel === "critical"
+      ? "is-bad"
+      : status.pressureLevel === "strained"
+        ? "is-warn"
+        : status.pressureLevel === "balanced"
+          ? ""
+          : "is-good";
+  return overviewCard(
+    "内存状态",
+    "cpu",
+    `<div class="overview-meter-head"><strong>${used}%</strong><span class="overview-pressure ${tone}">压力${escapeHtml(
+      pressure,
+    )} · 指数 ${status.pressureScore}</span></div>
+    <div class="overview-meter"><span style="width:${used}%"></span></div>
+    <div class="overview-meta-grid">
+      <div><span>可用</span><strong>${formatBytes(status.systemAvailBytes)}</strong></div>
+      <div><span>总计</span><strong>${formatBytes(status.systemTotalBytes)}</strong></div>
+      <div><span>今日释放</span><strong>${formatBytes(status.todayReleasedBytes)}</strong></div>
+    </div>
+    <div class="overview-card-foot">
+      <button class="ghost-btn" data-surface="memory">${icon("cpu")}打开内存管理</button>
+    </div>`,
+    `<span class="overview-badge">${status.mode === "auto" ? "自动" : status.mode === "custom" ? "自定义" : "手动"}${
+      status.fullscreenPaused ? " · 全屏暂停" : ""
+    }</span>`,
+  );
+}
+
+function overviewBackgroundCard(): string {
+  const items = state.startupItems;
+  const enabled = items.filter((item) => item.enabled).length;
+  const suggested = items.filter(
+    (item) => item.enabled && item.editable && item.recommendation === "disable",
+  ).length;
+  const groups = buildProcessGroups(state.processes).length;
+  const loading = (state.startupLoading || state.processesLoading) && items.length === 0 && state.processes.length === 0;
+  const body = loading
+    ? `<div class="overview-loading"><span class="inline-spinner"></span><span>正在读取启动项与进程…</span></div>`
+    : state.startupError && state.processesError
+      ? `<div class="overview-error">${icon("info")}<span>${escapeHtml(state.startupError)}</span></div>`
+      : `<div class="overview-stat-row">
+          <div class="overview-stat"><strong>${enabled}<small>/${items.length}</small></strong><span>已启用自启动</span></div>
+          <div class="overview-stat"><strong>${suggested}</strong><span>建议关闭</span></div>
+          <div class="overview-stat"><strong>${groups}</strong><span>运行进程组</span></div>
+        </div>
+        <p class="overview-note">${
+          suggested > 0
+            ? `有 ${suggested} 个可编辑启动项标记为建议关闭，可到后台管理一键处理。`
+            : "启动项与进程状态正常，可按需到后台管理调整。"
+        }</p>`;
+  return overviewCard(
+    "启动与后台",
+    "shield",
+    `${body}
+    <div class="overview-card-foot">
+      <button class="ghost-btn" data-surface="background">${icon("shield")}打开后台管理</button>
+    </div>`,
+    state.overviewLoading ? '<span class="overview-badge">刷新中</span>' : "",
+  );
+}
+
+function overviewCleanupCard(): string {
+  const history = state.cleanupHistory ?? [];
+  const last = history[0];
+  const cleanCount = history.filter((record) => record.ok).length;
+  const freed = history.reduce((sum, record) => sum + (record.ok ? record.freedBytes : 0), 0);
+  return overviewCard(
+    "应用管理",
+    "trash",
+    `<div class="overview-stat-row">
+      <div class="overview-stat"><strong>${history.length}</strong><span>卸载记录</span></div>
+      <div class="overview-stat"><strong>${cleanCount}</strong><span>成功卸载</span></div>
+      <div class="overview-stat"><strong>${formatBytes(freed)}</strong><span>累计清理</span></div>
+    </div>
+    <p class="overview-note">${
+      last
+        ? `最近：${escapeHtml(last.appName)} · ${relativeTime(last.at)}${last.ok ? "" : " · 未完成"}`
+        : "管理已安装应用、残留清理、注册表残留与失效快捷方式。"
+    }</p>
+    <div class="overview-card-foot">
+      <button class="ghost-btn" data-surface="cleanup">${icon("trash")}打开应用管理</button>
+    </div>`,
+    `<span class="overview-badge">v${escapeHtml(moduleStatus("cleanup")?.version ?? "")}</span>`,
+  );
+}
+
+function overviewOptimizeCard(): string {
+  return overviewCard(
+    "系统优化",
+    "zap",
+    `<div class="overview-feature-list">
+      <span>${icon("shield")}51 项可撤销系统策略</span>
+      <span>${icon("trash")}27 处临时文件清理</span>
+      <span>${icon("globe")}公共 DNS 切换与网络诊断</span>
+      <span>${icon("power")}电源计划与深层内存清理</span>
+    </div>
+    <div class="overview-card-foot">
+      <button class="ghost-btn" data-surface="optimize">${icon("zap")}打开系统优化</button>
+    </div>`,
+    `<span class="overview-badge">v${escapeHtml(moduleStatus("optimize")?.version ?? "")}</span>`,
+  );
+}
+
+function overviewPanel(): string {
+  const installed = state.modules.filter((module) => module.installed).map((module) => module.id);
+  const missing = state.modules.filter((module) => !module.installed);
+  const recent = recentApps().slice(0, 6);
+  const hasAnyModule = installed.some((id) => id !== "boot");
+  const moduleCards: string[] = [];
+  if (installed.includes("performance")) moduleCards.push(overviewHealthCard());
+  if (installed.includes("memory")) moduleCards.push(overviewMemoryCard());
+  if (installed.includes("background")) moduleCards.push(overviewBackgroundCard());
+  if (installed.includes("cleanup")) moduleCards.push(overviewCleanupCard());
+  if (installed.includes("optimize")) moduleCards.push(overviewOptimizeCard());
+  const recentHtml =
+    recent.length > 0
+      ? `<div class="overview-recent-grid">${recent
+          .map(
+            (app) =>
+              `<button class="overview-recent-item" data-app-id="${escapeHtml(app.id)}" title="启动 ${escapeHtml(
+                app.name,
+              )}">
+                <span class="overview-recent-icon"${iconHostAttr(app)}>${renderIconMarkup(app)}</span>
+                <span class="overview-recent-name">${escapeHtml(app.name)}</span>
+              </button>`,
+          )
+          .join("")}</div>`
+      : `<div class="overview-empty-note">${icon("clock")}<span>启动过的应用会出现在这里，方便快速再次打开。</span></div>`;
+  const bootLink = installed.includes("boot")
+    ? `<button class="ghost-btn" data-settings-action="overview-settings" data-value="boot">${icon(
+        "power",
+      )}快捷键与托盘</button>`
+    : "";
+  return `<div class="overview-panel">
+    <section class="overview-hero">
+      <div class="overview-hero-copy">
+        <span class="overview-eyebrow">${icon("sparkle")}启点总览</span>
+        <h2>把常用应用与系统状态放在一个页面</h2>
+        <p>已索引 ${visibleApps().length} 个应用 · ${
+          state.overviewAt ? `状态更新于 ${relativeTime(state.overviewAt)}` : "状态按需读取"
+        } · 所有数据只保存在本机</p>
+      </div>
+      <div class="overview-hero-actions">
+        <button class="primary-btn" data-settings-action="overview-command">${icon("sparkle")}命令中心 <kbd>Ctrl K</kbd></button>
+        <button class="ghost-btn" data-settings-action="overview-refresh"${
+          state.overviewLoading ? " disabled" : ""
+        }>${state.overviewLoading ? '<span class="inline-spinner"></span>' : icon("refresh")}刷新</button>
+      </div>
+    </section>
+    ${
+      state.overviewError
+        ? `<div class="overview-error overview-error-banner">${icon("info")}<span>部分状态读取失败：${escapeHtml(
+            state.overviewError,
+          )}</span></div>`
+        : ""
+    }
+    <div class="overview-grid">
+      ${overviewLauncherCard()}
+      ${moduleCards.join("")}
+    </div>
+    ${
+      !hasAnyModule && state.modulesLoaded
+        ? `<section class="overview-card overview-extend-card">
+            <div class="overview-card-title">${icon("box")}<span>扩展工具箱</span></div>
+            <p class="overview-note">系统体检、系统优化、内存管理、后台管理与应用管理均为内置插件，安装后出现在顶部标签；不联网下载、不常驻后台。</p>
+            <div class="overview-module-chips">${missing
+              .map((module) => `<span class="overview-module-chip">${escapeHtml(module.name)}</span>`)
+              .join("")}</div>
+            <div class="overview-card-foot">
+              <button class="primary-btn" data-settings-action="overview-settings" data-value="plugins">前往插件安装</button>
+            </div>
+          </section>`
+        : ""
+    }
+    <section class="overview-card overview-recent-card">
+      <div class="overview-card-head">
+        <div class="overview-card-title">${icon("clock")}<span>最近使用</span></div>
+        <button class="overview-link" data-settings-action="overview-recent">查看全部 →</button>
+      </div>
+      ${recentHtml}
+    </section>
+    <div class="overview-shortcuts">
+      <button class="ghost-btn" data-settings-action="overview-settings" data-value="appearance">${icon(
+        "settings",
+      )}设置</button>
+      <button class="ghost-btn" data-settings-action="overview-settings" data-value="about">${icon(
+        "info",
+      )}更新与备份</button>
+      ${bootLink}
+      ${
+        missing.length > 0 && hasAnyModule
+          ? `<button class="ghost-btn" data-settings-action="overview-settings" data-value="plugins">${icon(
+              "box",
+            )}管理插件${missing.length > 0 ? `（${missing.length} 个可安装）` : ""}</button>`
+          : ""
+      }
+    </div>
+  </div>`;
+}
+
 const STARTUP_SOURCE_LABELS: Record<StartupSource, string> = {
   registry: "注册表 Run",
   runOnce: "注册表 RunOnce",
@@ -5784,6 +6746,16 @@ function formatUptime(seconds: number): string {
 
 function formatPerfDate(value: number | null): string {
   return value ? new Date(value).toLocaleDateString("zh-CN") : "—";
+}
+
+function formatDateTime(value: number): string {
+  return new Date(value).toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 function perfMediaLabel(mediaType: string): string {
@@ -9926,6 +10898,138 @@ async function startUpdateInstall(): Promise<void> {
   await installStagedUpdate(false);
 }
 
+function settingsImportPreviewHtml(): string {
+  const pending = state.settingsImportPending;
+  if (!pending) return "";
+  const settings = pending.settings;
+  const detail = [
+    `${settings.categories.length} 个分类`,
+    `${settings.pinned.length} 个常用固定`,
+    `${settings.customThemes.length} 套自定义主题`,
+    `${Object.keys(settings.overrides).length} 个分类覆盖`,
+  ];
+  return `<div class="backup-confirm">
+    <div class="backup-confirm-head">${icon("info")}<strong>恢复设置备份？</strong></div>
+    <p class="backup-confirm-meta">文件：${escapeHtml(pending.fileName)}${
+      pending.appVersion ? ` · 备份版本 v${escapeHtml(pending.appVersion)}` : ""
+    }${pending.exportedAt ? ` · 导出时间 ${formatDateTime(pending.exportedAt)}` : ""}</p>
+    <div class="backup-summary">${detail
+      .map((item) => `<span>${escapeHtml(item)}</span>`)
+      .join("")}</div>
+    <p class="backup-confirm-note">恢复后将覆盖当前设置；备份不包含壁纸图片，本机不存在的壁纸会自动停用。应用本身与扫描缓存不受影响。</p>
+    <div class="backup-confirm-actions">
+      <button class="ghost-btn" data-settings-action="settings-import-cancel"${
+        state.settingsImportBusy ? " disabled" : ""
+      }>取消</button>
+      <button class="primary-btn" data-settings-action="settings-import-confirm"${
+        state.settingsImportBusy ? " disabled" : ""
+      }>${state.settingsImportBusy ? '<span class="inline-spinner"></span>' : icon("check")}${
+        state.settingsImportBusy ? "恢复中…" : "确认恢复"
+      }</button>
+    </div>
+  </div>`;
+}
+
+async function exportSettingsBackup(): Promise<void> {
+  if (state.settingsBackupBusy) return;
+  await saveChain;
+  state.settingsBackupBusy = true;
+  state.settingsBackupPath = null;
+  refreshActive();
+  try {
+    const path = await api.exportSettingsBackup();
+    state.settingsBackupPath = path;
+    showToast(`设置备份已导出：${path}`, "success", {
+      label: "打开所在文件夹",
+      onClick: () => void openDiagnosticsFolder(path),
+    });
+  } catch (error) {
+    showToast(`导出设置备份失败：${String(error)}`, "error");
+  } finally {
+    state.settingsBackupBusy = false;
+    refreshActive();
+  }
+}
+
+async function loadSettingsBackupFile(file: File): Promise<void> {
+  state.settingsImportError = null;
+  state.settingsImportPending = null;
+  try {
+    if (file.size > 4 * 1024 * 1024) throw new Error("备份文件过大（超过 4 MB）");
+    const text = await file.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error("不是有效的 JSON 文件");
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("备份文件格式无效");
+    }
+    const envelope = parsed as Record<string, unknown>;
+    let rawSettings: unknown = envelope;
+    let appVersion: string | null = null;
+    let exportedAt: number | null = null;
+    if (envelope.type === "settings-backup" || (envelope.settings && typeof envelope.settings === "object")) {
+      if (envelope.app && envelope.app !== "QiDian") {
+        throw new Error("这不是启点的设置备份");
+      }
+      rawSettings = envelope.settings;
+      appVersion = typeof envelope.appVersion === "string" ? envelope.appVersion : null;
+      exportedAt = typeof envelope.exportedAt === "number" ? envelope.exportedAt : null;
+    }
+    if (!rawSettings || typeof rawSettings !== "object" || Array.isArray(rawSettings)) {
+      throw new Error("备份文件缺少设置内容");
+    }
+    const candidate = rawSettings as Record<string, unknown>;
+    if (typeof candidate.theme !== "string" && !Array.isArray(candidate.categories)) {
+      throw new Error("备份文件缺少设置内容");
+    }
+    const settings = normalizeSettings(rawSettings);
+    state.settingsImportPending = {
+      settings,
+      fileName: file.name || "settings.json",
+      appVersion,
+      exportedAt,
+    };
+    refreshActive();
+  } catch (error) {
+    state.settingsImportPending = null;
+    state.settingsImportError = error instanceof Error ? error.message : String(error);
+    showToast(`读取备份失败：${state.settingsImportError}`, "error");
+    refreshActive();
+  }
+}
+
+async function confirmSettingsImport(): Promise<void> {
+  const pending = state.settingsImportPending;
+  if (!pending || state.settingsImportBusy) return;
+  await saveChain;
+  state.settingsImportBusy = true;
+  state.settingsImportError = null;
+  refreshActive();
+  try {
+    const settings = await api.importSettingsBackup(pending.settings);
+    state.settings = settings;
+    state.activeNav = "all";
+    state.overviewLoaded = false;
+    state.wallpaperThumbs = {};
+    state.wallpaperData = "";
+    wallpaperFull = null;
+    state.settingsImportPending = null;
+    applyAppearance();
+    void syncWallpaperData();
+    showToast("已从备份恢复设置", "success");
+    renderAll();
+  } catch (error) {
+    state.settingsImportError = `恢复设置失败：${String(error)}`;
+    showToast(state.settingsImportError, "error");
+  } finally {
+    state.settingsImportBusy = false;
+    refreshActive();
+  }
+}
+
 async function exportDiagnosticsBundle(): Promise<void> {
   if (state.diagExporting) return;
   state.diagExporting = true;
@@ -9945,11 +11049,10 @@ async function exportDiagnosticsBundle(): Promise<void> {
   }
 }
 
-/** 复用清理模块的打开目录能力；不在允许范围内时提示用户手动打开。 */
+/** 打开导出文件所在目录：后端只允许桌面目录下 QiDian- 前缀的导出文件。 */
 async function openDiagnosticsFolder(path: string): Promise<void> {
-  const folder = path.replace(/[\\/][^\\/]+$/, "");
   try {
-    await api.cleanupOpen(folder || path);
+    await api.openExportFolder(path);
   } catch {
     showToast(`无法自动打开文件夹，请手动打开：${path}`, "info");
   }
@@ -9984,7 +11087,7 @@ async function retryLockedProcesses(): Promise<void> {
   }
 }
 
-/** 打开统一的卸载确认面板（应用管理列表与 Ctrl+K 共用）。 */
+/** 打开统一的卸载确认面板（应用管理列表与命令中心共用）。 */
 function openUninstallDialog(app: CleanupApp): void {
   if (uninstallBusy()) return;
   state.uninstallFlow = {
@@ -10004,7 +11107,7 @@ function openUninstallDialogById(id: string): void {
   openUninstallDialog(app);
 }
 
-/** Ctrl+K 入口：按安装目录/名称把启动台应用映射到卸载登记，再进入同一确认面板。 */
+/** 命令中心入口：按安装目录/名称把启动台应用映射到卸载登记，再进入同一确认面板。 */
 async function openUninstallForLauncherApp(app: AppEntry): Promise<void> {
   if (!moduleReady("cleanup")) {
     showToast("应用管理插件未安装，暂不能卸载", "info");
@@ -12070,7 +13173,7 @@ function bootPanel(): string {
     <div class="perf-head" id="boot-app-hotkeys">
       <div>
         <h3 class="settings-section-title">应用快捷键</h3>
-        <p class="background-lead">最多 20 个；按下后直接启动对应应用。也可以直接在应用上右键或按 Ctrl+K 选择“设置启动快捷键”，一步直达。</p>
+        <p class="background-lead">最多 20 个；按下后直接启动对应应用。也可以直接在应用上右键或按 Ctrl+Shift+K 选择“设置启动快捷键”，一步直达。</p>
       </div>
     </div>
     <div class="settings-card">
@@ -12609,7 +13712,7 @@ function removeTrayQuickApp(appId: string): void {
   refreshBootPickerRegion("tray");
 }
 
-/** 从应用右键 / Ctrl+K 直达：打开启动设置并立即为这个应用录制快捷键。 */
+/** 从应用右键 / 命令中心直达：打开启动设置并立即为这个应用录制快捷键。 */
 function openAppHotkeySetup(app: AppEntry): void {
   state.hotkeyAppPick = app.id;
   state.hotkeyAppSearch = "";
@@ -12850,13 +13953,16 @@ function aboutPanel(): string {
         <span class="about-point">${icon("shield")}无遥测</span>
       </div>
       <div class="shortcut-table">
-        <div class="kbd-group"><kbd>Ctrl</kbd><kbd>K</kbd></div><span>聚焦搜索</span>
+        <div class="kbd-group"><kbd>Ctrl</kbd><kbd>K</kbd></div><span>命令中心（搜索应用、页面与操作）</span>
+        <div class="kbd-group"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>K</kbd></div><span>当前应用的快捷操作</span>
+        <div class="kbd-group"><kbd>Ctrl</kbd><kbd>F</kbd></div><span>聚焦启动台搜索</span>
         <div class="kbd-group"><kbd>↑</kbd><kbd>↓</kbd></div><span>在搜索结果中选择</span>
         <div class="kbd-group"><kbd>Enter</kbd></div><span>启动选中的应用</span>
+        <div class="kbd-group"><kbd>F1</kbd></div><span>打开 / 关闭应用预览</span>
         <div class="kbd-group"><kbd>Alt</kbd><kbd>1–9</kbd></div><span>启动顶部常用应用</span>
         <div class="kbd-group"><kbd>Ctrl</kbd><kbd>R</kbd></div><span>重新扫描</span>
         <div class="kbd-group"><kbd>Ctrl</kbd><kbd>,</kbd></div><span>打开设置</span>
-        <div class="kbd-group"><kbd>Esc</kbd></div><span>关闭详情 / 清除搜索</span>
+        <div class="kbd-group"><kbd>Esc</kbd></div><span>关闭浮层 / 返回应用 / 清除搜索</span>
       </div>
     </div>
     <div class="setting-row" style="margin-top:12px;padding:12px 4px 0;border-top:1px solid var(--divider)">
@@ -12903,6 +14009,48 @@ function aboutPanel(): string {
       </div>
     </div>
     <div class="settings-section">
+      <h3 class="settings-section-title">备份与恢复</h3>
+      <p class="settings-section-desc">把外观、分类、固定、快捷键、内存与应用设置保存为桌面 JSON；不包含壁纸图片文件、应用缓存或任何账号信息。</p>
+      <div class="settings-card">
+        <div class="setting-row">
+          <div class="setting-copy"><div class="setting-title">导出设置备份</div><div class="setting-desc">在桌面生成 QiDian-Settings-日期.json，可用于重装或更换电脑后恢复。</div></div>
+          <div class="setting-control">
+            <button class="ghost-btn" data-settings-action="settings-backup-export"${
+              state.settingsBackupBusy ? " disabled" : ""
+            }>${
+              state.settingsBackupBusy ? '<span class="inline-spinner"></span>' : icon("doc")
+            }${state.settingsBackupBusy ? "导出中…" : "导出备份"}</button>
+          </div>
+        </div>
+        ${
+          state.settingsBackupPath
+            ? `<div class="setting-row"><div class="setting-copy"><div class="setting-desc update-path">${escapeHtml(
+                state.settingsBackupPath,
+              )}</div></div><div class="setting-control"><button class="ghost-btn" data-settings-action="settings-backup-open-folder">${icon(
+                "folder",
+              )}打开所在文件夹</button><button class="ghost-btn" data-settings-action="settings-backup-copy" data-copy="${escapeHtml(
+                state.settingsBackupPath,
+              )}">${icon("doc")}复制路径</button></div></div>`
+            : ""
+        }
+        <div class="setting-row">
+          <div class="setting-copy"><div class="setting-title">从备份恢复</div><div class="setting-desc">选择之前导出的设置备份 JSON；确认后会覆盖当前外观、分类与偏好设置，不会卸载应用。</div></div>
+          <div class="setting-control">
+            <input type="file" hidden accept=".json,application/json" data-settings-backup-file />
+            <button class="ghost-btn" data-settings-action="settings-backup-import"${
+              state.settingsImportBusy ? " disabled" : ""
+            }>${icon("folder")}选择备份…</button>
+          </div>
+        </div>
+      </div>
+      ${settingsImportPreviewHtml()}
+      ${
+        state.settingsImportError
+          ? `<div class="backup-error">${icon("info")}<span>${escapeHtml(state.settingsImportError)}</span></div>`
+          : ""
+      }
+    </div>
+    <div class="settings-section">
       <h3 class="settings-section-title">重置与数据</h3>
       <div class="settings-card">
         <div class="setting-row">
@@ -12910,8 +14058,14 @@ function aboutPanel(): string {
           <div class="setting-control"><button class="ghost-btn" data-settings-action="open-data">打开目录</button></div>
         </div>
         <div class="setting-row">
-          <div class="setting-copy"><div class="setting-title">恢复默认设置</div><div class="setting-desc">重置外观、分类、固定与启动记录；不会卸载任何应用。</div></div>
-          <div class="setting-control"><button class="ghost-btn" data-settings-action="reset-settings">恢复默认</button></div>
+          <div class="setting-copy"><div class="setting-title">恢复默认设置</div><div class="setting-desc">重置外观、分类、固定与启动记录；不会卸载任何应用。${
+            state.resetPending ? "再次点击确认恢复默认设置。" : ""
+          }</div></div>
+          <div class="setting-control"><button class="ghost-btn${
+            state.resetPending ? " is-danger" : ""
+          }" data-settings-action="reset-settings">${
+            state.resetPending ? "再次点击确认" : "恢复默认"
+          }</button></div>
         </div>
       </div>
     </div>`;
@@ -12981,6 +14135,9 @@ function openSettings(tab?: SettingsTab): void {
   state.perfPendingClean = null;
   state.quitPending = false;
   state.modulePendingUninstall = null;
+  state.settingsImportPending = null;
+  state.settingsImportError = null;
+  state.resetPending = false;
   renderAll();
   prepareTab(state.settingsTab);
   if (!state.modulesLoaded) void loadModules();
@@ -13007,6 +14164,9 @@ function closeSettings(): void {
   state.hotkeyDraft = null;
   state.relocatePrompt = null;
   pendingBootSection = null;
+  state.settingsImportPending = null;
+  state.settingsImportError = null;
+  state.resetPending = false;
   renderAll();
   queueSave();
   if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
@@ -13034,6 +14194,24 @@ async function onModalClick(event: MouseEvent): Promise<void> {
     case "close":
       closeSettings();
       return;
+    case "overview-refresh":
+      void loadOverview(true);
+      return;
+    case "overview-command":
+      openCommandCenter();
+      return;
+    case "overview-settings": {
+      const tab = actionEl.dataset.value as SettingsTab | undefined;
+      if (tab && SETTINGS_TABS.some((item) => item.id === tab)) openSettings(tab);
+      return;
+    }
+    case "overview-recent":
+      closeOverlaysForNavigation();
+      state.activeNav = "recent";
+      state.workspace = "launcher";
+      state.resetScroll = true;
+      renderAll();
+      return;
     case "tab": {
       const tab = actionEl.dataset.value as SettingsTab | undefined;
       if (tab) {
@@ -13052,6 +14230,7 @@ async function onModalClick(event: MouseEvent): Promise<void> {
         state.hotkeyCapture = null;
         state.hotkeyDraft = null;
         state.relocatePrompt = null;
+        state.resetPending = false;
         refreshActive();
         const body = els.modalLayer.querySelector<HTMLElement>(".modal-body");
         if (body) body.scrollTop = 0;
@@ -14019,6 +15198,32 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       }
       return;
     }
+    case "settings-backup-export":
+      void exportSettingsBackup();
+      return;
+    case "settings-backup-open-folder":
+      if (state.settingsBackupPath) void openDiagnosticsFolder(state.settingsBackupPath);
+      return;
+    case "settings-backup-copy": {
+      const text = actionEl.dataset.copy ?? "";
+      if (!text) return;
+      void copyText(text).then((ok) =>
+        showToast(ok ? "已复制备份路径" : "复制失败，请手动选择路径", ok ? "success" : "error"),
+      );
+      return;
+    }
+    case "settings-backup-import": {
+      els.modalLayer.querySelector<HTMLInputElement>("[data-settings-backup-file]")?.click();
+      return;
+    }
+    case "settings-import-cancel":
+      state.settingsImportPending = null;
+      state.settingsImportError = null;
+      refreshActive();
+      return;
+    case "settings-import-confirm":
+      void confirmSettingsImport();
+      return;
     case "diag-export": {
       void exportDiagnosticsBundle();
       return;
@@ -14054,12 +15259,30 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       return;
     }
     case "reset-settings": {
+      if (!state.resetPending) {
+        state.resetPending = true;
+        refreshActive();
+        window.setTimeout(() => {
+          if (state.resetPending) {
+            state.resetPending = false;
+            if (state.settingsOpen) refreshActive();
+          }
+        }, 4000);
+        return;
+      }
+      state.resetPending = false;
       try {
+        await saveChain;
         const settings = await api.resetSettings();
         state.settings = settings;
         state.activeNav = "all";
         state.settingsTab = "appearance";
+        state.overviewLoaded = false;
+        state.wallpaperThumbs = {};
+        state.wallpaperData = "";
+        wallpaperFull = null;
         applyAppearance();
+        void syncWallpaperData();
         showToast("已恢复默认设置", "info");
         renderAll();
       } catch (error) {
@@ -15077,6 +16300,13 @@ overlayLayer.addEventListener("click", (event) => {
 });
 els.modalLayer.addEventListener("change", (event) => {
   const target = event.target as HTMLElement;
+  const backupInput = target.closest<HTMLInputElement>("[data-settings-backup-file]");
+  if (backupInput) {
+    const file = backupInput.files?.[0];
+    backupInput.value = "";
+    if (file) void loadSettingsBackupFile(file);
+    return;
+  }
   const fileInput = target.closest<HTMLInputElement>("[data-wallpaper-file]");
   if (fileInput) {
     const files = Array.from(fileInput.files ?? []);
@@ -15185,6 +16415,29 @@ els.preview.addEventListener("click", (event) => {
 els.commandLayer.addEventListener("click", (event) => {
   event.stopPropagation();
   const target = event.target as HTMLElement;
+  const clear = target.closest<HTMLElement>("[data-command-clear]");
+  if (clear) {
+    const input = els.commandLayer.querySelector<HTMLInputElement>("[data-command-input]");
+    if (input) {
+      input.value = "";
+      input.focus({ preventScroll: true });
+    }
+    state.commandQuery = "";
+    state.commandIndex = 0;
+    clear.hidden = true;
+    renderCommandResults();
+    return;
+  }
+  const centerItem = target.closest<HTMLElement>("[data-command-center-index]");
+  if (centerItem) {
+    const index = Number(centerItem.dataset.commandCenterIndex);
+    const entry = commandCenterEntries()[index];
+    if (entry) {
+      if ((event.ctrlKey || event.metaKey) && entry.app) openAppActions(entry.app);
+      else entry.run();
+    }
+    return;
+  }
   const formAction = target.closest<HTMLElement>("[data-command-form]")?.dataset.commandForm;
   if (formAction === "submit") {
     void submitShortcutForm();
@@ -15294,11 +16547,55 @@ window.addEventListener("keydown", (event) => {
   const target = event.target as HTMLElement;
   const mod = event.ctrlKey || event.metaKey;
 
+  if (mod && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if (state.commandOpen) {
+      if (state.commandMode === "center" && !event.shiftKey) {
+        closeCommandPalette();
+        return;
+      }
+      closeCommandPalette();
+    }
+    if (event.shiftKey) {
+      if (state.workspace !== "launcher" || state.settingsOpen) return;
+      const app = selectedApp() ?? launcherList()[0];
+      if (app) openAppActions(app);
+      return;
+    }
+    closeMenu();
+    if (state.settingsOpen) {
+      // 命令中心可以覆盖在设置弹层之上；执行页面跳转时会自动关闭设置。
+    }
+    openCommandCenter();
+    return;
+  }
+
   if (state.commandOpen) {
     if (state.commandMode === "createShortcut") {
       if (event.key === "Escape") {
         event.preventDefault();
         closeCommandPalette();
+      }
+      return;
+    }
+    if (state.commandMode === "center") {
+      if (target.matches("[data-command-input]")) return;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        moveCommandCursor(event.key === "ArrowDown" ? 1 : -1);
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const entry = commandCenterEntries()[state.commandIndex];
+        if (entry?.app && (event.ctrlKey || event.metaKey)) openAppActions(entry.app);
+        else executeCommandCenterIndex();
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeCommandPalette();
+        return;
       }
       return;
     }
@@ -15327,16 +16624,12 @@ window.addEventListener("keydown", (event) => {
     togglePreview();
     return;
   }
-  if (mod && event.key.toLowerCase() === "k") {
-    if (state.settingsOpen || state.workspace !== "launcher") return;
-    event.preventDefault();
-    openCommandPalette();
-    return;
-  }
   if (mod && event.key.toLowerCase() === "f") {
-    if (state.settingsOpen || state.workspace !== "launcher") return;
     event.preventDefault();
-    els.search.focus();
+    if (state.commandOpen) closeCommandPalette();
+    if (state.settingsOpen) closeSettings();
+    if (state.workspace !== "launcher") setWorkspace("launcher");
+    els.search.focus({ preventScroll: true });
     els.search.select();
     return;
   }

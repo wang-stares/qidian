@@ -155,6 +155,59 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     )
 }
 
+/// 把当前设置写入桌面上的 JSON 备份文件，返回文件绝对路径。
+/// 备份只包含设置本身，不上传、不包含任何隐私数据；壁纸图片文件不随备份复制。
+pub fn write_settings_backup(
+    app: &tauri::AppHandle,
+    settings: &crate::models::Settings,
+) -> Result<String, String> {
+    use tauri::Manager;
+
+    let desktop = app
+        .path()
+        .desktop_dir()
+        .map_err(|error| format!("无法定位桌面目录：{error}"))?;
+    let path = desktop.join(format!("QiDian-Settings-{}.json", file_stamp()));
+    let payload = serde_json::json!({
+        "app": "QiDian",
+        "type": "settings-backup",
+        "schema": 1,
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "exportedAt": now_millis(),
+        "settings": settings,
+    });
+    let text = serde_json::to_string_pretty(&payload)
+        .map_err(|error| format!("序列化设置备份失败：{error}"))?;
+    fs::create_dir_all(&desktop).map_err(|error| format!("无法创建桌面路径：{error}"))?;
+    fs::write(&path, text).map_err(|error| format!("写入设置备份失败：{error}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// 打开启点导出文件（诊断包 / 设置备份）所在的桌面目录。
+/// 只允许打开桌面目录下的 QiDian- 导出文件，避免被当作任意路径打开器。
+pub fn open_export_folder(app: &tauri::AppHandle, file_path: &str) -> Result<(), String> {
+    use tauri::Manager;
+
+    let desktop = app
+        .path()
+        .desktop_dir()
+        .map_err(|error| format!("无法定位桌面目录：{error}"))?;
+    let path = PathBuf::from(file_path);
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    if !name.starts_with("QiDian-") {
+        return Err("只能打开启点导出的文件所在目录".to_string());
+    }
+    let Some(parent) = path.parent() else {
+        return Err("导出文件路径无效".to_string());
+    };
+    let desktop_canon = fs::canonicalize(&desktop).unwrap_or_else(|_| desktop.clone());
+    let parent_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    if desktop_canon != parent_canon {
+        return Err("导出文件不在桌面目录中".to_string());
+    }
+    crate::launch::open_folder(&desktop)
+}
+
 /// 在桌面生成脱敏后的诊断文本，返回文件绝对路径。
 #[tauri::command]
 pub fn export_diagnostics(app: tauri::AppHandle) -> Result<String, String> {

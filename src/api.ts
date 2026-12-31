@@ -82,7 +82,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
-function normalizeSettings(raw: unknown): Settings {
+export function normalizeSettings(raw: unknown): Settings {
   if (!raw || typeof raw !== "object") return cloneSettings(DEFAULT_SETTINGS);
   const incoming = raw as Partial<Settings>;
   const merged: Settings = {
@@ -458,12 +458,28 @@ const mockBridge = {
     return settings;
   },
 
+  async exportSettingsBackup(): Promise<string> {
+    await sleep(420);
+    return "C:\\Users\\Public\\Desktop\\QiDian-Settings-20261231-180000.json";
+  },
+
+  async importSettingsBackup(settings: Settings): Promise<Settings> {
+    const normalized = normalizeSettings(settings);
+    saveMockSettings(normalized);
+    await sleep(260);
+    return normalized;
+  },
+
   async clearCache(): Promise<void> {
     await sleep(120);
   },
 
   async openDataDir(): Promise<void> {
     await sleep(40);
+  },
+
+  async openExportFolder(_path: string): Promise<void> {
+    await sleep(30);
   },
 
   async saveWallpaper(id: string, data: string): Promise<number> {
@@ -1004,12 +1020,24 @@ const tauriBridge = {
     return tauriInvoke<Settings>("reset_settings");
   },
 
+  exportSettingsBackup(): Promise<string> {
+    return tauriInvoke<string>("export_settings_backup");
+  },
+
+  importSettingsBackup(settings: Settings): Promise<Settings> {
+    return tauriInvoke<Settings>("import_settings_backup", { settings });
+  },
+
   clearCache(): Promise<void> {
     return tauriInvoke<void>("clear_cache");
   },
 
   openDataDir(): Promise<void> {
     return tauriInvoke<void>("open_data_dir");
+  },
+
+  openExportFolder(filePath: string): Promise<void> {
+    return tauriInvoke<void>("open_export_folder", { filePath });
   },
 
   saveWallpaper(id: string, data: string): Promise<number> {
