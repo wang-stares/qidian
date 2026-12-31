@@ -199,6 +199,17 @@ pub fn load_icons(paths: &Paths, targets: Vec<(String, LaunchTarget)>) -> HashMa
     result
 }
 
+/// 按任意可执行文件路径加载图标，供应用管理等其它模块复用图标缓存与 Shell 提取链路。
+pub fn load_executable_icon(paths: &Paths, executable: &str) -> Option<String> {
+    let target = LaunchTarget::Executable {
+        path: executable.to_string(),
+        args: None,
+        workdir: None,
+    };
+    let key = format!("cleanup-exe:{}", executable.to_lowercase());
+    load_one(&paths.icons, &key, &target, false)
+}
+
 /// 强制重新提取一批图标：忽略 `.miss` 标记，先删旧缓存再提取。
 /// 供前端在协议图 404 后调用，重试次数与退避由前端控制。
 pub fn retry_icons(paths: &Paths, targets: Vec<(String, LaunchTarget)>) {

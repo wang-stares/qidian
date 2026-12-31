@@ -1811,6 +1811,7 @@ function renderSurface(): void {
       : undefined;
   resetSelectionDom();
   els.contentBody.innerHTML = `<div class="surface-panel">${surfacePanel(state.workspace)}</div>`;
+  observeIconHosts(els.contentBody);
   els.content.scrollTop = shouldReset ? 0 : previousScroll;
   if (activeKey) {
     els.contentBody.querySelector<HTMLElement>(`[data-focus-key="${activeKey}"]`)?.focus({
@@ -8088,9 +8089,83 @@ function cleanupAppGlyph(name: string): string {
   )}</span>`;
 }
 
-/** 卸载登记与启动台应用匹配时复用真实图标，匹配不到再退回首字母图标。 */
+const cleanupAppIconCache = new Map<string, string | null>();
+const cleanupAppIconPending = new Set<string>();
+const cleanupAppIconQueue: string[] = [];
+let cleanupAppIconTimer = 0;
+let cleanupAppIconInFlight = 0;
+const CLEANUP_ICON_MAX_INFLIGHT = 4;
+
+function applyCleanupAppIcon(key: string, url: string): void {
+  document.querySelectorAll<HTMLElement>("[data-cleanup-icon-key]").forEach((host) => {
+    if (host.dataset.cleanupIconKey !== key) return;
+    host.innerHTML = `<img src="${url}" alt="" draggable="false" loading="lazy" decoding="async" />`;
+    host.classList.add("is-app-icon");
+    host.removeAttribute("data-cleanup-icon-key");
+  });
+}
+
+function flushCleanupAppIconQueue(): void {
+  cleanupAppIconTimer = 0;
+  while (cleanupAppIconInFlight < CLEANUP_ICON_MAX_INFLIGHT && cleanupAppIconQueue.length > 0) {
+    const key = cleanupAppIconQueue.shift();
+    if (!key || cleanupAppIconCache.has(key)) continue;
+    cleanupAppIconPending.add(key);
+    cleanupAppIconInFlight += 1;
+    void api
+      .cleanupAppIcon(key)
+      .then((url) => {
+        cleanupAppIconCache.set(key, url);
+        if (url) applyCleanupAppIcon(key, url);
+      })
+      .catch(() => {
+        cleanupAppIconCache.set(key, null);
+      })
+      .finally(() => {
+        cleanupAppIconPending.delete(key);
+        cleanupAppIconInFlight -= 1;
+        if (cleanupAppIconQueue.length > 0 && cleanupAppIconTimer === 0) {
+          cleanupAppIconTimer = window.setTimeout(flushCleanupAppIconQueue, 0);
+        }
+      });
+  }
+}
+
+function requestCleanupAppIcon(key: string): void {
+  if (cleanupAppIconCache.has(key) || cleanupAppIconPending.has(key)) return;
+  if (cleanupAppIconQueue.includes(key)) return;
+  cleanupAppIconQueue.push(key);
+  if (cleanupAppIconTimer === 0) {
+    cleanupAppIconTimer = window.setTimeout(flushCleanupAppIconQueue, 0);
+  }
+}
+
+/** 卸载登记优先用可执行文件路径现场提取图标；演示数据或提取失败时退回启动台图标 / 首字母。 */
 function cleanupAppGlyphHtml(app: CleanupApp): string {
   const matched = state.apps.find((entry) => cleanupAppMatchesEntry(entry, app));
+  const iconPath = app.iconPath?.trim() ?? "";
+  if (!isTauri && matched?.visual) {
+    return `<span class="cleanup-app-glyph is-app-icon" aria-hidden="true">${renderIconMarkup(
+      matched,
+    )}</span>`;
+  }
+  if (iconPath) {
+    const cached = cleanupAppIconCache.get(iconPath);
+    if (cached) {
+      return `<span class="cleanup-app-glyph is-app-icon" aria-hidden="true"><img src="${cached}" alt="" draggable="false" loading="lazy" decoding="async" /></span>`;
+    }
+    if (!cleanupAppIconCache.has(iconPath)) requestCleanupAppIcon(iconPath);
+    const text = app.name.trim();
+    const first = Array.from(text)[0] ?? "?";
+    let hue = 215;
+    for (const ch of text) {
+      const code = ch.codePointAt(0);
+      if (code !== undefined) hue = (hue * 31 + code) % 360;
+    }
+    return `<span class="cleanup-app-glyph" style="--glyph-hue:${hue}" data-cleanup-icon-key="${escapeHtml(
+      iconPath,
+    )}" aria-hidden="true">${escapeHtml(first.toUpperCase())}</span>`;
+  }
   if (matched) {
     const hasIcon = Boolean(
       matched.visual ||

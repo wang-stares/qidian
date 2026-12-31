@@ -1007,6 +1007,22 @@ async fn cleanup_uninstall(
 }
 
 #[tauri::command]
+async fn cleanup_app_icon(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Option<String>, String> {
+    require_module(&state, "cleanup")?;
+    let executable = path.trim().trim_matches('"').to_string();
+    if executable.is_empty() {
+        return Ok(None);
+    }
+    let paths = state.paths.clone();
+    tauri::async_runtime::spawn_blocking(move || icons::load_executable_icon(&paths, &executable))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn cleanup_app_detail(
     state: State<'_, AppState>,
     id: String,
@@ -2490,6 +2506,7 @@ pub fn run() {
             cleanup_open,
             cleanup_apps,
             cleanup_uninstall,
+            cleanup_app_icon,
             cleanup_app_detail,
             cleanup_measure_apps,
             cleanup_set_ignored,

@@ -385,6 +385,11 @@ const mockBridge = {
     return mockCleanupUninstall(id, removeLeftovers);
   },
 
+  async cleanupAppIcon(_path: string): Promise<string | null> {
+    await sleep(80);
+    return null;
+  },
+
   async cleanupAppDetail(id: string): Promise<CleanupAppDetail> {
     await sleep(320);
     const { mockCleanupAppDetail } = await mockModule();
@@ -936,6 +941,10 @@ const tauriBridge = {
 
   cleanupUninstall(id: string, removeLeftovers: boolean): Promise<UninstallReport> {
     return tauriInvoke<UninstallReport>("cleanup_uninstall", { id, removeLeftovers });
+  },
+
+  cleanupAppIcon(path: string): Promise<string | null> {
+    return tauriInvoke<string | null>("cleanup_app_icon", { path });
   },
 
   cleanupAppDetail(id: string): Promise<CleanupAppDetail> {
