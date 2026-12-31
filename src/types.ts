@@ -594,6 +594,8 @@ export interface UninstallReport {
   exitCode: number | null;
   timedOut: boolean;
   removedDirs: string[];
+  /** 同时清理的关联数据目录。 */
+  removedDataDirs: string[];
   freedBytes: number;
   files: number;
   registryRemoved: boolean;

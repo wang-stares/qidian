@@ -202,6 +202,9 @@ pub struct UninstallReport {
     pub exit_code: Option<i32>,
     pub timed_out: bool,
     pub removed_dirs: Vec<String>,
+    /// 同时清理的关联数据目录（LocalAppData / Roaming / ProgramData）。
+    #[serde(default)]
+    pub removed_data_dirs: Vec<String>,
     pub freed_bytes: u64,
     pub files: u64,
     pub registry_removed: bool,
@@ -392,17 +395,22 @@ pub fn apps(base: &Path) -> Result<Vec<CleanupApp>, String> {
     }
 }
 
-pub fn uninstall(base: &Path, id: &str, remove_leftovers: bool) -> Result<UninstallReport, String> {
+pub fn uninstall(
+    base: &Path,
+    id: &str,
+    remove_leftovers: bool,
+    remove_data: bool,
+) -> Result<UninstallReport, String> {
     require_installed(base)?;
     #[cfg(windows)]
     {
-        let report = uninstall_windows(id, remove_leftovers)?;
+        let report = uninstall_windows(id, remove_leftovers, remove_data)?;
         record_uninstall(base, &report);
         Ok(report)
     }
     #[cfg(not(windows))]
     {
-        let _ = (id, remove_leftovers);
+        let _ = (id, remove_leftovers, remove_data);
         Err("应用卸载目前只支持 Windows".to_string())
     }
 }
@@ -441,7 +449,7 @@ fn record_uninstall(base: &Path, report: &UninstallReport) {
         app_name: report.app_name.clone(),
         freed_bytes: report.freed_bytes,
         files: report.files,
-        removed_dirs: report.removed_dirs.len() as u64,
+        removed_dirs: (report.removed_dirs.len() + report.removed_data_dirs.len()) as u64,
         registry_removed: report.registry_removed,
         exit_code: report.exit_code,
         timed_out: report.timed_out,
@@ -2278,11 +2286,23 @@ fn csv_field(value: &str) -> String {
 }
 
 #[cfg(windows)]
-fn uninstall_windows(id: &str, remove_leftovers: bool) -> Result<UninstallReport, String> {
+fn uninstall_windows(
+    id: &str,
+    remove_leftovers: bool,
+    remove_data: bool,
+) -> Result<UninstallReport, String> {
     let entry = registry_entries()
         .into_iter()
         .find(|entry| entry.id == id)
         .ok_or_else(|| "应用不存在或已经被卸载".to_string())?;
+    let data_targets: Vec<PathBuf> = if remove_data {
+        let app = app_from_entry(&entry);
+        let paths = hint_paths_from_entry(&entry, &app);
+        let hints = data_dir_hints(&app.name, app.publisher.as_deref(), &paths);
+        match_data_dirs_in_roots(&data_root_dirs(), &hints)
+    } else {
+        Vec::new()
+    };
     let raw = entry
         .uninstall
         .clone()
@@ -2329,6 +2349,7 @@ fn uninstall_windows(id: &str, remove_leftovers: bool) -> Result<UninstallReport
         exit_code,
         timed_out,
         removed_dirs: Vec::new(),
+        removed_data_dirs: Vec::new(),
         freed_bytes: 0,
         files: 0,
         registry_removed: false,
@@ -2353,11 +2374,11 @@ fn uninstall_windows(id: &str, remove_leftovers: bool) -> Result<UninstallReport
         });
         return Ok(report);
     }
-    if !remove_leftovers {
+    if !remove_leftovers && !remove_data {
         return Ok(report);
     }
 
-    // 等待卸载程序释放文件句柄，再核对引用并删除安装目录。
+    // 等待卸载程序释放文件句柄，再核对引用并删除安装目录 / 关联数据目录。
     std::thread::sleep(Duration::from_millis(1200));
     let Some(references) = collect_references(Some(&entry.id)) else {
         report
@@ -2365,45 +2386,87 @@ fn uninstall_windows(id: &str, remove_leftovers: bool) -> Result<UninstallReport
             .push("无法核对开始菜单与运行中进程引用，已跳过文件夹删除".to_string());
         return Ok(report);
     };
-    for raw_dir in leftover_dirs(&entry) {
-        let path = Path::new(&raw_dir);
-        // 卸载程序已经删掉目录时不必再报错。
-        if !path.exists() {
-            continue;
-        }
-        match removable_dir(path, &entry, &references) {
-            Ok(()) => {
-                let result = crate::force_delete::delete_tree_forced(path);
-                report.freed_bytes += result.freed_bytes;
-                report.files += result.files;
-                if result.errors.is_empty() {
-                    report.removed_dirs.push(raw_dir);
-                } else {
-                    report.errors.extend(
-                        result
-                            .errors
-                            .iter()
-                            .map(|reason| format!("{raw_dir}：{reason}")),
-                    );
-                    if result.pending > 0 {
-                        report.removed_dirs.push(format!("{raw_dir}（重启后删除）"));
+    if remove_leftovers {
+        for raw_dir in leftover_dirs(&entry) {
+            let path = Path::new(&raw_dir);
+            // 卸载程序已经删掉目录时不必再报错。
+            if !path.exists() {
+                continue;
+            }
+            match removable_dir(path, &entry, &references) {
+                Ok(()) => {
+                    let result = crate::force_delete::delete_tree_forced(path);
+                    report.freed_bytes += result.freed_bytes;
+                    report.files += result.files;
+                    if result.errors.is_empty() {
+                        report.removed_dirs.push(raw_dir);
+                    } else {
+                        report.errors.extend(
+                            result
+                                .errors
+                                .iter()
+                                .map(|reason| format!("{raw_dir}：{reason}")),
+                        );
+                        if result.pending > 0 {
+                            report.removed_dirs.push(format!("{raw_dir}（重启后删除）"));
+                        }
                     }
                 }
+                Err(reason) => report.errors.push(format!("{raw_dir}：{reason}")),
             }
-            Err(reason) => report.errors.push(format!("{raw_dir}：{reason}")),
         }
     }
-    report.registry_removed = delete_entry_key(&entry);
-    if report.registry_removed {
-        invalidate_registry_cache();
+    if remove_data {
+        for path in &data_targets {
+            if !path.exists() {
+                continue;
+            }
+            let raw_dir = path.to_string_lossy().to_string();
+            match removable_data_dir(path, &references) {
+                Ok(()) => {
+                    let result = crate::force_delete::delete_tree_forced(path);
+                    report.freed_bytes += result.freed_bytes;
+                    report.files += result.files;
+                    if result.errors.is_empty() {
+                        report.removed_data_dirs.push(raw_dir);
+                    } else {
+                        report.errors.extend(
+                            result
+                                .errors
+                                .iter()
+                                .map(|reason| format!("{raw_dir}：{reason}")),
+                        );
+                        if result.pending > 0 {
+                            report
+                                .removed_data_dirs
+                                .push(format!("{raw_dir}（重启后删除）"));
+                        }
+                    }
+                }
+                Err(reason) => report.errors.push(format!("{raw_dir}：{reason}")),
+            }
+        }
+    }
+    if remove_leftovers {
+        report.registry_removed = delete_entry_key(&entry);
+        if report.registry_removed {
+            invalidate_registry_cache();
+        }
     }
     // 卸载后仍有目录删不掉时，顺带定位占用进程，界面可直接提示用户结束。
     if !report.errors.is_empty() {
-        let remaining: Vec<PathBuf> = leftover_dirs(&entry)
-            .into_iter()
-            .map(PathBuf::from)
-            .filter(|path| path.exists())
-            .collect();
+        let mut remaining: Vec<PathBuf> = if remove_leftovers {
+            leftover_dirs(&entry)
+                .into_iter()
+                .map(PathBuf::from)
+                .filter(|path| path.exists())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if remove_data {
+            remaining.extend(data_targets.into_iter().filter(|path| path.exists()));
+        }
         report.locked = file_locks(&remaining);
     }
     Ok(report)
@@ -2577,6 +2640,31 @@ fn removable_dir(path: &Path, entry: &UninstallEntry, references: &References) -
         if !tokens.iter().any(|token| vendor.contains(token.as_str())) {
             return Err("上级目录不属于该应用，避免误删".to_string());
         }
+    }
+    if references.matches_path(path) || references.matches_name(&name) {
+        return Err("仍被其它应用、快捷方式或进程引用".to_string());
+    }
+    Ok(())
+}
+
+/// 删除关联数据目录前的安全校验：必须在允许扫描的应用数据目录范围内，
+/// 是普通目录，未被其它应用、快捷方式或运行中进程引用，且不是受保护目录。
+#[cfg(windows)]
+fn removable_data_dir(path: &Path, references: &References) -> Result<(), String> {
+    validate_scope(path)?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.file_type().is_dir()
+        || metadata.file_type().is_symlink()
+        || is_reparse(&metadata)
+    {
+        return Err("不是普通文件夹".to_string());
+    }
+    let name = path
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if is_protected_name(&name) {
+        return Err("受保护的目录名".to_string());
     }
     if references.matches_path(path) || references.matches_name(&name) {
         return Err("仍被其它应用、快捷方式或进程引用".to_string());

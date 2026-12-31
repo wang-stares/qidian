@@ -997,10 +997,12 @@ async fn cleanup_uninstall(
     state: State<'_, AppState>,
     id: String,
     remove_leftovers: bool,
+    remove_data: Option<bool>,
 ) -> Result<cleanup::UninstallReport, String> {
     let base = state.paths.base.clone();
+    let remove_data = remove_data.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        cleanup::uninstall(&base, &id, remove_leftovers)
+        cleanup::uninstall(&base, &id, remove_leftovers, remove_data)
     })
     .await
     .map_err(|_| "卸载应用失败".to_string())?

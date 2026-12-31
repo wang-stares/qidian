@@ -580,7 +580,11 @@ export function mockCleanupClearHistory(): void {
   mockCleanupHistoryList = [];
 }
 
-export function mockCleanupUninstall(id: string, removeLeftovers: boolean): UninstallReport {
+export function mockCleanupUninstall(
+  id: string,
+  removeLeftovers: boolean,
+  removeData = false,
+): UninstallReport {
   const app = mockCleanupAppsList.find((item) => item.id === id);
   if (!app) throw new Error("应用不存在或已经被卸载");
   mockCleanupAppsList = mockCleanupAppsList.filter((item) => item.id !== id);
@@ -589,6 +593,7 @@ export function mockCleanupUninstall(id: string, removeLeftovers: boolean): Unin
     exitCode: 0,
     timedOut: false,
     removedDirs: [],
+    removedDataDirs: [],
     freedBytes: 0,
     files: 0,
     registryRemoved: removeLeftovers,
@@ -600,13 +605,20 @@ export function mockCleanupUninstall(id: string, removeLeftovers: boolean): Unin
     report.freedBytes = app.sizeBytes;
     report.files = Math.max(1, Math.round(app.sizeBytes / (3 * 1024 ** 2)));
   }
+  if (removeData) {
+    const dataDir = `C:\\Users\\you\\AppData\\Roaming\\${app.name.replace(/\s+/g, "")}`;
+    report.removedDataDirs.push(dataDir);
+    const dataBytes = Math.round(Math.max(app.sizeBytes, 32 * 1024 ** 2) * 0.12);
+    report.freedBytes += dataBytes;
+    report.files += Math.max(1, Math.round(dataBytes / (4 * 1024 ** 2)));
+  }
   mockCleanupHistoryList = [
     {
       at: Date.now(),
       appName: app.name,
       freedBytes: report.freedBytes,
       files: report.files,
-      removedDirs: report.removedDirs.length,
+      removedDirs: report.removedDirs.length + report.removedDataDirs.length,
       registryRemoved: report.registryRemoved,
       exitCode: report.exitCode,
       timedOut: false,
@@ -1079,9 +1091,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "cleanup",
     name: "应用管理",
-    version: "4.0.0",
-    description: "管理已安装应用：支持运行中进程检测与筛选、启动台真实图标复用、名称/发布者/路径/版本搜索与多条件筛选；便携版与未登记应用同样可查看详情与实测占用；关联数据目录采用加权评分匹配并可复制路径，导出 CSV 携带实测、数据占用与运行状态；注册表残留支持详细原因、搜索与复制路径；失效快捷方式支持搜索、复制目标与打开所在文件夹；记录卸载历史摘要。",
-    features: ["已安装应用列表", "搜索与多条件筛选", "多字段排序", "应用详情与数据目录", "实测占用统计", "导出应用列表", "调用自带卸载程序", "完全清除安装文件夹", "卸载历史记录", "安装目录两级扫描", "应用数据目录扫描", "疑似残留标记", "忽略名单", "引用保护", "确认后删除", "注册表残留扫描", "失效快捷方式", "便携版详情与占用统计", "关联数据占用统计", "目录缺失筛选", "导出实测占用", "加权数据目录匹配", "紧凑名称引用保护", "运行中进程检测", "应用真实图标复用", "注册表残留搜索", "失效快捷方式搜索", "快捷方式快捷操作"],
+    version: "4.1.0",
+    description: "管理已安装应用：支持运行中进程检测与筛选、启动台真实图标复用、名称/发布者/路径/版本搜索与多条件筛选；便携版与未登记应用同样可查看详情与实测占用；关联数据目录采用加权评分匹配并可复制路径，导出 CSV 携带实测、数据占用与运行状态；注册表残留支持详细原因、搜索与复制路径；失效快捷方式支持搜索、复制目标与打开所在文件夹；记录卸载历史摘要；卸载时可勾选同时清理匹配的关联数据目录。",
+    features: ["已安装应用列表", "搜索与多条件筛选", "多字段排序", "应用详情与数据目录", "实测占用统计", "导出应用列表", "调用自带卸载程序", "完全清除安装文件夹", "卸载历史记录", "安装目录两级扫描", "应用数据目录扫描", "疑似残留标记", "忽略名单", "引用保护", "确认后删除", "注册表残留扫描", "失效快捷方式", "便携版详情与占用统计", "关联数据占用统计", "目录缺失筛选", "导出实测占用", "加权数据目录匹配", "紧凑名称引用保护", "运行中进程检测", "应用真实图标复用", "注册表残留搜索", "失效快捷方式搜索", "快捷方式快捷操作", "卸载清理关联数据目录"],
     sizeBytes: 1320,
     dependencies: [],
     permissions: ["调用卸载程序", "删除安装目录", "需要管理员权限"],
