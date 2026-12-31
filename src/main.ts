@@ -451,6 +451,8 @@ interface UiState {
   updateError: string | null;
   /** 最近一次检查更新的时间。 */
   updateLastCheckedAt: number | null;
+  /** 自动重试计划的时间戳；为空表示当前没有等待中的重试。 */
+  updateRetryAt: number | null;
   diagExporting: boolean;
   diagPath: string | null;
   /** 删除/完全清除失败时占用目录的进程，非空时弹确认框。 */
@@ -693,6 +695,7 @@ const state: UiState = {
   updateProgress: null,
   updateError: null,
   updateLastCheckedAt: null,
+  updateRetryAt: null,
   diagExporting: false,
   diagPath: null,
   lockedPrompt: null,
@@ -9391,6 +9394,74 @@ function refreshUpdateUi(): void {
 let updatePromptShown = false;
 let updatePromptPending = false;
 
+/**
+ * 自动更新失败后的重试间隔（30 秒起，逐次翻倍，最长 30 分钟）。
+ * 网络短暂波动时无需用户手动点检查；成功后重置退避计数。
+ */
+const UPDATE_RETRY_DELAYS_MS = [
+  30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000, 1_800_000,
+];
+let updateRetryTimer: number | null = null;
+let updateRetryAttempt = 0;
+
+function formatUpdateRetryTime(at: number): string {
+  return new Intl.DateTimeFormat("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(at);
+}
+
+function clearUpdateRetry(): void {
+  if (updateRetryTimer !== null) {
+    window.clearTimeout(updateRetryTimer);
+    updateRetryTimer = null;
+  }
+  state.updateRetryAt = null;
+}
+
+function resetUpdateRetry(): void {
+  clearUpdateRetry();
+  updateRetryAttempt = 0;
+}
+
+/**
+ * 检查更新或后台下载失败后安排一次自动重试；只在开启自动更新时运行。
+ * 重试前会再次确认没有正在进行的下载 / 安装，避免并发触发。
+ */
+function scheduleUpdateRetry(): void {
+  if (updateRetryTimer !== null) return;
+  if (!state.settings.autoDownloadUpdates || state.updateStaged || state.updateInstalling) {
+    return;
+  }
+  const delay =
+    UPDATE_RETRY_DELAYS_MS[Math.min(updateRetryAttempt, UPDATE_RETRY_DELAYS_MS.length - 1)];
+  updateRetryAttempt += 1;
+  state.updateRetryAt = Date.now() + delay;
+  refreshUpdateUi();
+  updateRetryTimer = window.setTimeout(() => {
+    updateRetryTimer = null;
+    state.updateRetryAt = null;
+    if (!state.settings.autoDownloadUpdates) {
+      refreshUpdateUi();
+      return;
+    }
+    if (
+      state.updateStaged ||
+      state.updateDownloading ||
+      state.updateInstalling ||
+      state.updateChecking
+    ) {
+      return;
+    }
+    if (state.updateInfo) {
+      void startBackgroundUpdate(state.updateInfo);
+    } else {
+      void autoCheckForUpdates();
+    }
+  }, delay);
+}
+
 /** 启动时自动检查一次更新：失败静默；开启自动更新时后台下载，不打断当前使用。 */
 async function autoCheckForUpdates(): Promise<void> {
   if (
@@ -9405,6 +9476,7 @@ async function autoCheckForUpdates(): Promise<void> {
     const info = await api.checkUpdate();
     state.updateChecked = true;
     state.updateLastCheckedAt = Date.now();
+    resetUpdateRetry();
     if (!info) return;
     state.updateInfo = info;
     refreshUpdateUi();
@@ -9414,7 +9486,8 @@ async function autoCheckForUpdates(): Promise<void> {
       await promptUpdateAvailable();
     }
   } catch {
-    // 离线或网络异常时静默；仍可在设置 › 关于里手动检查。
+    // 离线或网络异常时静默；开启自动更新时按退避间隔自动重试，仍可在设置里手动检查。
+    scheduleUpdateRetry();
   }
 }
 
@@ -9424,7 +9497,9 @@ async function autoCheckForUpdates(): Promise<void> {
  */
 async function startBackgroundUpdate(info: UpdateInfo): Promise<void> {
   if (state.updateInstalling || state.updateDownloading) return;
+  clearUpdateRetry();
   if (state.updateStaged && state.updateInfo?.version === info.version) {
+    resetUpdateRetry();
     await maybeInstallStagedUpdate();
     return;
   }
@@ -9442,10 +9517,12 @@ async function startBackgroundUpdate(info: UpdateInfo): Promise<void> {
       // 下载期间用户关闭了自动更新：丢弃已下载包，保留更新提示供手动安装。
       await api.clearStagedUpdate().catch(() => undefined);
       state.updateStaged = false;
+      resetUpdateRetry();
       refreshUpdateUi();
       return;
     }
     state.updateStaged = true;
+    resetUpdateRetry();
     refreshUpdateUi();
     if (!backgroundSuspended && (await windowActive())) {
       showToast(
@@ -9459,6 +9536,7 @@ async function startBackgroundUpdate(info: UpdateInfo): Promise<void> {
     state.updateProgress = null;
     const raw = String(error);
     state.updateError = raw.startsWith("下载或安装更新失败") ? raw : `更新下载失败：${raw}`;
+    scheduleUpdateRetry();
     refreshUpdateUi();
   }
 }
@@ -9502,6 +9580,7 @@ async function promptUpdateAvailable(): Promise<void> {
 
 async function checkForUpdates(): Promise<void> {
   if (state.updateChecking || state.updateInstalling || state.updateDownloading) return;
+  resetUpdateRetry();
   state.updateChecking = true;
   state.updateError = null;
   refreshActive();
@@ -9510,12 +9589,17 @@ async function checkForUpdates(): Promise<void> {
     state.updateChecked = true;
     state.updateLastCheckedAt = Date.now();
     state.updateInfo = info;
-    if (!info) showToast("已是最新版本", "info");
-    else if (state.settings.autoDownloadUpdates) await startBackgroundUpdate(info);
+    if (!info) {
+      resetUpdateRetry();
+      showToast("已是最新版本", "info");
+    } else if (state.settings.autoDownloadUpdates) {
+      await startBackgroundUpdate(info);
+    }
   } catch (error) {
     const raw = String(error);
     const message = raw.startsWith("检查更新失败") ? raw : `检查更新失败：${raw}`;
     state.updateError = message;
+    scheduleUpdateRetry();
     showToast(message, "error");
   } finally {
     state.updateChecking = false;
@@ -9529,6 +9613,7 @@ async function checkForUpdates(): Promise<void> {
  */
 async function installStagedUpdate(hidden: boolean): Promise<void> {
   if (state.updateInstalling || (!state.updateInfo && !state.updateStaged)) return;
+  resetUpdateRetry();
   state.updateInstalling = true;
   state.updateDownloading = false;
   state.updateProgress = null;
@@ -9558,6 +9643,7 @@ async function installStagedUpdate(hidden: boolean): Promise<void> {
         ? raw
         : `更新安装失败：${raw}`;
     state.updateError = message;
+    scheduleUpdateRetry();
     refreshUpdateUi();
     if (!hidden) {
       showToast(`${message}；可复制下方手动下载地址安装`, "error");
@@ -12352,13 +12438,23 @@ function updateActionResult(): string {
         }
         ${
           state.updateError
-            ? `<div class="update-error">${escapeHtml(state.updateError)}</div>`
+            ? `<div class="update-error">${escapeHtml(state.updateError)}${
+                state.updateRetryAt
+                  ? ` · 将于 ${escapeHtml(formatUpdateRetryTime(state.updateRetryAt))} 自动重试`
+                  : ""
+              }</div>`
             : ""
         }
         <div class="update-actions">
           <button class="primary-btn" data-settings-action="update-install" data-focus-key="update-install">${icon(
             "arrow-down",
-          )}${staged ? "立即安装" : "下载并安装"}</button>
+          )}${
+            staged
+              ? "立即安装"
+              : state.updateError
+                ? "重试下载并安装"
+                : "下载并安装"
+          }</button>
         </div>
         <p class="update-manual">手动下载：<span>${RELEASES_URL}</span><br />可复制到浏览器打开，适用于网络受限或自动更新失败时。</p>
       </div>`;
@@ -12384,7 +12480,11 @@ function updateActionResult(): string {
     </div>
     ${
       state.updateError
-        ? `<div class="update-error">${escapeHtml(state.updateError)}</div>
+        ? `<div class="update-error">${escapeHtml(state.updateError)}${
+            state.updateRetryAt
+              ? ` · 将于 ${escapeHtml(formatUpdateRetryTime(state.updateRetryAt))} 自动重试`
+              : ""
+          }</div>
           <p class="update-manual">手动下载：<span>${RELEASES_URL}</span></p>`
         : ""
     }`;
@@ -13599,6 +13699,7 @@ async function onModalClick(event: MouseEvent): Promise<void> {
     case "update-auto-download": {
       const next = !state.settings.autoDownloadUpdates;
       patchSettings({ autoDownloadUpdates: next });
+      resetUpdateRetry();
       showToast(
         next
           ? "已开启静默自动更新：新版本会后台下载，隐藏到托盘或退出时自动安装"
@@ -13608,6 +13709,8 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       if (next && state.updateInfo && !state.updateInstalling && !state.updateDownloading) {
         if (state.updateStaged) void maybeInstallStagedUpdate();
         else void startBackgroundUpdate(state.updateInfo);
+      } else if (next && !state.updateInfo && !state.updateChecked && !state.updateChecking) {
+        void autoCheckForUpdates();
       } else if (!next) {
         if (state.updateStaged) {
           state.updateStaged = false;
