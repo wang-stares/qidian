@@ -61,11 +61,11 @@ let mockUpdateStaged = false;
 
 async function mockDownloadProgress(): Promise<void> {
   const contentLength = 5_200_000;
-  let chunkLength = 0;
-  while (chunkLength < contentLength) {
-    chunkLength = Math.min(contentLength, chunkLength + 520_000);
+  let downloadedBytes = 0;
+  while (downloadedBytes < contentLength) {
+    downloadedBytes = Math.min(contentLength, downloadedBytes + 520_000);
     for (const listener of mockUpdateListeners) {
-      listener({ chunkLength, contentLength });
+      listener({ downloadedBytes, contentLength });
     }
     await sleep(120);
   }

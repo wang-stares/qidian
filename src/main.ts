@@ -9371,7 +9371,7 @@ function handleUpdateProgress(progress: UpdateProgress): void {
   const total = progress.contentLength;
   const percent =
     total > 0
-      ? Math.min(100, Math.max(0, Math.round((progress.chunkLength / total) * 100)))
+      ? Math.min(100, Math.max(0, Math.round((progress.downloadedBytes / total) * 100)))
       : null;
   if (percent === state.updateProgress) return;
   state.updateProgress = percent;
@@ -12400,8 +12400,10 @@ function releaseCard(release: Release, current: boolean): string {
 function updateActionResult(): string {
   if (state.updateInstalling) {
     const percent = state.updateProgress;
+    const installingLabel =
+      percent !== null && percent < 100 ? "正在下载并安装更新…" : "正在安装更新…";
     return `<div class="update-progress" role="status" aria-live="polite">
-        <div class="update-progress-head"><span>正在安装更新…</span><strong>${
+        <div class="update-progress-head"><span>${installingLabel}</span><strong>${
           percent == null ? "准备中" : `${percent}%`
         }</strong></div>
         <div class="update-progress-track"><span style="width:${percent ?? 0}%"></span></div>

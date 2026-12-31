@@ -502,9 +502,9 @@ export interface UpdateInfo {
   date: string;
 }
 
-/** 更新下载进度：contentLength 为总字节数，未知时为 0。 */
+/** 更新下载进度：downloadedBytes 为累计已下载字节，contentLength 未知时为 0。 */
 export interface UpdateProgress {
-  chunkLength: number;
+  downloadedBytes: number;
   contentLength: number;
 }
 

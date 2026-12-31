@@ -2,7 +2,7 @@
 //! 用户正在使用窗口时绝不主动退出或重启，安装只发生在隐藏到托盘、最小化或退出时。
 use serde::Serialize;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
@@ -206,15 +206,21 @@ fn with_download_url(raw: &serde_json::Value, url: &str) -> Option<serde_json::V
     changed.then_some(next)
 }
 
-fn progress_payload(chunk_length: usize, content_length: Option<u64>) -> serde_json::Value {
+/// 进度事件统一使用「累计已下载字节」而不是单块字节：
+/// tauri-plugin-updater 的回调参数是本次 chunk 的长度，必须由后端累加后再上报，
+/// 否则前端按 chunkLength / contentLength 算出的百分比会停留在 1% 左右来回跳。
+fn progress_payload(downloaded_bytes: u64, content_length: Option<u64>) -> serde_json::Value {
     serde_json::json!({
-        "chunkLength": chunk_length,
-        "contentLength": content_length,
+        "downloadedBytes": downloaded_bytes,
+        "contentLength": content_length.unwrap_or(0),
     })
 }
 
-fn emit_progress(app: &AppHandle, chunk_length: usize, content_length: Option<u64>) {
-    let _ = app.emit("updater://progress", progress_payload(chunk_length, content_length));
+fn emit_progress(app: &AppHandle, downloaded_bytes: u64, content_length: Option<u64>) {
+    let _ = app.emit(
+        "updater://progress",
+        progress_payload(downloaded_bytes, content_length),
+    );
 }
 
 fn emit_progress_reset(app: &AppHandle) {
@@ -256,16 +262,34 @@ async fn download_with_mirrors(app: &AppHandle, update: Update) -> Result<Staged
         };
 
         let progress_app = app.clone();
+        let mut downloaded = 0u64;
+        let mut last_emitted = 0u64;
+        let mut last_emit_at = Instant::now();
         let result = candidate
             .download(
                 move |chunk_length, content_length| {
-                    emit_progress(&progress_app, chunk_length, content_length);
+                    downloaded = downloaded.saturating_add(chunk_length as u64);
+                    let total = content_length.unwrap_or(0);
+                    // 大文件每 1% 或每 64 KB 至少上报一次，并限制高频小包 IPC；
+                    // 总长度未知时按字节步长兜底，进度条仍能平滑推进。
+                    let step = (total / 100).max(64 * 1024);
+                    let now = Instant::now();
+                    if downloaded == total
+                        || downloaded.saturating_sub(last_emitted) >= step
+                        || now.duration_since(last_emit_at) >= Duration::from_millis(120)
+                    {
+                        last_emitted = downloaded;
+                        last_emit_at = now;
+                        emit_progress(&progress_app, downloaded, content_length);
+                    }
                 },
                 || {},
             )
             .await;
         match result {
             Ok(bytes) => {
+                // 下载完成后补发 100%，即使服务端未提供 Content-Length 也能收尾。
+                emit_progress(app, bytes.len() as u64, Some(bytes.len() as u64));
                 return Ok(StagedUpdate {
                     info,
                     raw_json: raw_base,
