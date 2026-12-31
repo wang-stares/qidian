@@ -96,6 +96,9 @@ pub struct CleanupApp {
     /// 已登记的安装目录是否存在；用于标记目录缺失的失效应用。
     #[serde(default)]
     pub install_missing: bool,
+    /// 当前正在运行的、位于安装目录或可执行文件路径下的进程数量。
+    #[serde(default)]
+    pub running_processes: u32,
 }
 
 /// 已安装应用安装目录与关联数据目录的实测占用。
@@ -379,7 +382,9 @@ pub fn apps(base: &Path) -> Result<Vec<CleanupApp>, String> {
     require_installed(base)?;
     #[cfg(windows)]
     {
-        Ok(list_windows())
+        let mut apps = list_windows();
+        annotate_running(&mut apps);
+        Ok(apps)
     }
     #[cfg(not(windows))]
     {
@@ -1540,6 +1545,7 @@ fn app_from_entry(entry: &UninstallEntry) -> CleanupApp {
         uninstallable: true,
         install_date: entry.install_date.clone(),
         install_missing,
+        running_processes: 0,
     }
 }
 
@@ -1552,6 +1558,73 @@ fn list_windows() -> Vec<CleanupApp> {
         .collect();
     apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     apps
+}
+
+/// 为应用列表补充运行中进程数：匹配图标可执行文件精确路径，或位于安装目录下的进程。
+/// 安装根目录本身（如 Program Files）不会被当作匹配前缀，避免把所有程序都算成运行中。
+pub fn annotate_running(apps: &mut [CleanupApp]) {
+    #[cfg(windows)]
+    {
+        let process_paths: Vec<String> = crate::processes::list_processes()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|item| item.path)
+            .map(|path| normalize_path(Path::new(&path)))
+            .collect();
+        let root_keys: Vec<String> = install_roots()
+            .into_iter()
+            .map(|(_, root)| normalize_path(&root))
+            .collect();
+        for app in apps {
+            app.running_processes = count_running_processes(app, &process_paths, &root_keys);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        for app in apps {
+            app.running_processes = 0;
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn count_running_processes(
+    app: &CleanupApp,
+    process_paths: &[String],
+    install_root_keys: &[String],
+) -> u32 {
+    let exe = app
+        .icon_path
+        .as_deref()
+        .map(|path| normalize_path(Path::new(path)))
+        .filter(|path| path.ends_with(".exe"));
+    let dir = app
+        .install_location
+        .as_deref()
+        .map(|path| normalize_path(Path::new(path)))
+        .filter(|path| !path.is_empty() && path != "/");
+    let safe_prefix = dir
+        .filter(|dir| {
+            let dir = dir.as_str();
+            dir.len() > 3
+                && !install_root_keys
+                    .iter()
+                    .any(|root| root == dir || root.starts_with(&format!("{dir}\\")))
+        })
+        .map(|dir| format!("{dir}\\"));
+    if exe.is_none() && safe_prefix.is_none() {
+        return 0;
+    }
+    process_paths
+        .iter()
+        .filter(|path| {
+            exe.as_deref().map(|exe| path.as_str() == exe).unwrap_or(false)
+                || safe_prefix
+                    .as_deref()
+                    .map(|prefix| path.starts_with(prefix))
+                    .unwrap_or(false)
+        })
+        .count() as u32
 }
 
 /// 常见目录 / 通用词不参与数据目录匹配，避免把公共目录算到某个应用头上。
@@ -2007,36 +2080,79 @@ fn command_alive(raw: &str) -> bool {
     path.is_absolute() && path.is_file()
 }
 
+/// 根据登记项是否存在与对应文件是否存活，生成更具体的失效原因。
+#[cfg(any(windows, test))]
+fn orphan_reason_text(
+    has_uninstall: bool,
+    uninstall_alive: bool,
+    has_location: bool,
+    location_alive: bool,
+    has_icon: bool,
+    icon_alive: bool,
+) -> Option<String> {
+    if uninstall_alive || location_alive || icon_alive {
+        return None;
+    }
+    let mut missing = Vec::new();
+    if has_uninstall {
+        missing.push("卸载程序");
+    }
+    if has_location {
+        missing.push("安装目录");
+    }
+    if has_icon {
+        missing.push("图标路径");
+    }
+    match missing.len() {
+        0 => Some("没有可用的卸载登记信息".to_string()),
+        1 => Some(format!("{}不存在", missing[0])),
+        _ => Some(format!("{}均已不存在", missing.join("、"))),
+    }
+}
+
 /// 判定一条卸载登记是否已经失效：卸载程序与安装目录（含图标路径）均不存在。
 #[cfg(windows)]
 fn orphan_reason(entry: &UninstallEntry) -> Option<String> {
+    let has_uninstall = entry
+        .uninstall
+        .as_deref()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false);
     let uninstall_alive = entry
         .uninstall
         .as_deref()
         .map(command_alive)
         .unwrap_or(false);
-    if uninstall_alive {
-        return None;
-    }
+    let has_location = entry
+        .install_location
+        .as_deref()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false);
     let location_alive = entry
         .install_location
         .as_deref()
         .and_then(clean_dir)
         .map(|path| path.exists())
         .unwrap_or(false);
-    if location_alive {
-        return None;
-    }
+    let has_icon = entry
+        .display_icon
+        .as_deref()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false);
     let icon_alive = entry
         .display_icon
         .as_deref()
         .and_then(extract_path)
         .map(|path| path.exists())
         .unwrap_or(false);
-    if icon_alive {
-        return None;
-    }
-    Some("卸载程序与安装目录均已不存在".to_string())
+    orphan_reason_text(
+        has_uninstall,
+        uninstall_alive,
+        has_location,
+        location_alive,
+        has_icon,
+        icon_alive,
+    )
 }
 
 #[cfg(windows)]
@@ -2109,10 +2225,11 @@ fn export_windows(
     base: &Path,
     measures: Option<HashMap<String, ExportMeasure>>,
 ) -> Result<String, String> {
-    let apps = list_windows();
+    let mut apps = list_windows();
+    annotate_running(&mut apps);
     let mut lines = Vec::with_capacity(apps.len() + 1);
     lines.push(
-        "名称,发布者,版本,安装目录,占用字节,文件数,数据占用字节,数据文件数,总占用字节,范围,安装日期,可卸载,静默卸载,目录缺失"
+        "名称,发布者,版本,安装目录,占用字节,文件数,数据占用字节,数据文件数,总占用字节,范围,安装日期,可卸载,静默卸载,目录缺失,运行中进程"
             .to_string(),
     );
     for app in apps {
@@ -2137,6 +2254,7 @@ fn export_windows(
             if app.uninstallable { "是" } else { "否" }.to_string(),
             if app.quiet { "是" } else { "否" }.to_string(),
             if app.install_missing { "是" } else { "否" }.to_string(),
+            app.running_processes.to_string(),
         ];
         lines.push(fields.iter().map(|field| csv_field(field)).collect::<Vec<_>>().join(","));
     }
@@ -2703,6 +2821,55 @@ mod tests {
         assert!(!references.matches_name("QQPinyin"));
         assert!(references.matches_name("Chrome Cache"));
         assert!(!references.matches_name("Firefox"));
+    }
+
+    #[test]
+    fn running_process_matches_exe_or_install_prefix_safely() {
+        let app = CleanupApp {
+            id: "test".to_string(),
+            name: "Test".to_string(),
+            publisher: None,
+            version: None,
+            install_location: Some("C:\\Program Files\\Demo App".to_string()),
+            size_bytes: 0,
+            scope: String::new(),
+            icon_path: Some("C:\\Program Files\\Demo App\\demo.exe".to_string()),
+            quiet: false,
+            uninstallable: true,
+            install_date: None,
+            install_missing: false,
+            running_processes: 0,
+        };
+        let paths = vec![
+            "c:\\program files\\demo app\\demo.exe".to_string(),
+            "c:\\program files\\demo app\\helper.exe".to_string(),
+            "c:\\program files\\demo app 2\\demo.exe".to_string(),
+            "c:\\program files\\other\\demo.exe".to_string(),
+        ];
+        let roots = vec!["c:\\program files".to_string()];
+        assert_eq!(count_running_processes(&app, &paths, &roots), 2);
+
+        // 安装目录误填成盘符根或 Program Files 时，不能把全部进程算进来。
+        let mut broad = app.clone();
+        broad.install_location = Some("C:\\Program Files".to_string());
+        broad.icon_path = None;
+        assert_eq!(count_running_processes(&broad, &paths, &roots), 0);
+    }
+
+    #[test]
+    fn orphan_reason_reports_specific_missing_parts() {
+        assert_eq!(
+            orphan_reason_text(true, false, true, false, true, false),
+            Some("卸载程序、安装目录与图标路径均已不存在".to_string())
+        );
+        assert_eq!(
+            orphan_reason_text(true, false, false, false, false, false),
+            Some("卸载程序不存在".to_string())
+        );
+        // 只要卸载程序 / 目录 / 图标有一个还存活，就不能判定为残留。
+        assert_eq!(orphan_reason_text(true, true, true, false, true, false), None);
+        assert_eq!(orphan_reason_text(true, false, true, true, true, false), None);
+        assert_eq!(orphan_reason_text(true, false, true, false, true, true), None);
     }
 
 }

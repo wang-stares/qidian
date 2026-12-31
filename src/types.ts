@@ -523,6 +523,8 @@ export interface CleanupApp {
   installDate?: string | null;
   /** 已登记的安装目录是否存在。 */
   installMissing?: boolean;
+  /** 当前运行中的相关进程数量。 */
+  runningProcesses?: number;
 }
 
 /** 安装目录与关联数据目录的实测占用。 */

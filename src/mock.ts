@@ -454,6 +454,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     quiet: true,
     uninstallable: true,
     installDate: "20240318",
+    runningProcesses: 6,
   },
   {
     id: "cleanup-app-wechat",
@@ -467,6 +468,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     quiet: false,
     uninstallable: true,
     installDate: "20231102",
+    runningProcesses: 2,
   },
   {
     id: "cleanup-app-spotify",
@@ -480,6 +482,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     quiet: true,
     uninstallable: true,
     installDate: "20240527",
+    runningProcesses: 0,
   },
   {
     id: "cleanup-app-oldgame",
@@ -493,6 +496,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     quiet: true,
     uninstallable: true,
     installDate: "20220709",
+    runningProcesses: 0,
   },
   {
     id: "cleanup-app-legacytool",
@@ -507,6 +511,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     uninstallable: true,
     installDate: "20210615",
     installMissing: true,
+    runningProcesses: 0,
   },
   {
     id: "cleanup-app-oldplayer",
@@ -520,6 +525,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     quiet: true,
     uninstallable: true,
     installDate: "20230411",
+    runningProcesses: 1,
   },
   {
     id: "cleanup-app-portabletool",
@@ -533,6 +539,7 @@ let mockCleanupAppsList: CleanupApp[] = [
     quiet: false,
     uninstallable: false,
     installDate: null,
+    runningProcesses: 0,
   },
 ];
 
@@ -811,7 +818,7 @@ let mockCleanupRegistryOrphans: CleanupRegistryOrphan[] = [
       "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OldChat",
     scope: "所有用户",
     installLocation: "C:\\Program Files (x86)\\OldChat",
-    reason: "卸载程序与安装目录均已不存在",
+    reason: "卸载程序、安装目录与图标路径均已不存在",
   },
   {
     id: "cleanup-orphan-pixelworks",
@@ -822,7 +829,7 @@ let mockCleanupRegistryOrphans: CleanupRegistryOrphan[] = [
       "HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PixelWorks",
     scope: "当前用户",
     installLocation: "C:\\Users\\you\\AppData\\Local\\Programs\\PixelWorks",
-    reason: "卸载程序与安装目录均已不存在",
+    reason: "卸载程序、安装目录与图标路径均已不存在",
   },
   {
     id: "cleanup-orphan-legacytool",
@@ -833,7 +840,7 @@ let mockCleanupRegistryOrphans: CleanupRegistryOrphan[] = [
       "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LegacyTool",
     scope: "所有用户",
     installLocation: "C:\\ProgramData\\LegacyTool",
-    reason: "卸载程序与安装目录均已不存在",
+    reason: "卸载程序、安装目录与图标路径均已不存在",
   },
 ];
 
@@ -1072,9 +1079,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "cleanup",
     name: "应用管理",
-    version: "3.1.0",
-    description: "管理已安装应用：支持按名称/发布者/路径/版本搜索，按可卸载/便携版/用户范围/目录缺失筛选与多字段排序；便携版与未登记应用同样可查看详情与实测占用；「计算实际占用」同时统计安装目录、关联数据目录与文件数，关联数据目录采用加权评分匹配并规避短名误匹配，详情展示总占用构成，导出 CSV 可携带实测与数据占用；残留引用保护支持紧凑名称，支持调用自带卸载程序、清理安装目录、卸载历史、残留与注册表残留清理、失效快捷方式修复。",
-    features: ["已安装应用列表", "搜索与多条件筛选", "多字段排序", "应用详情与数据目录", "实测占用统计", "导出应用列表", "调用自带卸载程序", "完全清除安装文件夹", "卸载历史记录", "安装目录两级扫描", "应用数据目录扫描", "疑似残留标记", "忽略名单", "引用保护", "确认后删除", "注册表残留扫描", "失效快捷方式", "便携版详情与占用统计", "关联数据占用统计", "目录缺失筛选", "导出实测占用", "加权数据目录匹配", "紧凑名称引用保护"],
+    version: "4.0.0",
+    description: "管理已安装应用：支持运行中进程检测与筛选、启动台真实图标复用、名称/发布者/路径/版本搜索与多条件筛选；便携版与未登记应用同样可查看详情与实测占用；关联数据目录采用加权评分匹配并可复制路径，导出 CSV 携带实测、数据占用与运行状态；注册表残留支持详细原因、搜索与复制路径；失效快捷方式支持搜索、复制目标与打开所在文件夹；记录卸载历史摘要。",
+    features: ["已安装应用列表", "搜索与多条件筛选", "多字段排序", "应用详情与数据目录", "实测占用统计", "导出应用列表", "调用自带卸载程序", "完全清除安装文件夹", "卸载历史记录", "安装目录两级扫描", "应用数据目录扫描", "疑似残留标记", "忽略名单", "引用保护", "确认后删除", "注册表残留扫描", "失效快捷方式", "便携版详情与占用统计", "关联数据占用统计", "目录缺失筛选", "导出实测占用", "加权数据目录匹配", "紧凑名称引用保护", "运行中进程检测", "应用真实图标复用", "注册表残留搜索", "失效快捷方式搜索", "快捷方式快捷操作"],
     sizeBytes: 1320,
     dependencies: [],
     permissions: ["调用卸载程序", "删除安装目录", "需要管理员权限"],

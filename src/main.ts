@@ -380,7 +380,14 @@ interface UiState {
   cleanupAppsError: string | null;
   /** 已安装应用列表的搜索词、筛选与排序。 */
   cleanupAppQuery: string;
-  cleanupAppFilter: "all" | "uninstallable" | "portable" | "current" | "allUsers" | "missing";
+  cleanupAppFilter:
+    | "all"
+    | "uninstallable"
+    | "portable"
+    | "current"
+    | "allUsers"
+    | "missing"
+    | "running";
   cleanupAppSort: "name" | "size" | "date" | "publisher";
   cleanupAppDetailId: string | null;
   cleanupAppDetail: CleanupAppDetail | null;
@@ -389,6 +396,7 @@ interface UiState {
   cleanupAppSizes: Record<string, CleanupAppMeasure>;
   cleanupMeasureBusy: boolean;
   cleanupExportBusy: boolean;
+  cleanupRegistryQuery: string;
   cleanupRegistry: CleanupRegistryOrphan[] | null;
   cleanupRegistryLoading: boolean;
   cleanupRegistryError: string | null;
@@ -426,6 +434,7 @@ interface UiState {
   hotkeyPauseInput: string;
   hotkeyPauseBusy: boolean;
   /** 失效快捷方式：扫描结果、选择与忙碌态。 */
+  brokenQuery: string;
   brokenShortcuts: BrokenShortcut[] | null;
   brokenScanLoading: boolean;
   brokenScanError: string | null;
@@ -644,6 +653,7 @@ const state: UiState = {
   cleanupAppSizes: {},
   cleanupMeasureBusy: false,
   cleanupExportBusy: false,
+  cleanupRegistryQuery: "",
   cleanupRegistry: null,
   cleanupRegistryLoading: false,
   cleanupRegistryError: null,
@@ -676,6 +686,7 @@ const state: UiState = {
   hotkeyPausePick: "",
   hotkeyPauseInput: "",
   hotkeyPauseBusy: false,
+  brokenQuery: "",
   brokenShortcuts: null,
   brokenScanLoading: false,
   brokenScanError: null,
@@ -3987,6 +3998,7 @@ async function uninstallModule(id: ModuleId): Promise<void> {
       state.cleanupAppSizes = {};
       state.cleanupMeasureBusy = false;
       state.cleanupExportBusy = false;
+      state.cleanupRegistryQuery = "";
       state.cleanupRegistry = null;
       state.cleanupRegistryLoading = false;
       state.cleanupRegistryError = null;
@@ -4368,6 +4380,11 @@ function uninstallDialogHtml(): string {
           )}</code></div>
           <div><span>占用大小</span><strong>${size}</strong></div>
         </div>
+        ${
+          (app.runningProcesses ?? 0) > 0
+            ? `<div class="uninstall-running">${icon("info")}<span>检测到 ${app.runningProcesses} 个相关进程正在运行；建议先保存工作并退出应用，卸载程序可能会提示关闭它。</span></div>`
+            : ""
+        }
         <button class="cleanup-choice${flow.removeLeftovers ? " is-on" : ""}" role="checkbox" aria-checked="${
           flow.removeLeftovers
         }" data-uninstall-action="toggle-leftovers"${flow.stage === "confirm" ? "" : " disabled"}>
@@ -7977,6 +7994,7 @@ const CLEANUP_APP_FILTERS = [
   { id: "all", label: "全部" },
   { id: "uninstallable", label: "带卸载程序" },
   { id: "portable", label: "便携版" },
+  { id: "running", label: "运行中" },
   { id: "current", label: "当前用户" },
   { id: "allUsers", label: "所有用户" },
   { id: "missing", label: "目录缺失" },
@@ -8053,6 +8071,7 @@ function matchCleanupAppFilter(
   if (filter === "current") return app.scope.includes("当前");
   if (filter === "allUsers") return app.scope.includes("所有");
   if (filter === "missing") return Boolean(app.installMissing);
+  if (filter === "running") return (app.runningProcesses ?? 0) > 0;
   return true;
 }
 
@@ -8067,6 +8086,24 @@ function cleanupAppGlyph(name: string): string {
   return `<span class="cleanup-app-glyph" style="--glyph-hue:${hue}" aria-hidden="true">${escapeHtml(
     first.toUpperCase(),
   )}</span>`;
+}
+
+/** 卸载登记与启动台应用匹配时复用真实图标，匹配不到再退回首字母图标。 */
+function cleanupAppGlyphHtml(app: CleanupApp): string {
+  const matched = state.apps.find((entry) => cleanupAppMatchesEntry(entry, app));
+  if (matched) {
+    const hasIcon = Boolean(
+      matched.visual ||
+        cachedIcon(matched.id) ||
+        (!protocolIconMiss.has(matched.id) && api.iconUrl(matched.id)),
+    );
+    if (hasIcon) {
+      return `<span class="cleanup-app-glyph is-app-icon" aria-hidden="true">${renderIconMarkup(
+        matched,
+      )}</span>`;
+    }
+  }
+  return cleanupAppGlyph(app.name);
 }
 
 function cleanupAppDetailHtml(app: CleanupApp): string {
@@ -8116,6 +8153,9 @@ function cleanupAppDetailHtml(app: CleanupApp): string {
     `用户范围 ${detail.scope || "—"}`,
   ];
   if (detail.quietCommand) metaItems.push("支持静默卸载");
+  if ((app.runningProcesses ?? 0) > 0) {
+    metaItems.push(`运行中 ${app.runningProcesses} 个进程`);
+  }
   const dataDirs =
     detail.dataDirs.length > 0
       ? `<div class="cleanup-detail-dirs">${detail.dataDirs
@@ -8125,6 +8165,11 @@ function cleanupAppDetailHtml(app: CleanupApp): string {
                 <div class="cleanup-path" title="${escapeHtml(dir.path)}">${escapeHtml(dir.path)}</div>
                 <div class="cleanup-meta">${formatBytes(dir.sizeBytes)} · ${dir.files} 个文件</div>
               </div>
+              <button class="ghost-btn cleanup-icon-btn" data-settings-action="cleanup-copy" data-copy="${escapeHtml(
+                dir.path,
+              )}" title="复制目录路径" aria-label="复制 ${escapeHtml(
+                dir.path,
+              )}">${icon("doc")}</button>
               <button class="ghost-btn" data-settings-action="cleanup-open" data-path="${escapeHtml(
                 dir.path,
               )}">打开</button>
@@ -8228,12 +8273,16 @@ function cleanupAppRow(app: CleanupApp): string {
       )}">卸载</button>`
     : "";
   const row = `<div class="cleanup-app-row">
-    ${cleanupAppGlyph(app.name)}
+    ${cleanupAppGlyphHtml(app)}
     <div class="cleanup-copy">
       <div class="cleanup-name">${escapeHtml(app.name)}${
         app.uninstallable
           ? ""
           : `<span class="cleanup-badge is-portable">便携版</span>`
+      }${
+        (app.runningProcesses ?? 0) > 0
+          ? `<span class="cleanup-badge is-running" title="当前检测到 ${app.runningProcesses} 个相关进程正在运行">运行中 ${app.runningProcesses}</span>`
+          : ""
       }${
         app.installMissing
           ? `<span class="cleanup-badge is-missing" title="已登记的安装目录不存在">${icon(
@@ -8532,6 +8581,12 @@ async function loadBrokenShortcuts(): Promise<void> {
   }
 }
 
+function shortcutParentDir(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const index = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+  return index > 0 ? trimmed.slice(0, index) : trimmed;
+}
+
 function brokenShortcutRow(item: BrokenShortcut): string {
   const selected = state.brokenSelected.has(item.path);
   return `<div class="shortcut-row${selected ? " is-selected" : ""}">
@@ -8549,19 +8604,80 @@ function brokenShortcutRow(item: BrokenShortcut): string {
       }</div>
       <div class="shortcut-reason">${escapeHtml(item.reason)}</div>
     </div>
-    <button class="ghost-btn" data-settings-action="shortcut-relocate-open" data-path="${escapeHtml(
-      item.path,
-    )}" data-name="${escapeHtml(item.name)}" data-target="${escapeHtml(item.target ?? "")}"${
-      state.brokenBusy ? " disabled" : ""
-    }>重新定位</button>
+    <div class="shortcut-actions">
+      ${
+        item.target
+          ? `<button class="ghost-btn cleanup-icon-btn" data-settings-action="cleanup-copy" data-copy="${escapeHtml(
+              item.target,
+            )}" title="复制目标路径" aria-label="复制 ${escapeHtml(
+              item.name,
+            )} 的目标路径">${icon("doc")}</button>`
+          : ""
+      }
+      <button class="ghost-btn cleanup-icon-btn" data-settings-action="cleanup-open" data-path="${escapeHtml(
+        shortcutParentDir(item.path),
+      )}" title="打开所在文件夹" aria-label="打开 ${escapeHtml(
+        item.name,
+      )} 所在文件夹">${icon("folder")}</button>
+      <button class="ghost-btn" data-settings-action="shortcut-relocate-open" data-path="${escapeHtml(
+        item.path,
+      )}" data-name="${escapeHtml(item.name)}" data-target="${escapeHtml(item.target ?? "")}"${
+        state.brokenBusy ? " disabled" : ""
+      }>重新定位</button>
+    </div>
   </div>`;
+}
+
+function filteredBrokenShortcuts(): BrokenShortcut[] {
+  const list = state.brokenShortcuts ?? [];
+  const query = state.brokenQuery.trim().toLowerCase();
+  if (!query) return list;
+  return list.filter((item) =>
+    [item.name, item.path, item.target ?? "", item.reason, item.kind]
+      .join(" ")
+      .toLowerCase()
+      .includes(query),
+  );
+}
+
+function brokenShortcutListHtml(): string {
+  const list = state.brokenShortcuts ?? [];
+  const filtered = filteredBrokenShortcuts();
+  const query = state.brokenQuery.trim();
+  const selectedCount = list.filter((item) => state.brokenSelected.has(item.path)).length;
+  if (filtered.length === 0) {
+    return `<div class="perf-empty-scan">${icon("search")}<span>没有匹配「${escapeHtml(
+      query,
+    )}」的失效快捷方式。</span></div>`;
+  }
+  const allFilteredSelected = filtered.every((item) =>
+    state.brokenSelected.has(item.path),
+  );
+  return `<div class="cleanup-summary">
+      <span>共 ${list.length} 个失效快捷方式${
+        query ? ` · 匹配 ${filtered.length}` : ""
+      } · 已选 ${selectedCount} 个</span>
+      <span>扫描只读，不会自动修改你的快捷方式</span>
+    </div>
+    <div class="shortcut-list">${filtered.map(brokenShortcutRow).join("")}</div>
+    <div class="cleanup-actions">
+      <button class="ghost-btn" data-settings-action="shortcut-select-all"${
+        state.brokenBusy ? " disabled" : ""
+      }>${allFilteredSelected ? "取消全选" : "全选"}</button>
+      <span>已选 ${selectedCount} 个</span>
+      <button class="mini-danger" data-settings-action="shortcut-delete"${
+        state.brokenBusy || selectedCount === 0 ? " disabled" : ""
+      }>${state.brokenBusy ? "删除中…" : "删除选中"}</button>
+    </div>`;
+}
+
+function refreshBrokenShortcutList(): void {
+  const wrap = document.querySelector<HTMLElement>(".cleanup-broken-wrap");
+  if (wrap) wrap.innerHTML = brokenShortcutListHtml();
 }
 
 function cleanupBrokenSection(): string {
   const list = state.brokenShortcuts;
-  const selectedCount = list
-    ? list.filter((item) => state.brokenSelected.has(item.path)).length
-    : 0;
   const body = state.brokenScanLoading
     ? perfState("正在扫描桌面与开始菜单中的快捷方式……")
     : state.brokenScanError
@@ -8570,20 +8686,17 @@ function cleanupBrokenSection(): string {
         ? `<div class="perf-empty-scan">${icon("info")}<span>点击「扫描」检查桌面与开始菜单中的失效快捷方式。扫描只读，不会自动修改你的快捷方式。</span></div>`
         : list.length === 0
           ? `<div class="perf-empty-scan">${icon("check")}<span>没有发现失效的快捷方式</span></div>`
-          : `<div class="cleanup-summary">
-               <span>共 ${list.length} 个失效快捷方式 · 已选 ${selectedCount} 个</span>
-               <span>扫描只读，不会自动修改你的快捷方式</span>
+          : `<div class="cleanup-toolbar-card">
+               <div class="cleanup-toolbar-main">
+                 <label class="cleanup-search">
+                   ${icon("search")}
+                   <input type="search" placeholder="搜索名称、目标路径或失效原因" value="${escapeHtml(
+                     state.brokenQuery,
+                   )}" data-broken-search aria-label="搜索失效快捷方式" />
+                 </label>
+               </div>
              </div>
-             <div class="shortcut-list">${list.map(brokenShortcutRow).join("")}</div>
-             <div class="cleanup-actions">
-               <button class="ghost-btn" data-settings-action="shortcut-select-all"${
-                 state.brokenBusy ? " disabled" : ""
-               }>${selectedCount > 0 && selectedCount === list.length ? "取消全选" : "全选"}</button>
-               <span>已选 ${selectedCount} 个</span>
-               <button class="mini-danger" data-settings-action="shortcut-delete"${
-                 state.brokenBusy || selectedCount === 0 ? " disabled" : ""
-               }>${state.brokenBusy ? "删除中…" : "删除选中"}</button>
-             </div>`;
+             <div class="cleanup-broken-wrap">${brokenShortcutListHtml()}</div>`;
   return `<div class="cleanup-pane-inner">
     <div class="cleanup-pane-head">
       <p class="cleanup-pane-desc">检查桌面与开始菜单中目标丢失的快捷方式；扫描只读，可逐个重新定位或删除选中项。</p>
@@ -8633,11 +8746,15 @@ function toggleBrokenShortcut(path: string): void {
 }
 
 function toggleBrokenSelectAll(): void {
-  const list = state.brokenShortcuts ?? [];
-  const allSelected = list.length > 0 && list.every((item) => state.brokenSelected.has(item.path));
-  state.brokenSelected = allSelected
-    ? new Set<string>()
-    : new Set(list.map((item) => item.path));
+  const visible = filteredBrokenShortcuts();
+  if (visible.length === 0) return;
+  const allSelected = visible.every((item) => state.brokenSelected.has(item.path));
+  const next = new Set(state.brokenSelected);
+  for (const item of visible) {
+    if (allSelected) next.delete(item.path);
+    else next.add(item.path);
+  }
+  state.brokenSelected = next;
   refreshActive();
 }
 
@@ -8858,14 +8975,76 @@ function cleanupRegistryRow(item: CleanupRegistryOrphan): string {
         item.keyPath,
       )}</div>
     </div>
+    <button class="ghost-btn cleanup-icon-btn" data-settings-action="cleanup-copy" data-copy="${escapeHtml(
+      item.keyPath,
+    )}" title="复制注册表路径" aria-label="复制 ${escapeHtml(
+      item.name,
+    )} 的注册表路径">${icon("doc")}</button>
   </div>`;
+}
+
+function filteredCleanupRegistry(): CleanupRegistryOrphan[] {
+  const list = state.cleanupRegistry ?? [];
+  const query = state.cleanupRegistryQuery.trim().toLowerCase();
+  if (!query) return list;
+  return list.filter((item) =>
+    [
+      item.name,
+      item.publisher ?? "",
+      item.version ?? "",
+      item.keyPath,
+      item.installLocation ?? "",
+      item.reason,
+      item.scope,
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(query),
+  );
+}
+
+function cleanupRegistryListHtml(): string {
+  const list = state.cleanupRegistry ?? [];
+  const filtered = filteredCleanupRegistry();
+  const query = state.cleanupRegistryQuery.trim();
+  if (filtered.length === 0) {
+    return `<div class="perf-empty-scan">${icon("search")}<span>没有匹配「${escapeHtml(
+      query,
+    )}」的失效卸载登记。</span></div>`;
+  }
+  const selectedCount = list.filter((item) =>
+    state.cleanupRegistrySelected.has(item.id),
+  ).length;
+  const allFilteredSelected = filtered.every((item) =>
+    state.cleanupRegistrySelected.has(item.id),
+  );
+  return `<div class="cleanup-summary">
+      <span>共 ${list.length} 个失效卸载登记${
+        query ? ` · 匹配 ${filtered.length}` : ""
+      } · 已选 ${selectedCount} 个</span>
+      <span>删除只移除 Uninstall 注册表项，不删除文件</span>
+    </div>
+    <div class="cleanup-list">${filtered.map(cleanupRegistryRow).join("")}</div>
+    <div class="cleanup-actions">
+      <button class="ghost-btn" data-settings-action="cleanup-registry-select-all"${
+        state.cleanupRegistryBusy ? " disabled" : ""
+      }>${allFilteredSelected ? "取消全选" : "全选"}</button>
+      <span>已选 ${selectedCount} 个</span>
+      <button class="mini-danger${
+        state.cleanupRegistryPending ? " is-confirming" : ""
+      }" data-settings-action="cleanup-registry-delete"${
+        state.cleanupRegistryBusy || selectedCount === 0 ? " disabled" : ""
+      }>${state.cleanupRegistryBusy ? "删除中…" : state.cleanupRegistryPending ? "确认删除注册表项" : "删除选中"}</button>
+    </div>`;
+}
+
+function refreshCleanupRegistryList(): void {
+  const wrap = document.querySelector<HTMLElement>(".cleanup-registry-wrap");
+  if (wrap) wrap.innerHTML = cleanupRegistryListHtml();
 }
 
 function cleanupRegistrySection(): string {
   const list = state.cleanupRegistry;
-  const selectedCount = list
-    ? list.filter((item) => state.cleanupRegistrySelected.has(item.id)).length
-    : 0;
   const last = state.cleanupRegistryLast
     ? `<div class="cleanup-result" role="status">${icon("check")}<span>已删除 ${
         state.cleanupRegistryLast.removed.length
@@ -8890,24 +9069,17 @@ function cleanupRegistrySection(): string {
           ? `<div class="perf-empty-scan">${icon("info")}<span>点击「扫描」检查卸载登记：卸载程序与安装目录（含图标路径）均已不存在时判定为残留。删除只移除注册表项，不会删除任何文件。</span></div>`
           : list.length === 0
             ? `<div class="perf-empty-scan">${icon("check")}<span>没有发现失效的卸载登记。</span></div>`
-            : `<div class="cleanup-summary">
-                 <span>共 ${list.length} 个失效卸载登记 · 已选 ${selectedCount} 个</span>
-                 <span>删除只移除 Uninstall 注册表项，不删除文件</span>
+            : `<div class="cleanup-toolbar-card">
+                 <div class="cleanup-toolbar-main">
+                   <label class="cleanup-search">
+                     ${icon("search")}
+                     <input type="search" placeholder="搜索应用名、发布者、安装目录或注册表路径" value="${escapeHtml(
+                       state.cleanupRegistryQuery,
+                     )}" data-cleanup-registry-search aria-label="搜索注册表残留" />
+                   </label>
+                 </div>
                </div>
-               <div class="cleanup-list">${list.map(cleanupRegistryRow).join("")}</div>
-               <div class="cleanup-actions">
-                 <button class="ghost-btn" data-settings-action="cleanup-registry-select-all"${
-                   state.cleanupRegistryBusy ? " disabled" : ""
-                 }>${
-                   selectedCount > 0 && selectedCount === list.length ? "取消全选" : "全选"
-                 }</button>
-                 <span>已选 ${selectedCount} 个</span>
-                 <button class="mini-danger${
-                   state.cleanupRegistryPending ? " is-confirming" : ""
-                 }" data-settings-action="cleanup-registry-delete"${
-                   state.cleanupRegistryBusy || selectedCount === 0 ? " disabled" : ""
-                 }>${state.cleanupRegistryBusy ? "删除中…" : state.cleanupRegistryPending ? "确认删除注册表项" : "删除选中"}</button>
-               </div>`;
+               <div class="cleanup-registry-wrap">${cleanupRegistryListHtml()}</div>`;
   return `<div class="cleanup-pane-inner">
     <div class="cleanup-pane-head">
       <p class="cleanup-pane-desc">检查失效的卸载登记；删除只移除 Uninstall 注册表项，不会删除任何文件。</p>
@@ -8937,7 +9109,15 @@ function cleanupHistorySection(): string {
           ? `<div class="perf-empty-scan">${icon("info")}<span>通过启点卸载应用后，会在这里保留最近 40 条记录。</span></div>`
           : list.length === 0
             ? `<div class="perf-empty-scan">${icon("check")}<span>还没有卸载记录。</span></div>`
-            : `<div class="cleanup-history-list">${list
+            : `<div class="cleanup-summary">
+                 <span>共 ${list.length} 条记录 · 成功 ${
+                   list.filter((record) => record.ok).length
+                 } 条 · 累计清理 ${formatBytes(
+                   list.reduce((sum, record) => sum + record.freedBytes, 0),
+                 )}</span>
+                 <span>仅保存在本机 · 最多保留 40 条</span>
+               </div>
+               <div class="cleanup-history-list">${list
                 .map(
                   (record) => `<div class="cleanup-history-row${
                     record.ok ? "" : " is-failed"
@@ -9291,12 +9471,15 @@ function toggleCleanupRegistry(id: string): void {
 
 function toggleCleanupRegistrySelectAll(): void {
   if (state.cleanupRegistryBusy) return;
-  const list = state.cleanupRegistry ?? [];
-  const allSelected =
-    list.length > 0 && list.every((item) => state.cleanupRegistrySelected.has(item.id));
-  state.cleanupRegistrySelected = allSelected
-    ? new Set<string>()
-    : new Set(list.map((item) => item.id));
+  const visible = filteredCleanupRegistry();
+  if (visible.length === 0) return;
+  const allSelected = visible.every((item) => state.cleanupRegistrySelected.has(item.id));
+  const next = new Set(state.cleanupRegistrySelected);
+  for (const item of visible) {
+    if (allSelected) next.delete(item.id);
+    else next.add(item.id);
+  }
+  state.cleanupRegistrySelected = next;
   state.cleanupRegistryPending = false;
   refreshActive();
 }
@@ -12836,6 +13019,7 @@ async function onModalClick(event: MouseEvent): Promise<void> {
         value === "all" ||
         value === "uninstallable" ||
         value === "portable" ||
+        value === "running" ||
         value === "current" ||
         value === "allUsers" ||
         value === "missing"
@@ -14829,6 +15013,21 @@ els.contentBody.addEventListener("input", (event) => {
   if (folderSearch) {
     state.cleanupFolderQuery = folderSearch.value;
     refreshCleanupFolderList();
+    return;
+  }
+  const registrySearch = target.closest<HTMLInputElement>("[data-cleanup-registry-search]");
+  if (registrySearch) {
+    state.cleanupRegistryQuery = registrySearch.value;
+    state.cleanupRegistrySelected = new Set<string>();
+    state.cleanupRegistryPending = false;
+    refreshCleanupRegistryList();
+    return;
+  }
+  const brokenSearch = target.closest<HTMLInputElement>("[data-broken-search]");
+  if (brokenSearch) {
+    state.brokenQuery = brokenSearch.value;
+    state.brokenSelected = new Set<string>();
+    refreshBrokenShortcutList();
     return;
   }
   const optSearch = target.closest<HTMLInputElement>("[data-opt-search]");

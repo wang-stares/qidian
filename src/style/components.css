@@ -3193,6 +3193,24 @@
   background: var(--accent-soft);
 }
 
+.shortcut-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+}
+
+.shortcut-actions .ghost-btn {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 9.5px;
+}
+
+.shortcut-actions .cleanup-icon-btn {
+  width: 28px;
+  padding: 0 !important;
+}
+
 .shortcut-copy {
   display: grid;
   gap: 3px;
@@ -6825,6 +6843,19 @@ mark {
   color: var(--text-2);
 }
 
+.cleanup-badge.is-running {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cleanup-badge.is-running::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
 .cleanup-badge.is-missing {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
@@ -6978,6 +7009,20 @@ mark {
 
 [data-mode="dark"] .cleanup-app-glyph {
   color: hsl(var(--glyph-hue, 215) 72% 74%);
+}
+
+.cleanup-app-glyph.is-app-icon {
+  overflow: hidden;
+  padding: 0;
+  background: var(--surface-2);
+}
+
+.cleanup-app-glyph.is-app-icon img,
+.cleanup-app-glyph.is-app-icon .mock-icon {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: contain;
 }
 
 .cleanup-app-size {
@@ -7473,6 +7518,28 @@ mark {
   border: 1px solid var(--divider);
   border-radius: 9px;
   background: var(--surface-2);
+}
+
+.uninstall-running {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--stroke));
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--text-2);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.uninstall-running svg {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  margin-top: 1px;
+  color: var(--accent);
 }
 
 .uninstall-facts > div {

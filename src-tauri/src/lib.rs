@@ -905,6 +905,7 @@ fn cleanup_extra_app(
         uninstallable: false,
         install_date: None,
         install_missing,
+        running_processes: 0,
     };
     Some((app, exe, normalized_dir))
 }
@@ -958,6 +959,7 @@ async fn cleanup_apps(
         added += 1;
         apps.push(app);
     }
+    cleanup::annotate_running(&mut apps);
     apps.sort_by(|a, b| {
         b.uninstallable
             .cmp(&a.uninstallable)
