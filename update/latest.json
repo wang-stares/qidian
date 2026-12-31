@@ -1,11 +1,11 @@
 {
-  "version": "3.16.1",
-  "notes": "### 修复更新下载失败后不再重试\n\n- **自动退避重试**：开启静默自动更新时，检查更新或后台下载失败后会按 30 秒、1 分钟、2 分钟、5 分钟、10 分钟、20 分钟、30 分钟逐次退避自动重试；下载成功后重置退避计数，网络恢复后无需重启或手动点击。\n- **重试状态可见**：关于页在失败提示后显示下一次自动重试时间，主按钮改为「重试下载并安装」，手动点击会立即重新检查并下载；关闭自动更新会取消等待中的重试。\n- **覆盖手动重试路径**：手动点击安装时若下载阶段失败，同样会按退避策略重新进入后台重试，不再出现一次失败后停住不动的情况。",
-  "pub_date": "2026-12-31T01:48:46Z",
+  "version": "3.17.0",
+  "notes": "### 内存管理全面升级（内存管理插件 3.0.0）\n\n- **自动模式自适应巡检**：在 Windows 低 / 高内存通知即时响应的基础上，增加按压力与趋势自适应调整的巡检（紧张 15 秒、偏高 30 秒、平稳 30–60 秒、充裕 120–300 秒），避免系统低内存通知触发偏晚时错过自定义阈值或 60 秒预测窗口；巡检切换同样受指数退避冷却保护。\n- **前台应用整组保护**：自动候选改为跳过当前前台应用的全部同名进程（浏览器、Electron 编辑器等多进程应用不再只保护前台窗口 PID），候选列表新增「前台使用中」标记并计入释放报告的跳过统计；手动选择仍可释放。\n- **可见低内存释放**：窗口可见时，进入低占用档位且由阈值、趋势预测、紧急低内存或提交压力触发时立即释放一次工作集；隐藏时继续无条件释放，全屏 / 电池避让保持不变。\n- **时间加权平滑与连续阈值**：使用率 EWMA 改为按实际经过时间计算权重（半衰期 30 秒），适配不同采样间隔；智能阈值在 8 / 12 / 16 / 24 / 32 / 64 / 128 GB 关键容量之间平滑插值；电池供电按电量分级下调 5–8 个百分点（电量越低越积极）。\n- **空闲释放自适应冷却**：空闲释放冷却不再固定 10 分钟——压力紧张时缩短为 5 分钟，上次回收很少时延长到 15–20 分钟，正常回收保持 10 分钟。\n- **修复与统计**：修复跨本地午夜时今日释放量仍按 UTC 日期判断导致显示不更新的问题；释放报告新增前台跳过数，算法说明同步更新为时间加权回归、置信度缩放与自适应巡检。\n- **插件版本**：内存管理插件升级到 3.0.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
+  "pub_date": "2026-12-31T03:20:59Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v3.16.1/QiDian-Setup-3.16.1-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTlscjJWaFg0ZHUvemYvM1Z6eEVVTWFlUUpqa0c5Wmt1SWErSVBKU1FTVERxZnI1MFVid0VCcGZQVmFTUmNXdXFxVDgycnhMd3I1L0tFQkY3UEtQOWdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjgxNzI2CWZpbGU6UWlEaWFuLVNldHVwLTMuMTYuMS14NjQuZXhlCXZlcnNpb246My4xNi4xCnhQck5VS0U2VmYxdHh4ejFJRGRsR1djMjJyelMyb0Z1V2hnbVl6Zzc4c3lBZ1pwUDhSUDljZHArNkltd3FLemJLcVpMTlc1MXdJY2JTbVZ2VzZHZkN3PT0K"
+      "url": "https://github.com/wang-stares/qidian/releases/download/v3.17.0/QiDian-Setup-3.17.0-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdXdKbW5vT1c3THZ1UnBDNTUvakg2OHN6QyszZ1M0cm4wa1BTNUFUeWhRYVZGd0xrWSs1eENvbXdZUmNvbkFHZkZIb015b0crTTdQSTNHUXVPcVNEMmdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Njg3MjU5CWZpbGU6UWlEaWFuLVNldHVwLTMuMTcuMC14NjQuZXhlCXZlcnNpb246My4xNy4wCk0zT2dMMDc1MGxpVWsxR21wS2RVaDVIbWlsSkJZZFdKdnRwYkkrNXphZEdKU1drODRUcEVnNUlSbzFyR3EvRjdqZUIwZ011alBHandKZzJ3WGhzV0RRPT0K"
     }
   }
 }
