@@ -1,10 +1,11 @@
 use crate::memory_algo::{
-    adaptive_interval, analyze_trend, auto_cooldown_ms, ceil_secs, depth_profile, duration_ms,
-    evaluate_pressure, normalize_depth, reserve_bytes, score_candidate, select_plan, update_yield,
-    DepthProfile, PlanSlot, PressureComponents, PressureParams, TrendEstimate, TrendSample,
-    DEFAULT_YIELD, FORECAST_HORIZON_SEC, IDLE_TRIM_AFTER_MS, IDLE_TRIM_COOLDOWN_MS,
-    IDLE_TRIM_MIN_PRESSURE, IDLE_TRIM_MIN_USED_PERCENT, MAX_TREND_SAMPLES, SAMPLE_INTERVAL_MS,
-    TREND_WINDOW_MS,
+    adaptive_interval, analyze_trend, apply_power_thresholds, auto_cooldown_ms, ceil_secs,
+    depth_profile, duration_ms, evaluate_pressure, idle_cooldown_ms, normalize_depth,
+    reserve_bytes, score_candidate, select_plan, smart_thresholds, smooth_used, update_yield,
+    DepthProfile, PlanSlot,
+    PressureComponents, PressureParams, TrendEstimate, TrendSample, DEFAULT_YIELD,
+    FORECAST_HORIZON_SEC, IDLE_TRIM_AFTER_MS, IDLE_TRIM_MIN_PRESSURE, IDLE_TRIM_MIN_USED_PERCENT,
+    MAX_TREND_SAMPLES, SAMPLE_INTERVAL_MS, TREND_WINDOW_MS,
 };
 use crate::models::Settings;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,7 @@ const STATS_WRITE_INTERVAL_MS: u64 = 60_000;
 
 static LOW_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAST_IDLE_TRIM: AtomicU64 = AtomicU64::new(0);
+static LAST_IDLE_TRIM_FREED: AtomicU64 = AtomicU64::new(0);
 static HISTORY: Mutex<Vec<LastAction>> = Mutex::new(Vec::new());
 static STATS: Mutex<PersistedStats> = Mutex::new(PersistedStats {
     released_bytes: 0,
@@ -41,6 +43,7 @@ static STATS_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 static LAST_STATS_WRITE: AtomicU64 = AtomicU64::new(0);
 static ENGINE: Mutex<EngineState> = Mutex::new(EngineState {
     ewma_used: 0.0,
+    ewma_at: 0,
     samples: VecDeque::new(),
     decision: None,
     switch_streak: 0,
@@ -166,6 +169,8 @@ pub struct TrimReport {
     pub scanned_apps: u32,
     pub eligible_apps: u32,
     pub skipped_protected: u32,
+    /// 前台应用（整组进程）被自动候选跳过；手动释放仍可选择。
+    pub skipped_foreground: u32,
     pub skipped_cooldown: u32,
     pub skipped_small: u32,
     pub selected_apps: u32,
@@ -188,6 +193,8 @@ pub struct MemoryCandidate {
     pub reclaimable_bytes: u64,
     pub priority: u32,
     pub protected: bool,
+    /// 当前前台应用组：自动释放跳过，手动选择仍可释放。
+    pub foreground: bool,
     pub in_cooldown: bool,
     pub cooldown_remaining_sec: u32,
     pub selected: bool,
@@ -266,6 +273,7 @@ pub struct MemoryStatus {
 
 struct EngineState {
     ewma_used: f64,
+    ewma_at: u64,
     samples: VecDeque<StoredSample>,
     decision: Option<PolicyDecision>,
     switch_streak: u32,
@@ -464,6 +472,7 @@ pub fn init(base: &Path) {
     }
     if let Ok(mut engine) = ENGINE.lock() {
         engine.ewma_used = 0.0;
+        engine.ewma_at = 0;
         engine.samples.clear();
         engine.decision = None;
         engine.switch_streak = 0;
@@ -476,6 +485,7 @@ pub fn init(base: &Path) {
         trim.clear();
     }
     LAST_IDLE_TRIM.store(0, Ordering::SeqCst);
+    LAST_IDLE_TRIM_FREED.store(0, Ordering::SeqCst);
     LOW_ACTIVE.store(false, Ordering::SeqCst);
 }
 
@@ -503,8 +513,14 @@ fn observe(settings: &Settings, now: u64) -> PressureAssessment {
 
     if engine.ewma_used <= 0.0 && engine.samples.is_empty() {
         engine.ewma_used = used_pct;
-    } else {
-        engine.ewma_used = engine.ewma_used * 0.65 + used_pct * 0.35;
+        engine.ewma_at = now;
+    } else if now > engine.ewma_at {
+        engine.ewma_used = smooth_used(
+            engine.ewma_used,
+            used_pct,
+            now.saturating_sub(engine.ewma_at),
+        );
+        engine.ewma_at = now;
     }
 
     let should_sample = match engine.samples.back() {
@@ -618,13 +634,13 @@ fn build_status(settings: &Settings, assessment: &PressureAssessment) -> MemoryS
         .lock()
         .map(|value| value.clone())
         .unwrap_or_default();
+    let (today_peak, today_min, today_adjust) = observe_today(assessment, now);
     let stats = STATS.lock().map(|value| value.clone()).unwrap_or_default();
-    let today_released = if stats.today_at / 86_400_000 == now / 86_400_000 {
+    let today_released = if stats.today_key == local_day_key(now) {
         stats.today_released_bytes
     } else {
         0
     };
-    let (today_peak, today_min, today_adjust) = observe_today(assessment, now);
     let (decision, series) = match ENGINE.lock() {
         Ok(engine) => {
             let series = engine
@@ -765,29 +781,9 @@ fn observe_today(assessment: &PressureAssessment, now: u64) -> (u32, u64, u64) {
     values
 }
 
-/// 按物理内存总量给出基线阈值，机器换内存后自动变化。
-pub fn smart_thresholds(total: u64) -> (u32, u32) {
-    let gb = total as f64 / 1024.0 / 1024.0 / 1024.0;
-    if gb <= 8.5 {
-        (80, 50)
-    } else if gb <= 12.5 {
-        (82, 52)
-    } else if gb <= 16.5 {
-        (85, 55)
-    } else if gb <= 24.5 {
-        (87, 60)
-    } else if gb <= 32.5 {
-        (88, 62)
-    } else if gb <= 64.5 {
-        (90, 65)
-    } else {
-        (90, 70)
-    }
-}
-
-/// 电池供电时各下调 5 个百分点，插电时按当前策略执行。
+/// 电池供电时按电量分级下调阈值，插电时按当前策略执行。
 fn effective_thresholds_for(settings: &Settings, total: u64) -> (u32, u32) {
-    let (mut low, mut recover) = if settings.memory_smart_thresholds {
+    let (low, recover) = if settings.memory_smart_thresholds {
         smart_thresholds(total)
     } else {
         (
@@ -795,13 +791,14 @@ fn effective_thresholds_for(settings: &Settings, total: u64) -> (u32, u32) {
             settings.memory_recover_percent,
         )
     };
-    let (source, _) = power_state();
-    if settings.memory_power_aware && source == "battery" {
-        low = low.saturating_sub(5).max(60);
-        recover = recover.saturating_sub(5).max(20);
-    }
-    recover = recover.min(low.saturating_sub(5));
-    (low, recover)
+    let (source, battery_percent) = power_state();
+    apply_power_thresholds(
+        low,
+        recover,
+        settings.memory_power_aware,
+        source == "battery",
+        battery_percent,
+    )
 }
 
 /// 可用内存低于物理内存的 5%（至少 1 GB）时视为紧急，直接降档。
@@ -930,8 +927,9 @@ pub fn apply_policy(app: &tauri::AppHandle, settings: &Settings, reason: &str) -
     let current = LOW_ACTIVE.load(Ordering::SeqCst);
     let low_event = reason == "系统低内存";
     let recovered_event = reason == "系统内存恢复";
-    let timer = reason == "定时检查";
+    let timer = reason == "定时检查" || reason == "自动巡检";
 
+    let hidden = window_hidden(app);
     let mut trigger: &str;
     let mut target: bool;
     if settings.memory_mode == "manual" {
@@ -965,9 +963,22 @@ pub fn apply_policy(app: &tauri::AppHandle, settings: &Settings, reason: &str) -
         trigger = "hold";
     }
 
+    // 窗口隐藏期间始终维持低占用；压力恢复由窗口显示时重新评估，避免后台巡检
+    // 或高内存通知把隐藏的启点悄悄恢复到正常档位。
+    if hidden {
+        target = true;
+        if !matches!(
+            trigger,
+            "emergency" | "event_low" | "commit" | "threshold" | "predictive"
+        ) {
+            trigger = "hidden";
+        }
+    }
+
     let mut blocked = false;
     let mut cooldown_remaining = 0u32;
     if timer
+        && !hidden
         && target != current
         && !assessment.emergency_low
         && !assessment.commit_pressure
@@ -992,12 +1003,30 @@ pub fn apply_policy(app: &tauri::AppHandle, settings: &Settings, reason: &str) -
 
     let paused = settings.memory_pause_fullscreen && fullscreen_active();
     let mut freed = 0u64;
-    if target && window_hidden(app) && !paused {
-        if settings.memory_drop_icons {
+    if target && !paused {
+        let pressure_trigger = matches!(
+            trigger,
+            "threshold" | "predictive" | "emergency" | "commit" | "event_low"
+        );
+        let last_trim_at = LAST_TRIM
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|report| report.at))
+            .unwrap_or(0);
+        let trim_recent = last_trim_at > 0 && now.saturating_sub(last_trim_at) < 60_000;
+        // 隐藏时只在刚切换低占用或再次收到低内存压力且距上次释放超过 60 秒时释放，
+        // 避免后台巡检重复扫描；窗口可见时只在本次真正进入低占用时释放一次。
+        let hidden_release = hidden && (changed || (pressure_trigger && !trim_recent));
+        let visible_pressure_release = !hidden
+            && changed
+            && settings.memory_trim_working_set
+            && pressure_trigger;
+        if hidden_release && settings.memory_drop_icons {
             let _ = app.emit("memory-squeeze", ());
         }
-        if settings.memory_trim_working_set {
-            let outcome = trim_by_scope(settings, "隐藏释放");
+        if settings.memory_trim_working_set && (hidden_release || visible_pressure_release) {
+            let source = if hidden { "隐藏释放" } else { "低内存释放" };
+            let outcome = trim_by_scope(settings, source);
             freed = outcome.freed;
         }
     }
@@ -1058,6 +1087,13 @@ fn decision_summary(
         }
         "emergency" => "可用内存低于紧急安全线，立即切换到低占用".to_string(),
         "event_low" => "收到系统低内存通知，立即切换到低占用".to_string(),
+        "hidden" => {
+            if changed {
+                "窗口隐藏，切换到低占用".to_string()
+            } else {
+                "窗口隐藏，维持低占用".to_string()
+            }
+        }
         "commit" => format!(
             "提交内存已用 {}%{}，提前切换到低占用",
             a.commit_used,
@@ -1331,11 +1367,13 @@ pub fn maybe_idle_trim(app: &tauri::AppHandle, settings: &Settings) {
         return;
     }
     let last = LAST_IDLE_TRIM.load(Ordering::SeqCst);
-    if last > 0 && now.saturating_sub(last) < IDLE_TRIM_COOLDOWN_MS {
+    let cooldown = idle_cooldown_ms(assessment.score, LAST_IDLE_TRIM_FREED.load(Ordering::SeqCst));
+    if last > 0 && now.saturating_sub(last) < cooldown {
         return;
     }
     LAST_IDLE_TRIM.store(now, Ordering::SeqCst);
     let outcome = trim_by_scope(settings, "空闲释放");
+    LAST_IDLE_TRIM_FREED.store(outcome.freed, Ordering::SeqCst);
     if outcome.freed > 0 {
         let detail = action_detail(&assessment, outcome.freed);
         record(
@@ -1708,6 +1746,7 @@ fn trim_by_scope(settings: &Settings, source: &str) -> TrimOutcome {
             scanned_apps: 0,
             eligible_apps: 0,
             skipped_protected: 0,
+            skipped_foreground: 0,
             skipped_cooldown: 0,
             skipped_small: 0,
             selected_apps: 0,
@@ -1784,10 +1823,17 @@ fn build_candidates(settings: &Settings, total: u64) -> (Vec<CandidateBuild>, De
         .collect();
     let foreground = foreground_pid();
     let items = crate::processes::list_processes().unwrap_or_default();
+    // 前台应用往往由多个同名进程组成（浏览器、Electron 编辑器等），
+    // 自动候选必须整组排除，不能只排除持有前台窗口的那一个 PID。
+    let foreground_key = items
+        .iter()
+        .find(|item| item.pid == foreground)
+        .map(|item| normalized_key(&item.name))
+        .filter(|key| !key.is_empty());
 
     let mut grouped: HashMap<String, (u64, Vec<u32>)> = HashMap::new();
     for item in items {
-        if item.protected || item.pid <= 4 || item.pid == foreground {
+        if item.protected || item.pid <= 4 {
             continue;
         }
         let key = normalized_key(&item.name);
@@ -1808,6 +1854,8 @@ fn build_candidates(settings: &Settings, total: u64) -> (Vec<CandidateBuild>, De
         .filter(|(_, (working_set, pids))| *working_set > 0 && !pids.is_empty())
         .map(|(key, (working_set, pids))| {
             let protected = skip.iter().any(|item| item == &key);
+            let is_foreground = foreground_key.as_deref() == Some(key.as_str())
+                || (foreground != 0 && pids.contains(&foreground));
             let record = trim_record_for(&key);
             let cooldown_remaining_ms = record
                 .map(|record| {
@@ -1827,6 +1875,7 @@ fn build_candidates(settings: &Settings, total: u64) -> (Vec<CandidateBuild>, De
             let in_cooldown = cooldown_remaining_ms > 0;
             let eligible = !protected
                 && !in_cooldown
+                && !is_foreground
                 && working_set >= profile.min_working_set;
             CandidateBuild {
                 key,
@@ -1835,6 +1884,7 @@ fn build_candidates(settings: &Settings, total: u64) -> (Vec<CandidateBuild>, De
                 reclaimable,
                 priority,
                 protected,
+                foreground: is_foreground,
                 in_cooldown,
                 cooldown_remaining_sec: ceil_secs(cooldown_remaining_ms),
                 selected: false,
@@ -1860,6 +1910,7 @@ struct CandidateBuild {
     reclaimable: u64,
     priority: u32,
     protected: bool,
+    foreground: bool,
     in_cooldown: bool,
     cooldown_remaining_sec: u32,
     selected: bool,
@@ -1902,6 +1953,7 @@ pub fn candidate_plan(settings: &Settings) -> MemoryCandidatePlan {
             reclaimable_bytes: candidate.reclaimable,
             priority: candidate.priority,
             protected: candidate.protected,
+            foreground: candidate.foreground,
             in_cooldown: candidate.in_cooldown,
             cooldown_remaining_sec: candidate.cooldown_remaining_sec,
             selected: candidate.selected,
@@ -1932,14 +1984,21 @@ fn execute_system_plan(
     let (mut candidates, _) = build_candidates(settings, total);
     let scanned_apps = candidates.len() as u32;
     let skipped_protected = candidates.iter().filter(|item| item.protected).count() as u32;
+    let skipped_foreground = candidates
+        .iter()
+        .filter(|item| !item.protected && item.foreground)
+        .count() as u32;
     let skipped_cooldown = candidates
         .iter()
-        .filter(|item| !item.protected && item.in_cooldown)
+        .filter(|item| !item.protected && !item.foreground && item.in_cooldown)
         .count() as u32;
     let skipped_small = candidates
         .iter()
         .filter(|item| {
-            !item.protected && !item.in_cooldown && item.working_set < profile.min_working_set
+            !item.protected
+                && !item.foreground
+                && !item.in_cooldown
+                && item.working_set < profile.min_working_set
         })
         .count() as u32;
     let eligible_apps = candidates.iter().filter(|item| item.eligible).count() as u32;
@@ -1997,6 +2056,7 @@ fn execute_system_plan(
         scanned_apps,
         eligible_apps,
         skipped_protected,
+        skipped_foreground,
         skipped_cooldown,
         skipped_small,
         selected_apps,
@@ -2048,6 +2108,7 @@ pub fn trim_app(settings: &Settings, label: &str, pids: &[u32]) -> MemoryStatus 
         scanned_apps: 1,
         eligible_apps: 1,
         skipped_protected: 0,
+        skipped_foreground: 0,
         skipped_cooldown: 0,
         skipped_small: 0,
         selected_apps: 1,
@@ -2160,6 +2221,7 @@ pub fn trim_selected(settings: &Settings, keys: &[String]) -> MemoryStatus {
         scanned_apps: candidates.len() as u32,
         eligible_apps: selected_apps,
         skipped_protected,
+        skipped_foreground: 0,
         skipped_cooldown: 0,
         skipped_small: 0,
         selected_apps,

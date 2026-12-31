@@ -258,6 +258,8 @@ export interface MemoryTrimReport {
   scannedApps: number;
   eligibleApps: number;
   skippedProtected: number;
+  /** 自动候选因前台应用组保护而跳过的数量。 */
+  skippedForeground: number;
   skippedCooldown: number;
   skippedSmall: number;
   selectedApps: number;
@@ -279,6 +281,8 @@ export interface MemoryCandidate {
   reclaimableBytes: number;
   priority: number;
   protected: boolean;
+  /** 当前前台应用组：自动释放跳过，手动选择仍可释放。 */
+  foreground: boolean;
   inCooldown: boolean;
   cooldownRemainingSec: number;
   selected: boolean;

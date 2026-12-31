@@ -1602,12 +1602,26 @@ fn spawn_memory_watcher(app: tauri::AppHandle) {
             if !MEMORY_ACTIVE.load(Ordering::SeqCst) {
                 break;
             }
-            // 空闲 / 定时释放都关闭时不需要 30 秒轮询，放宽到 5 分钟；
-            // 真正的内存压力仍由低 / 高内存通知立即唤醒，不依赖这个超时。
+            // 自动模式采用「系统通知 + 自适应巡检」：低 / 高内存通知仍然立即响应，
+            // 同时按压力与趋势决定巡检间隔（紧张 15 秒、充裕 120–300 秒），
+            // 避免 Windows 低内存通知触发偏晚时错过自定义阈值或预测窗口。
+            // 开启空闲 / 定时释放时巡检间隔不超过 30 秒，保证到点后及时执行。
             let watch_settings = settings_snapshot(&app);
             let periodic = watch_settings.memory_idle_trim
                 || watch_settings.memory_scheduled_trim_min > 0;
-            let wait_ms = if periodic { 30_000 } else { 300_000 };
+            let wait_ms = if watch_settings.memory_mode == "auto" {
+                let adaptive_ms = memory::effective_interval(&watch_settings).saturating_mul(1000);
+                let base = if periodic {
+                    adaptive_ms.min(30_000)
+                } else {
+                    adaptive_ms
+                };
+                base.clamp(5_000, 300_000)
+            } else if periodic {
+                30_000
+            } else {
+                300_000
+            };
             let result = unsafe { WaitForMultipleObjects(&handles, false, wait_ms) };
             let index = result.0;
             // 停止事件被触发：立即退出，不再空转。
@@ -1615,9 +1629,10 @@ fn spawn_memory_watcher(app: tauri::AppHandle) {
                 break;
             }
             if index > 2 {
-                // 超时也做一次空闲 / 定时检查，不依赖内存通知；不满足条件时不会实际执行。
+                // 超时也做一次策略巡检与空闲 / 定时检查，不依赖内存通知。
                 let settings = settings_snapshot(&app);
                 if MEMORY_ACTIVE.load(Ordering::SeqCst) && settings.memory_mode == "auto" {
+                    memory::apply_policy(&app, &settings, "自动巡检");
                     if settings.memory_idle_trim {
                         memory::maybe_idle_trim(&app, &settings);
                     }

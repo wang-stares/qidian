@@ -26,6 +26,8 @@ pub const RECOVER_SCORE_MAX: u32 = 30;
 pub const TREND_GUARD_MIN_CONFIDENCE: u32 = 35;
 /// 趋势回归的时间衰减半衰期：越近期的采样权重越高，旧波动更快淡出。
 pub const TREND_HALF_LIFE_SEC: f64 = 120.0;
+/// 平滑使用率（EWMA）的时间半衰期；按实际经过时间计算权重，适配不同采样间隔。
+pub const EWMA_HALF_LIFE_MS: u64 = 30_000;
 pub const TREND_RISING_SLOPE: f64 = 0.6;
 pub const TREND_FALLING_SLOPE: f64 = -0.6;
 
@@ -135,6 +137,87 @@ pub fn reserve_bytes(total: u64) -> u64 {
         return 0;
     }
     ((total as f64 * 0.08) as u64).clamp(GB, 3 * GB)
+}
+
+/// 指数平滑权重：经过 `elapsed_ms` 后旧值保留 `0.5^(elapsed / half_life)`。
+/// 0 毫秒返回 0，避免同一时刻重复观察时把平滑值反复向瞬时值靠拢；
+/// 对极短 / 极长间隔做上下限约束，保持响应灵敏又不至于一次跳满。
+pub fn ewma_alpha(elapsed_ms: u64, half_life_ms: u64) -> f64 {
+    if elapsed_ms == 0 || half_life_ms == 0 {
+        return 0.0;
+    }
+    let decay = 0.5_f64.powf(elapsed_ms as f64 / half_life_ms as f64);
+    (1.0 - decay).clamp(0.02, 0.9)
+}
+
+/// 按时间常数平滑内存使用率；首次没有历史值时直接采用当前读数。
+pub fn smooth_used(previous: f64, current: f64, elapsed_ms: u64) -> f64 {
+    if previous <= 0.0 {
+        return current.clamp(0.0, 100.0);
+    }
+    let current = current.clamp(0.0, 100.0);
+    let alpha = ewma_alpha(elapsed_ms, EWMA_HALF_LIFE_MS);
+    previous + alpha * (current - previous)
+}
+
+/// 按物理内存总量平滑插值给出降档 / 恢复阈值：
+/// 内存越大，系统缓存与页面文件缓冲越充足，阈值可以略高；关键容量点保留固定分值，
+/// 之间线性过渡，避免在 16.1 GB / 16.5 GB 之间跳档。
+pub fn smart_thresholds(total: u64) -> (u32, u32) {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const POINTS: &[(f64, f64, f64)] = &[
+        (8.0, 80.0, 50.0),
+        (12.0, 82.0, 52.0),
+        (16.0, 85.0, 55.0),
+        (24.0, 87.0, 60.0),
+        (32.0, 88.0, 62.0),
+        (64.0, 90.0, 65.0),
+        (128.0, 90.0, 70.0),
+    ];
+    let gb = total as f64 / GB;
+    if gb <= 0.0 {
+        return (85, 60);
+    }
+    if gb <= POINTS[0].0 {
+        return (POINTS[0].1 as u32, POINTS[0].2 as u32);
+    }
+    let last = POINTS[POINTS.len() - 1];
+    if gb >= last.0 {
+        return (last.1 as u32, last.2 as u32);
+    }
+    for pair in POINTS.windows(2) {
+        let (x0, low0, rec0) = pair[0];
+        let (x1, low1, rec1) = pair[1];
+        if gb <= x1 {
+            let t = (gb - x0) / (x1 - x0);
+            let low = (low0 + (low1 - low0) * t).round() as u32;
+            let recover = (rec0 + (rec1 - rec0) * t).round() as u32;
+            return (low, recover.min(low.saturating_sub(20)));
+        }
+    }
+    (last.1 as u32, last.2 as u32)
+}
+
+/// 电池供电时按电量分级下调阈值：电量越低越积极，最低保留 60% / 20% 安全边界，
+/// 且恢复阈值始终与降档阈值保持至少 5 个百分点间隔。
+pub fn apply_power_thresholds(
+    low: u32,
+    recover: u32,
+    power_aware: bool,
+    on_battery: bool,
+    battery_percent: Option<u32>,
+) -> (u32, u32) {
+    if !power_aware || !on_battery {
+        return (low, recover.min(low.saturating_sub(5)));
+    }
+    let penalty = match battery_percent {
+        Some(percent) if percent <= 20 => 8,
+        Some(percent) if percent <= 40 => 6,
+        _ => 5,
+    };
+    let low = low.saturating_sub(penalty).max(60);
+    let recover = recover.saturating_sub(penalty).max(20);
+    (low, recover.min(low.saturating_sub(5)))
 }
 
 /// 对最近一段时间的采样做时间加权一元线性回归，得到斜率、拟合优度与 60 秒预测值。
@@ -511,6 +594,20 @@ pub fn select_plan(slots: &[PlanSlot], profile: &DepthProfile) -> Vec<usize> {
     selected
 }
 
+/// 空闲释放的自适应冷却：压力紧张时缩短到 5 分钟，上次几乎没回收时延长到 20 分钟，
+/// 回收较少时 15 分钟，正常回收保持默认 10 分钟。
+pub fn idle_cooldown_ms(pressure_score: u32, last_freed: u64) -> u64 {
+    if pressure_score >= PRESSURE_CRITICAL_MIN {
+        5 * 60 * 1000
+    } else if last_freed == 0 {
+        20 * 60 * 1000
+    } else if last_freed < 64 * MB {
+        15 * 60 * 1000
+    } else {
+        IDLE_TRIM_COOLDOWN_MS
+    }
+}
+
 /// 把毫秒转换成向上取整的秒数，供状态展示冷却剩余时间。
 pub fn ceil_secs(ms: u64) -> u32 {
     if ms == 0 {
@@ -870,6 +967,57 @@ mod tests {
             PlanSlot { eligible: true, priority: 30, expected_reclaim: 500 },
         ];
         assert_eq!(select_plan(&slots, &profile), vec![0, 1]);
+    }
+
+    #[test]
+    fn ewma_follows_elapsed_time_and_half_life() {
+        assert_eq!(ewma_alpha(0, 30_000), 0.0);
+        assert!((ewma_alpha(30_000, 30_000) - 0.5).abs() < 1e-9);
+        assert!(ewma_alpha(1_000, 30_000) < ewma_alpha(60_000, 30_000));
+        assert!(ewma_alpha(u64::MAX / 2, 1) <= 0.9);
+        assert_eq!(smooth_used(0.0, 73.0, 5_000), 73.0);
+        let mid = smooth_used(40.0, 80.0, 30_000);
+        assert!((mid - 60.0).abs() < 1e-9);
+        let fast = smooth_used(40.0, 80.0, 120_000);
+        assert!(fast > mid && fast < 80.0);
+    }
+
+    #[test]
+    fn smart_thresholds_interpolate_between_key_capacities() {
+        assert_eq!(smart_thresholds(8 * GB), (80, 50));
+        assert_eq!(smart_thresholds(16 * GB), (85, 55));
+        assert_eq!(smart_thresholds(32 * GB), (88, 62));
+        assert_eq!(smart_thresholds(128 * GB), (90, 70));
+        assert_eq!(smart_thresholds(256 * GB), (90, 70));
+        let (low20, rec20) = smart_thresholds(20 * GB);
+        assert_eq!(low20, 86);
+        assert!(rec20 > 55 && rec20 < 60);
+        let mut last = (0, 0);
+        for gb in [4u64, 8, 12, 16, 24, 32, 64, 128] {
+            let current = smart_thresholds(gb * GB);
+            assert!(current.0 >= last.0 && current.1 >= last.1);
+            assert!(current.0 >= current.1 + 20);
+            last = current;
+        }
+    }
+
+    #[test]
+    fn power_thresholds_scale_with_battery_level() {
+        assert_eq!(apply_power_thresholds(85, 60, false, true, Some(10)), (85, 60));
+        assert_eq!(apply_power_thresholds(85, 60, true, false, Some(10)), (85, 60));
+        assert_eq!(apply_power_thresholds(85, 60, true, true, Some(80)), (80, 55));
+        assert_eq!(apply_power_thresholds(85, 60, true, true, Some(35)), (79, 54));
+        assert_eq!(apply_power_thresholds(85, 60, true, true, Some(15)), (77, 52));
+        // 极低阈值时保持安全下限与间隔。
+        assert_eq!(apply_power_thresholds(65, 20, true, true, Some(10)), (60, 20));
+    }
+
+    #[test]
+    fn idle_cooldown_adapts_to_pressure_and_last_yield() {
+        assert_eq!(idle_cooldown_ms(80, 0), 5 * 60 * 1000);
+        assert_eq!(idle_cooldown_ms(20, 0), 20 * 60 * 1000);
+        assert_eq!(idle_cooldown_ms(20, 32 * MB), 15 * 60 * 1000);
+        assert_eq!(idle_cooldown_ms(20, 128 * MB), IDLE_TRIM_COOLDOWN_MS);
     }
 
 }

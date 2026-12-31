@@ -10482,6 +10482,11 @@ mark {
   color: var(--warning);
 }
 
+.mem-pill.is-foreground {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+}
+
 .mem-priority {
   display: flex;
   flex: 0 0 72px;

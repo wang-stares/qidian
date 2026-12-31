@@ -10056,7 +10056,7 @@ function memoryMetrics(): string {
         : "电源未知";
   const monitor =
     status.monitor === "event"
-      ? "系统通知 · 零轮询"
+      ? "系统通知 · 自适应巡检"
       : status.monitor === "timer"
         ? `每 ${status.effectiveIntervalSec} 秒检查`
         : "手动固定";
@@ -10117,7 +10117,7 @@ function memoryMetrics(): string {
         status.idleTrim ? "已开启" : "已关闭"
       }</strong></div>
       <div class="perf-metric-value">${idleText}</div>
-      <div class="perf-metric-sub">离开 5 分钟后，压力指数 ≥35 或使用率 ≥60% 时释放</div>
+      <div class="perf-metric-sub">离开 5 分钟后，压力指数 ≥35 或使用率 ≥60% 时释放；冷却 5–20 分钟自适应</div>
     </div>
   </div>`;
 }
@@ -10205,10 +10205,11 @@ function memoryDecisionCard(): string {
     <div class="mem-history-head">算法判定<span>阈值降档 ${status.effectiveLowPercent}% · 恢复 ${status.effectiveRecoverPercent}% · 安全余量 ${formatBytes(status.reserveBytes)}</span></div>
     ${decisionLine}
     <ul class="mem-algo-list">
-      <li><strong>压力指数</strong> = 阈值位置 62% + 绝对使用率 14% + 安全余量 12% + 提交内存 12% + 上升趋势加分（最多 12）。</li>
-      <li><strong>趋势预测</strong>：最近 5 分钟采样做线性回归；拟合可信（置信度 ≥35%）且预测 60 秒内越过降档阈值时提前降档。</li>
+      <li><strong>压力指数</strong> = 阈值位置 62% + 绝对使用率 14% + 安全余量 12% + 提交内存 12% + 上升趋势加分（最多 12，按置信度缩放）。</li>
+      <li><strong>趋势预测</strong>：最近 5 分钟采样按时间指数衰减加权回归（半衰期 120 秒），置信度按样本量打折；可信且预测 60 秒内越过降档阈值时提前降档。</li>
       <li><strong>滞回恢复</strong>：使用率回到恢复阈值以下、紧急低内存与提交压力解除，且压力指数 ≤30 才恢复，避免来回切换。</li>
-      <li><strong>自适应与冷却</strong>：压力紧张时每 15 秒评估，偏高 30 秒，平稳 30–60 秒，充裕 120–300 秒；定时切换 15 秒起指数退避，最长 4 分钟。</li>
+      <li><strong>自适应巡检与冷却</strong>：自动模式由系统低 / 高内存通知即时触发，并按压力与趋势自适应巡检（紧张 15 秒、偏高 30 秒、充裕 120–300 秒）；定时 / 巡检切换 15 秒起指数退避，最长 4 分钟。</li>
+      <li><strong>前台应用保护</strong>：自动候选跳过当前前台应用的全部同名进程；手动释放仍可勾选。</li>
     </ul>
   </div>`;
 }
@@ -10368,7 +10369,7 @@ function memoryThresholdCard(): string {
     </div>`;
   return `<div class="settings-card">
     <div class="setting-row">
-      <div class="setting-copy"><div class="setting-title">按本机内存自动调整阈值</div><div class="setting-desc">自动识别物理内存总量与当前可用量；8 / 12 / 16 / 32 / 128 GB 会得到不同阈值，换内存后自动变化。</div></div>
+      <div class="setting-copy"><div class="setting-title">按本机内存自动调整阈值</div><div class="setting-desc">自动识别物理内存总量与当前可用量；8 / 12 / 16 / 24 / 32 / 64 / 128 GB 关键容量之间平滑插值，换内存后自动变化。</div></div>
       <div class="setting-control"><button class="switch" role="switch" aria-checked="${smart}" aria-label="按本机内存自动调整阈值，当前${
         smart ? "已开启" : "已关闭"
       }" data-settings-action="memory-smart-toggle" data-focus-key="memory-smart-toggle"></button></div>
@@ -10499,7 +10500,7 @@ function memoryTrimReportCard(): string {
         report.targetBytes,
       )}</small></div>
       <div><span>已收缩</span><strong>${report.trimmedApps} 应用</strong><small>${report.trimmedProcesses} 个进程 · 失败 ${report.failedProcesses}</small></div>
-      <div><span>扫描与跳过</span><strong>${report.scannedApps} 个应用</strong><small>保护 ${report.skippedProtected} · 冷却 ${report.skippedCooldown} · 过小 ${report.skippedSmall}</small></div>
+      <div><span>扫描与跳过</span><strong>${report.scannedApps} 个应用</strong><small>保护 ${report.skippedProtected} · 前台 ${report.skippedForeground} · 冷却 ${report.skippedCooldown} · 过小 ${report.skippedSmall}</small></div>
     </div>
     <div class="mem-report-meta">启点自身 ${formatBytes(report.selfBytes)} · 其它应用 ${formatBytes(
       report.systemBytes,
@@ -10537,6 +10538,9 @@ function memoryCandidatesCard(): string {
       const flags = [
         candidate.selected ? `<span class="mem-pill is-selected">计划选中</span>` : "",
         candidate.protected ? `<span class="mem-pill is-protected">保护名单</span>` : "",
+        candidate.foreground
+          ? `<span class="mem-pill is-foreground">前台使用中</span>`
+          : "",
         candidate.inCooldown
           ? `<span class="mem-pill">冷却 ${candidate.cooldownRemainingSec}s</span>`
           : "",
@@ -10546,7 +10550,7 @@ function memoryCandidatesCard(): string {
       const key = escapeHtml(candidate.key);
       return `<div class="mem-candidate-row${candidate.selected ? " is-selected" : ""}${
         candidate.protected ? " is-protected" : ""
-      }${picked ? " is-picked" : ""}">
+      }${candidate.foreground ? " is-foreground" : ""}${picked ? " is-picked" : ""}">
         <button class="mem-pick${picked ? " is-on" : ""}" data-settings-action="memory-pick" data-value="${key}" data-focus-key="memory-pick-${key}" aria-pressed="${picked}" aria-label="${
           picked ? "取消选择" : "选择释放"
         } ${escapeHtml(title)}" title="${picked ? "取消选择" : "加入手动释放"}"${
@@ -10592,7 +10596,7 @@ function memoryCandidatesCard(): string {
     )}力度 · 计划 ${plan.selectedCount}/${plan.maxApps} 个应用 · 目标 ${formatBytes(
       plan.targetBytes,
     )} · 预计回收 ${formatBytes(plan.estimatedReclaimBytes)}</span></div>
-    <div class="mem-candidates-note">评分 = 工作集规模 60% + 历史回收率 30% + 冷却新鲜度 10%；自动释放按优先级选取，达到数量或目标回收量即停止，同一应用冷却 ${plan.cooldownSec} 秒。左侧勾选可手动指定要释放的应用。</div>
+    <div class="mem-candidates-note">评分 = 工作集规模 60% + 历史回收率 30% + 冷却新鲜度 10%；自动释放按优先级选取，达到数量或目标回收量即停止，同一应用冷却 ${plan.cooldownSec} 秒；前台应用自动跳过，左侧勾选仍可手动释放。</div>
     ${
       rows ||
       `<div class="mem-event"><div class="mem-event-copy"><strong>当前没有可评分的应用</strong><small>受保护进程、前台进程与 pid ≤ 4 的系统进程不会进入候选。</small></div></div>`
@@ -10810,7 +10814,9 @@ function memoryPanel(): string {
     : "";
   const powerNote =
     status?.powerSource === "battery" && status.powerAware
-      ? `<div class="mem-power">${icon("power")}<span>电池供电，降档阈值临时下调为 ${status.effectiveLowPercent}%，恢复阈值 ${status.effectiveRecoverPercent}%。</span></div>`
+      ? `<div class="mem-power">${icon("power")}<span>电池供电${
+          status.batteryPercent != null ? `（${status.batteryPercent}%）` : ""
+        }，降档阈值临时下调为 ${status.effectiveLowPercent}%，恢复阈值 ${status.effectiveRecoverPercent}%。</span></div>`
       : "";
   const depth = state.settings.memoryTrimDepth;
   const predictive = state.settings.memoryPredictive;
@@ -10818,7 +10824,7 @@ function memoryPanel(): string {
     <div class="perf-head">
       <div>
         <h3 class="settings-section-title">内存动态管理</h3>
-        <p class="background-lead">默认只调节启点自身；选择“全部应用”时会按压力评分、候选优先级与力度预算，释放其它程序的空闲工作集，不结束应用。</p>
+        <p class="background-lead">默认只调节启点自身；选择“全部应用”时会按压力评分、候选优先级与力度预算，释放其它程序的空闲工作集，不结束应用。自动模式由系统通知与自适应巡检共同驱动，并自动跳过前台应用。</p>
       </div>
       <button class="ghost-btn" data-settings-action="memory-refresh" data-focus-key="memory-refresh"${
         state.memoryLoading ? " disabled" : ""
@@ -10847,7 +10853,7 @@ function memoryPanel(): string {
     ${powerNote}
     <div class="settings-card">
       <div class="mem-modes">
-        ${memoryModeCard("auto", "zap", "自动", "低内存通知直接降档，不轮询")}
+        ${memoryModeCard("auto", "zap", "自动", "系统通知 + 自适应巡检")}
         ${memoryModeCard("custom", "settings", "自定义", "按阈值与间隔检查并调节")}
         ${memoryModeCard("manual", "cpu", "手动", "固定档位，不随系统变化")}
       </div>
@@ -10856,7 +10862,7 @@ function memoryPanel(): string {
     ${memoryDecisionCard()}
     <div class="settings-card">
       <div class="setting-row">
-        <div class="setting-copy"><div class="setting-title">隐藏或低内存时释放工作集</div><div class="setting-desc">窗口隐藏或内存紧张时调用 EmptyWorkingSet，按下面的释放范围、力度与候选评分执行；重新打开时可能多一次载入。</div></div>
+        <div class="setting-copy"><div class="setting-title">隐藏或低内存时释放工作集</div><div class="setting-desc">窗口隐藏时释放；窗口可见时仅在进入低占用档位时释放一次，按下面的释放范围、力度与候选评分执行；重新打开时可能多一次载入。</div></div>
         <div class="setting-control"><button class="switch" role="switch" aria-checked="${trim}" aria-label="隐藏或低内存时释放工作集，当前${
           trim ? "已开启" : "已关闭"
         }" data-settings-action="memory-trim-toggle" data-focus-key="memory-trim-toggle"></button></div>
@@ -10876,13 +10882,13 @@ function memoryPanel(): string {
         ).join("")}</div></div>
       </div>
       <div class="setting-row">
-        <div class="setting-copy"><div class="setting-title">趋势预测提前降档</div><div class="setting-desc">根据最近 5 分钟采样做线性回归；当预测 60 秒内将越过降档阈值且拟合可信时提前进入低占用，并增加压力评分中的趋势分。</div></div>
+        <div class="setting-copy"><div class="setting-title">趋势预测提前降档</div><div class="setting-desc">根据最近 5 分钟采样做时间加权回归（半衰期 120 秒），置信度按样本量打折；当预测 60 秒内将越过降档阈值且拟合可信时提前进入低占用，并按置信度增加趋势分。</div></div>
         <div class="setting-control"><button class="switch" role="switch" aria-checked="${predictive}" aria-label="趋势预测提前降档，当前${
           predictive ? "已开启" : "已关闭"
         }" data-settings-action="memory-predictive-toggle" data-focus-key="memory-predictive-toggle"></button></div>
       </div>
       <div class="setting-row">
-        <div class="setting-copy"><div class="setting-title">空闲时自动释放</div><div class="setting-desc">键鼠 5 分钟无操作，且压力指数 ≥35 或使用率 ≥60% 时，按释放范围与力度执行一次，最多每 10 分钟一次；全屏时跳过。</div></div>
+        <div class="setting-copy"><div class="setting-title">空闲时自动释放</div><div class="setting-desc">键鼠 5 分钟无操作，且压力指数 ≥35 或使用率 ≥60% 时，按释放范围与力度执行一次；压力紧张时冷却 5 分钟，上次回收很少时延长到 15–20 分钟；全屏时跳过。</div></div>
         <div class="setting-control"><button class="switch" role="switch" aria-checked="${
           state.settings.memoryIdleTrim
         }" aria-label="空闲时自动释放，当前${
@@ -10919,7 +10925,7 @@ function memoryPanel(): string {
         }" data-settings-action="memory-fullscreen-toggle" data-focus-key="memory-fullscreen-toggle"></button></div>
       </div>
       <div class="setting-row">
-        <div class="setting-copy"><div class="setting-title">电池供电时更积极降档</div><div class="setting-desc">使用电池时降档与恢复阈值各下调 5 个百分点；接通电源后按设定值执行。</div></div>
+        <div class="setting-copy"><div class="setting-title">电池供电时更积极降档</div><div class="setting-desc">使用电池时降档与恢复阈值下调 5–8 个百分点（电量越低越积极）；接通电源后按设定值执行。</div></div>
         <div class="setting-control"><button class="switch" role="switch" aria-checked="${
           state.settings.memoryPowerAware
         }" aria-label="电池供电时更积极降档，当前${
@@ -10940,7 +10946,7 @@ function memoryPanel(): string {
       }>${state.memoryTrimBusy ? "正在释放…" : "释放一次内存"}</button>
     </div>
     ${memoryTrimReportCard()}
-    <div class="background-note">${icon("info")}<span>“释放一次内存”只收缩进程工作集，不会关闭应用；释放优先级由工作集规模、历史回收率与冷却新鲜度计算，并按“温和 / 均衡 / 深度”限制应用数量与目标回收量。上方列表里的“释放”只作用于该应用，盾牌把它加入保护名单后自动批量释放会跳过。系统级深度清理（待机列表、已修改页面）已移动到「系统优化」插件。自动模式由 Windows 低内存/恢复通知触发，低内存通知会直接降档，恢复通知会尝试回升；定时检查切换带 15 秒起步的指数退避冷却，紧急低内存与提交压力不受冷却限制。压力指数综合阈值位置、绝对使用率、可用余量、提交内存与趋势；开启预测后，60 秒内将越过降档阈值且拟合可信时会提前降档。释放范围默认仅启点，选择全部应用后会影响其它程序的下次载入速度。窗口隐藏时还会挂起 WebView2，并自动释放壁纸原图、搜索索引、图标与后端进程/启动项快照缓存，显示前自动恢复。今日峰值与最低可用每分钟落盘一次，只保存在本机。</span></div>
+    <div class="background-note">${icon("info")}<span>“释放一次内存”只收缩进程工作集，不会关闭应用；释放优先级由工作集规模、历史回收率与冷却新鲜度计算，并按“温和 / 均衡 / 深度”限制应用数量与目标回收量。上方列表里的“释放”只作用于该应用，盾牌把它加入保护名单后自动批量释放会跳过。系统级深度清理（待机列表、已修改页面）已移动到「系统优化」插件。自动模式由 Windows 低内存/恢复通知即时触发，并按压力与趋势自适应巡检（15–300 秒），低内存通知会直接降档，恢复通知会尝试回升；定时与巡检切换带 15 秒起步的指数退避冷却，紧急低内存与提交压力不受冷却限制。压力指数综合阈值位置、绝对使用率、可用余量、提交内存与时间加权趋势；开启预测后，60 秒内将越过降档阈值且拟合可信时会提前降档。自动候选会跳过当前前台应用的全部同名进程，手动释放仍可选择；释放范围默认仅启点，选择全部应用后会影响其它程序的下次载入速度。窗口隐藏时还会挂起 WebView2，并自动释放壁纸原图、搜索索引、图标与后端进程/启动项快照缓存，显示前自动恢复。今日峰值与最低可用每分钟落盘一次，只保存在本机。</span></div>
   </div>`;
 }
 

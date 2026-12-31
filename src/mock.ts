@@ -1061,9 +1061,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "memory",
     name: "内存管理",
-    version: "2.2.0",
-    description: "综合阈值位置、绝对使用率、可用安全余量、提交内存与时间加权增长趋势计算内存压力指数，按 60 秒预测提前降档，趋势置信度按样本量与拟合度缩放；支持定时自动释放、近 7 天历史统计、候选应用多选批量释放、进程级展开与单进程释放、保护名单搜索、自适应检查间隔与指数退避冷却、按规模/回收率/新鲜度评分的候选优先级、预算内候选替换、温和/均衡/深度释放力度与预算控制、逐次释放报告，以及管理员级系统缓存与待机列表清理。",
-    features: ["自动识别内存", "智能阈值", "多因子压力指数", "趋势预测", "自适应间隔", "自适应冷却", "工作集释放", "候选优先级评分", "释放力度", "释放预算与冷却", "释放报告", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "定时释放", "近 7 天历史", "候选多选释放", "进程级释放", "保护名单搜索", "提交内存", "提交压力", "采样趋势", "隐藏挂起", "调节记录", "时间加权趋势预测", "置信度加权", "预算内候选替换"],
+    version: "3.0.0",
+    description: "综合阈值位置、绝对使用率、可用安全余量、提交内存与时间加权增长趋势计算内存压力指数，按 60 秒预测提前降档；自动模式采用系统通知 + 自适应巡检，前台应用整组进程自动跳过，阈值随内存连续插值并按电池电量分级下调；空闲冷却自适应，支持定时释放、候选优先级与预算内替换、逐次释放报告与系统缓存清理。",
+    features: ["自动识别内存", "智能阈值", "多因子压力指数", "趋势预测", "自适应间隔", "自适应冷却", "工作集释放", "候选优先级评分", "释放力度", "释放预算与冷却", "释放报告", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "定时释放", "近 7 天历史", "候选多选释放", "进程级释放", "保护名单搜索", "提交内存", "提交压力", "采样趋势", "隐藏挂起", "调节记录", "时间加权趋势预测", "置信度加权", "预算内候选替换", "自适应巡检", "前台应用组保护", "时间加权平滑", "连续智能阈值", "电量分级阈值", "空闲冷却自适应"],
     sizeBytes: 1024,
     dependencies: [],
     permissions: ["常驻后台线程", "需要管理员权限", "修改进程工作集", "调整 WebView2 内存档位", "清理系统缓存"],
@@ -2320,13 +2320,30 @@ let mockAvailMemory = MOCK_AVAIL_MEMORY;
 
 function mockSmartThresholds(total: number): [number, number] {
   const gb = total / MOCK_GB;
-  if (gb <= 8.5) return [80, 50];
-  if (gb <= 12.5) return [82, 52];
-  if (gb <= 16.5) return [85, 55];
-  if (gb <= 24.5) return [87, 60];
-  if (gb <= 32.5) return [88, 62];
-  if (gb <= 64.5) return [90, 65];
-  return [90, 70];
+  if (gb <= 0) return [85, 60];
+  const points: [number, number, number][] = [
+    [8, 80, 50],
+    [12, 82, 52],
+    [16, 85, 55],
+    [24, 87, 60],
+    [32, 88, 62],
+    [64, 90, 65],
+    [128, 90, 70],
+  ];
+  if (gb <= points[0][0]) return [points[0][1], points[0][2]];
+  const last = points[points.length - 1];
+  if (gb >= last[0]) return [last[1], last[2]];
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const [x0, low0, rec0] = points[i];
+    const [x1, low1, rec1] = points[i + 1];
+    if (gb <= x1) {
+      const t = (gb - x0) / (x1 - x0);
+      const low = Math.round(low0 + (low1 - low0) * t);
+      const recover = Math.min(Math.round(rec0 + (rec1 - rec0) * t), low - 20);
+      return [low, recover];
+    }
+  }
+  return [last[1], last[2]];
 }
 
 let mockMemoryLow = false;
@@ -2417,34 +2434,44 @@ interface MockTrend {
 
 function mockAnalyzeTrend(now: number, usedNow: number): MockTrend {
   const cutoff = now - 5 * 60_000;
-  const points = mockSeries.filter((sample) => sample.at >= cutoff && sample.at <= now);
+  const points = mockSeries
+    .filter((sample) => sample.at >= cutoff && sample.at <= now)
+    .map((sample) => ({
+      x: sample.at / 1000,
+      y: sample.used,
+      weight: Math.pow(0.5, Math.max(0, now - sample.at) / 1000 / 120),
+    }));
   if (points.length < 2) {
     return { slope: 0, confidence: 0, trend: "stable", forecast: Math.round(usedNow) };
   }
-  const span = (points[points.length - 1].at - points[0].at) / 1000;
+  const span = points[points.length - 1].x - points[0].x;
   if (span < 10) {
     return { slope: 0, confidence: 0, trend: "stable", forecast: Math.round(usedNow) };
   }
-  const count = points.length;
-  const meanX = points.reduce((sum, point) => sum + point.at / 1000, 0) / count;
-  const meanY = points.reduce((sum, point) => sum + point.used, 0) / count;
+  const totalWeight = points.reduce((sum, point) => sum + point.weight, 0);
+  if (totalWeight <= 1e-9) {
+    return { slope: 0, confidence: 0, trend: "stable", forecast: Math.round(usedNow) };
+  }
+  const meanX = points.reduce((sum, point) => sum + point.x * point.weight, 0) / totalWeight;
+  const meanY = points.reduce((sum, point) => sum + point.y * point.weight, 0) / totalWeight;
   let sxx = 0;
   let sxy = 0;
   let syy = 0;
   for (const point of points) {
-    const dx = point.at / 1000 - meanX;
-    const dy = point.used - meanY;
-    sxx += dx * dx;
-    sxy += dx * dy;
-    syy += dy * dy;
+    const dx = point.x - meanX;
+    const dy = point.y - meanY;
+    sxx += point.weight * dx * dx;
+    sxy += point.weight * dx * dy;
+    syy += point.weight * dy * dy;
   }
   if (sxx <= 1e-9) {
     return { slope: 0, confidence: 0, trend: "stable", forecast: Math.round(usedNow) };
   }
   const slope = mockClamp((sxy / sxx) * 60, -30, 30);
+  const countFactor = mockClamp((points.length - 1) / 5, 0.35, 1);
   const confidence =
     points.length >= 3 && syy > 1e-9
-      ? Math.round(mockClamp((sxy * sxy) / (sxx * syy), 0, 1) * 100)
+      ? Math.round(mockClamp((sxy * sxy) / (sxx * syy), 0, 1) * countFactor * 100)
       : 0;
   const trend = slope > 0.6 ? "rising" : slope < -0.6 ? "falling" : "stable";
   const forecast = Math.round(mockClamp(usedNow + slope, 0, 100));
@@ -2478,7 +2505,8 @@ function mockEvaluatePressure(
   const predictive = settings.memoryPredictive;
   const risingReliable = predictive && trend.slope > 0 && trend.confidence >= 35;
   const trendRaw = risingReliable
-    ? mockClamp(((mockClamp(used + trend.slope, 0, 100) - used) / span) * 12, 0, 12)
+    ? mockClamp(((mockClamp(used + trend.slope, 0, 100) - used) / span) * 12, 0, 12) *
+      (trend.confidence / 100)
     : 0;
   let score = Math.round(
     mockClamp(
@@ -2530,10 +2558,11 @@ function mockAdaptiveInterval(
 ): number {
   const base = mockClamp(settings.memoryIntervalSec, 15, 300);
   if (!settings.memoryAdaptiveInterval) return base;
+  const confidentRising = trend.trend === "rising" && trend.confidence >= 35;
   if (pressure.score >= 75 || pressure.trendGuard) return 15;
   if (pressure.score >= 50) return 30;
-  if (pressure.score >= 25) return trend.trend === "rising" ? 30 : mockClamp(base, 30, 60);
-  return trend.trend === "rising" ? mockClamp(base, 30, 60) : mockClamp(base, 120, 300);
+  if (pressure.score >= 25) return confidentRising ? 30 : mockClamp(base, 30, 60);
+  return confidentRising ? mockClamp(base, 30, 60) : mockClamp(base, 120, 300);
 }
 
 function mockEnsureSeries(now: number, used: number, score: number): void {
@@ -2759,9 +2788,14 @@ function mockBuildPlan(settings: Settings): MockPlanInternal {
     : "balanced";
   const profile = mockDepthProfile(depth, MOCK_TOTAL_MEMORY);
   const skip = new Set(settings.memorySkipApps ?? []);
+  const foregroundKey =
+    mockProcesses
+      .filter((process) => process.pid === MOCK_FOREGROUND_PID)
+      .map((process) => mockNormalizeKey(process.name))
+      .find(Boolean) ?? "";
   const grouped = new Map<string, { pids: number[]; workingSet: number }>();
   for (const process of mockProcesses) {
-    if (process.protected || process.pid <= 4 || process.pid === MOCK_FOREGROUND_PID) continue;
+    if (process.protected || process.pid <= 4) continue;
     const key = mockNormalizeKey(process.name);
     if (!key || ["system", "idle", "registry"].includes(key)) continue;
     const entry = grouped.get(key) ?? { pids: [], workingSet: 0 };
@@ -2788,6 +2822,8 @@ function mockBuildPlan(settings: Settings): MockPlanInternal {
     const reclaimable = Math.round(group.workingSet * yieldValue);
     const protectedByUser = skip.has(key);
     const inCooldown = cooldownRemainingMs > 0;
+    const foreground =
+      key === foregroundKey || group.pids.includes(MOCK_FOREGROUND_PID);
     return {
       key,
       pids: group.pids,
@@ -2796,12 +2832,16 @@ function mockBuildPlan(settings: Settings): MockPlanInternal {
       reclaimableBytes: reclaimable,
       priority,
       protected: protectedByUser,
+      foreground,
       inCooldown,
       cooldownRemainingSec: inCooldown ? Math.ceil(cooldownRemainingMs / 1000) : 0,
       selected: false,
       predictedYieldPercent: Math.round(yieldValue * 100),
       eligible:
-        !protectedByUser && !inCooldown && group.workingSet >= profile.minWorkingSet,
+        !protectedByUser &&
+        !foreground &&
+        !inCooldown &&
+        group.workingSet >= profile.minWorkingSet,
     };
   });
   candidates.sort(
@@ -2838,6 +2878,7 @@ export function mockMemoryCandidates(): MemoryCandidatePlan {
       reclaimableBytes: candidate.reclaimableBytes,
       priority: candidate.priority,
       protected: candidate.protected,
+      foreground: candidate.foreground,
       inCooldown: candidate.inCooldown,
       cooldownRemainingSec: candidate.cooldownRemainingSec,
       selected: candidate.selected,
@@ -2975,13 +3016,20 @@ export function mockMemoryTrim(): MemoryStatus {
     skippedProtected: systemRequested
       ? plan.candidates.filter((candidate) => candidate.protected).length
       : 0,
+    skippedForeground: systemRequested
+      ? plan.candidates.filter((candidate) => !candidate.protected && candidate.foreground).length
+      : 0,
     skippedCooldown: systemRequested
-      ? plan.candidates.filter((candidate) => !candidate.protected && candidate.inCooldown).length
+      ? plan.candidates.filter(
+          (candidate) =>
+            !candidate.protected && !candidate.foreground && candidate.inCooldown,
+        ).length
       : 0,
     skippedSmall: systemRequested
       ? plan.candidates.filter(
           (candidate) =>
             !candidate.protected &&
+            !candidate.foreground &&
             !candidate.inCooldown &&
             candidate.workingSetBytes < plan.profile.minWorkingSet,
         ).length
@@ -3046,6 +3094,7 @@ export function mockMemoryTrimApp(name: string, pids: number[]): MemoryStatus {
     scannedApps: 1,
     eligibleApps: 1,
     skippedProtected: 0,
+    skippedForeground: 0,
     skippedCooldown: 0,
     skippedSmall: 0,
     selectedApps: 1,
@@ -3139,6 +3188,7 @@ export function mockMemoryTrimSelected(keys: string[]): MemoryStatus {
     skippedProtected: plan.candidates.filter(
       (candidate) => wanted.has(candidate.key) && candidate.protected,
     ).length,
+    skippedForeground: 0,
     skippedCooldown: 0,
     skippedSmall: 0,
     selectedApps: picked.length,
