@@ -1,11 +1,11 @@
 {
-  "version": "4.9.0",
-  "notes": "### 系统体检复检对比（系统体检插件 1.9.0）\n\n- **复检前后对比**：再次点击「刷新」或完成清理后重新体检，自动保留上次体检快照并展示「本次复检对比」：健康评分升降、内存占用增减、系统盘可用空间变化、启用启动项数量变化；卡片标注上次体检时间并可一键清除对比。\n- **问题项变化**：对比两次体检的问题项，分别列出已解决问题与新增问题（显示总数与前几项名称），清理或优化后是否真正减少问题一眼可见。\n- **报告同步附带对比**：复制体检报告会附带「复检对比」摘要；页面与报告均注明内存、CPU 等实时指标会随系统负载正常波动。\n- **插件版本**：系统体检插件升级到 1.9.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
-  "pub_date": "2027-01-01T15:03:47Z",
+  "version": "4.10.0",
+  "notes": "### 更新下载更稳更快\n\n- **断源自动续传**：下载过程中当前下载源断流或卡死时保留已下载数据，切换剩余源时通过 HTTP Range 从断点续传，不再从 0 重新下载；服务端不支持 Range 时自动退回完整下载，最终仍执行签名与版本校验。\n- **速度、剩余时间与来源可见**：更新进度实时显示已下载 / 总量、下载速度、预计剩余时间与当前下载源域名，后台静默下载与立即安装进度条均同步显示，慢网时能直接判断是否在推进。\n- **竞速与剔除保持**：继续保留多源并发竞速、6 秒连接超时、15 秒无新数据判定卡死与失败源剔除；校验失败时会清空分片并重试剩余源，避免坏分片污染更新包。",
+  "pub_date": "2027-01-01T16:08:26Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v4.9.0/QiDian-Setup-4.9.0-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTRhQVd6M0RUcW5xT3A2MEs5V1FpT2IwdWxrREdtcmVlN2M2UVFTWjA1Ni8wQlM0cDhtNHJ2aXZrL1VES2k5M0tpMkVVUnlFK21Kc0NTak80cWpvSUFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODE1ODI3CWZpbGU6UWlEaWFuLVNldHVwLTQuOS4wLXg2NC5leGUJdmVyc2lvbjo0LjkuMApaRG9CMmhlL1ZDNFoyY1NBQWZGWVhmWWlSOThsWHhmN2V3QTk4aG0wMzBoamNzdXpxYnFpRWFlZUNPUEt1V0FRT1ZsQitHcHNSNmlYK1RteHlxWmxEUT09Cg=="
+      "url": "https://github.com/wang-stares/qidian/releases/download/v4.10.0/QiDian-Setup-4.10.0-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTVrZWkzMTJoUTl2K2tZMVltaFRCb1hhcWJ0TFVpaGl3eFFzd0prc0RrdFNzNEN0TWEzUSswdTAxQ3RyMUt6ZVAzd0taQ2gyeGY5ejhsTUM4NEQ0dlF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODE5NzA2CWZpbGU6UWlEaWFuLVNldHVwLTQuMTAuMC14NjQuZXhlCXZlcnNpb246NC4xMC4wClhxNWtDZjRVaVphU3N6QTlSWGxnTkR4bUZnM0lmdzRiaGplMTg1SXhEdStDZSsrTUlOblU5azIyenBWMDJkRkdzOUlEc2RhTS9YR2ZDc3J6cUpGN0RnPT0K"
     }
   }
 }
