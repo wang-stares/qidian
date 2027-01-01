@@ -388,6 +388,8 @@ export interface ProcessGroup {
   level: ProcessRisk;
   publisher: string;
   memoryBytes: number;
+  /** 该应用全部进程的 CPU 采样合计（占整机百分比）。 */
+  cpuPercent: number;
   items: ProcessItem[];
   protectedGroup: boolean;
   category: ProcessCategory;
@@ -434,6 +436,7 @@ export function buildProcessGroups(processes: ProcessItem[]): ProcessGroup[] {
     if (existing) {
       existing.items.push(item);
       existing.memoryBytes += item.memoryBytes;
+      existing.cpuPercent += item.cpuPercent ?? 0;
       existing.protectedGroup ||= item.protected;
       if (knowledge.level === "system") existing.level = "system";
       else if (knowledge.level === "caution" && existing.level === "safe") existing.level = "caution";
@@ -453,6 +456,7 @@ export function buildProcessGroups(processes: ProcessItem[]): ProcessGroup[] {
       level: knowledge.level,
       publisher: item.company?.trim() || "",
       memoryBytes: item.memoryBytes,
+      cpuPercent: item.cpuPercent ?? 0,
       items: [item],
       protectedGroup: item.protected,
       category: category.id,

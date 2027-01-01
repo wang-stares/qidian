@@ -995,8 +995,38 @@ export function mockCreateShortcut(spec: CreateShortcutSpec): string {
   return `C:\\Users\\you\\Desktop\\${safeName}.lnk`;
 }
 
+const MOCK_PROCESS_CPU: Record<number, number> = {
+  4212: 18,
+  4236: 4,
+  4310: 2,
+  4440: 1,
+  5620: 22,
+  5712: 6,
+  5876: 2,
+  6120: 8,
+  6204: 1,
+  7180: 3,
+  7244: 1,
+  8256: 2,
+  612: 1,
+  788: 0,
+  932: 0,
+  1108: 0,
+  1440: 4,
+  1332: 3,
+  3488: 12,
+  3044: 3,
+  2512: 2,
+  3720: 5,
+  3792: 1,
+  4892: 1,
+};
+
 export function mockProcessItems(): ProcessItem[] {
-  return mockProcesses.map((item) => ({ ...item }));
+  return mockProcesses.map((item) => ({
+    ...item,
+    cpuPercent: MOCK_PROCESS_CPU[item.pid] ?? 0,
+  }));
 }
 
 export function mockTerminate(targets: ProcessTarget[]): TerminateReport {
@@ -1039,14 +1069,17 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "background",
     name: "后台管理",
-    version: "2.2.0",
+    version: "2.3.0",
     description:
-      "管理注册表、启动文件夹、计划任务与自动服务里的自启动，按加权分类算法归类并说明每个进程的用途，支持搜索、筛选与排序。",
+      "管理注册表、启动文件夹、计划任务与自动服务里的自启动，按加权分类算法归类并说明每个进程的用途，支持搜索、筛选与排序；进程页显示 CPU 采样占用并默认按 CPU 排序。",
     features: [
       "全量自启动扫描",
       "用途分类与建议原因",
       "发布者与路径解析",
       "搜索与筛选",
+      "进程 CPU 占用",
+      "进程 CPU 排序",
+      "高占用提示",
       "进程分组与结束",
       "关键进程保护",
       "加权分类算法",

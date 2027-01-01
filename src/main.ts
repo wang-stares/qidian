@@ -280,7 +280,7 @@ interface UiState {
   /** 进程搜索、筛选与排序。 */
   processQuery: string;
   processFilter: "all" | "safe" | "caution" | "system";
-  processSort: "risk" | "memory" | "name" | "count";
+  processSort: "risk" | "cpu" | "memory" | "name" | "count";
   processesError: string | null;
   startupBusyId: string | null;
   expandedGroups: Set<string>;
@@ -379,6 +379,8 @@ interface UiState {
   memorySkipQuery: string;
   memorySqueezed: boolean;
   memorySamples: { at: number; used: number }[];
+  /** 最近一次释放前后系统可用内存的重新采样对比。 */
+  memoryLastAvailability: { before: number; after: number; at: number } | null;
   cleanupSection: "apps" | "junk" | "registry" | "shortcuts" | "history";
   cleanupScan: CleanupScan | null;
   cleanupLoading: boolean;
@@ -583,7 +585,7 @@ const state: UiState = {
   startupFilter: "all",
   processQuery: "",
   processFilter: "all",
-  processSort: "risk",
+  processSort: "cpu",
   processesError: null,
   startupBusyId: null,
   expandedGroups: new Set<string>(),
@@ -664,6 +666,7 @@ const state: UiState = {
   memorySkipQuery: "",
   memorySqueezed: false,
   memorySamples: [],
+  memoryLastAvailability: null,
   cleanupSection: "apps",
   cleanupScan: null,
   cleanupLoading: false,
@@ -4535,6 +4538,7 @@ async function uninstallModule(id: ModuleId): Promise<void> {
       state.memoryExpandedGroup = null;
       state.memorySkipQuery = "";
       state.memorySamples = [];
+      state.memoryLastAvailability = null;
       state.memorySqueezed = false;
     }
     if (id === "cleanup") {
@@ -5741,7 +5745,11 @@ function overviewBackgroundCard(): string {
   const suggested = items.filter(
     (item) => item.enabled && item.editable && item.recommendation === "disable",
   ).length;
-  const groups = buildProcessGroups(state.processes).length;
+  const processGroups = buildProcessGroups(state.processes);
+  const groups = processGroups.length;
+  const topCpu = [...processGroups]
+    .filter((group) => group.cpuPercent > 0)
+    .sort((a, b) => b.cpuPercent - a.cpuPercent || b.memoryBytes - a.memoryBytes)[0];
   const loading = (state.startupLoading || state.processesLoading) && items.length === 0 && state.processes.length === 0;
   const body = loading
     ? `<div class="overview-loading"><span class="inline-spinner"></span><span>正在读取启动项与进程…</span></div>`
@@ -5753,9 +5761,13 @@ function overviewBackgroundCard(): string {
           <div class="overview-stat"><strong>${groups}</strong><span>运行进程组</span></div>
         </div>
         <p class="overview-note">${
-          suggested > 0
-            ? `有 ${suggested} 个可编辑启动项标记为建议关闭，可到后台管理一键处理。`
-            : "启动项与进程状态正常，可按需到后台管理调整。"
+          topCpu
+            ? `当前 CPU 最高：${escapeHtml(topCpu.title)} ${topCpu.cpuPercent}% · 内存 ${formatMemory(
+                topCpu.memoryBytes,
+              )}${suggested > 0 ? ` · ${suggested} 个启动项建议关闭` : ""}`
+            : suggested > 0
+              ? `有 ${suggested} 个可编辑启动项标记为建议关闭，可到后台管理一键处理。`
+              : "启动项与进程状态正常，可按需到后台管理调整。"
         }</p>`;
   return overviewCard(
     "启动与后台",
@@ -6034,6 +6046,7 @@ function processRow(item: ProcessItem): string {
     <div class="process-row-main">
       <span class="process-row-name">${escapeHtml(item.name)}.exe</span>
       <span class="process-row-pid">PID ${item.pid}</span>
+      <span class="process-row-cpu${(item.cpuPercent ?? 0) >= 20 ? " is-hot" : ""}">CPU ${item.cpuPercent ?? 0}%</span>
       <span class="process-row-memory">${formatMemory(item.memoryBytes)}</span>
       ${
         item.protected
@@ -6064,7 +6077,9 @@ function processGroupCard(group: ProcessGroup): string {
         </div>
         <div class="process-meta">${group.items.length} 个进程 · ${formatMemory(
           group.memoryBytes,
-        )}${
+        )} · <span class="process-group-cpu${group.cpuPercent >= 20 ? " is-hot" : ""}">CPU ${
+          group.cpuPercent
+        }%</span>${
           group.publisher && group.publisher !== group.title
             ? ` · ${escapeHtml(group.publisher)}`
             : ""
@@ -6191,8 +6206,9 @@ const PROCESS_FILTER_OPTIONS: { id: UiState["processFilter"]; label: string }[] 
 ];
 
 const PROCESS_SORT_OPTIONS: { id: UiState["processSort"]; label: string }[] = [
-  { id: "risk", label: "默认" },
+  { id: "cpu", label: "CPU" },
   { id: "memory", label: "内存" },
+  { id: "risk", label: "默认" },
   { id: "name", label: "名称" },
   { id: "count", label: "进程数" },
 ];
@@ -6221,6 +6237,14 @@ function filteredProcessGroups(): ProcessGroup[] {
         .toLowerCase();
       return terms.every((term) => haystack.includes(term));
     });
+  }
+  if (state.processSort === "cpu") {
+    return [...groups].sort(
+      (a, b) =>
+        b.cpuPercent - a.cpuPercent ||
+        b.memoryBytes - a.memoryBytes ||
+        collator.compare(a.title, b.title),
+    );
   }
   if (state.processSort === "memory") {
     return [...groups].sort((a, b) => b.memoryBytes - a.memoryBytes || collator.compare(a.title, b.title));
@@ -6379,14 +6403,31 @@ function processContent(): string {
     return `<div class="background-state">${icon("cpu")}<div><p>当前没有可显示的进程。</p></div></div>`;
   }
   const totalMemory = state.processes.reduce((sum, item) => sum + item.memoryBytes, 0);
+  const totalCpu = state.processes.reduce((sum, item) => sum + (item.cpuPercent ?? 0), 0);
   const protectedGroups = groups.filter((group) => group.protectedGroup).length;
+  const cpuHot = [...groups]
+    .filter((group) => group.cpuPercent > 0)
+    .sort((a, b) => b.cpuPercent - a.cpuPercent || b.memoryBytes - a.memoryBytes)
+    .slice(0, 3);
   const filterCounts: Record<UiState["processFilter"], number> = {
     all: groups.length,
     safe: groups.filter((group) => group.level === "safe").length,
     caution: groups.filter((group) => group.level === "caution").length,
     system: groups.filter((group) => group.level === "system").length,
   };
-  return `<div class="background-guide">
+  return `${
+    cpuHot.length > 0
+      ? `<div class="background-hot">${icon("cpu")}<div><strong>最近 0.3 秒 CPU 占用最高：${escapeHtml(
+          cpuHot[0].title,
+        )} ${cpuHot[0].cpuPercent}%</strong><span>${cpuHot
+          .map(
+            (group) =>
+              `${escapeHtml(group.title)} ${group.cpuPercent}% · 内存 ${formatMemory(group.memoryBytes)}`,
+          )
+          .join("　")}</span></div></div>`
+      : ""
+  }
+    <div class="background-guide">
       <div class="guide-head">${icon("info")}<strong>进程是什么？</strong></div>
       <p>进程就是正在运行的一次程序。一个软件可能开多个进程：主程序、标签页或插件、后台更新。结束子进程通常只影响对应功能，结束整组会退出整个应用。</p>
       <ul class="guide-list">
@@ -6398,8 +6439,8 @@ function processContent(): string {
     <div class="background-summary">
       <span>${state.processes.length} 个进程 · ${groups.length} 个应用 · 内存合计 ${formatMemory(
         totalMemory,
-      )}</span>
-      <span>${protectedGroups} 个受保护</span>
+      )} · CPU 合计约 ${Math.min(100, totalCpu)}%</span>
+      <span>${protectedGroups} 个受保护 · CPU 为 0.3 秒采样估算</span>
     </div>
     <div class="background-search-row">
       <input class="background-search" type="search" data-process-search data-focus-key="process-search" placeholder="搜索名称、PID、路径、发布者或用途" value="${escapeHtml(
@@ -12119,6 +12160,15 @@ function memoryTrimReportCard(): string {
       <div><span>已收缩</span><strong>${report.trimmedApps} 应用</strong><small>${report.trimmedProcesses} 个进程 · 失败 ${report.failedProcesses}</small></div>
       <div><span>扫描与跳过</span><strong>${report.scannedApps} 个应用</strong><small>保护 ${report.skippedProtected} · 前台 ${report.skippedForeground} · 冷却 ${report.skippedCooldown} · 过小 ${report.skippedSmall}</small></div>
     </div>
+    ${
+      state.memoryLastAvailability
+        ? `<div class="mem-verify">${icon("info")}<span>释放前后重新采样：系统可用内存 ${formatBytes(
+            state.memoryLastAvailability.before,
+          )} → ${formatBytes(
+            state.memoryLastAvailability.after,
+          )}（可用内存会受系统缓存回收与其它进程活动影响，存在正常波动）</span></div>`
+        : ""
+    }
     <div class="mem-report-meta">启点自身 ${formatBytes(report.selfBytes)} · 其它应用 ${formatBytes(
       report.systemBytes,
     )} · 合格候选 ${report.eligibleApps} · 耗时 ${report.durationMs} ms</div>
@@ -12687,6 +12737,13 @@ function patchMemory(patch: Partial<Settings>): void {
   });
 }
 
+/** 记录并返回释放前后系统可用内存的真实变化，供提示和报告展示。 */
+function noteMemoryAvailability(before: number | null | undefined, after: number): string {
+  if (!before || before <= 0 || after <= 0) return "";
+  state.memoryLastAvailability = { before, after, at: Date.now() };
+  return `可用内存 ${formatBytes(before)} → ${formatBytes(after)}`;
+}
+
 async function applyMemoryNow(): Promise<void> {
   if (state.memoryBusy) return;
   state.memoryBusy = true;
@@ -12709,6 +12766,7 @@ async function applyMemoryNow(): Promise<void> {
 
 async function trimMemoryNow(): Promise<void> {
   if (state.memoryTrimBusy) return;
+  const beforeAvail = state.memoryStatus?.systemAvailBytes ?? null;
   state.memoryTrimBusy = true;
   refreshActive();
   try {
@@ -12716,9 +12774,12 @@ async function trimMemoryNow(): Promise<void> {
     setMemoryStatus(status);
     state.memoryError = null;
     const freed = status.lastAction?.releasedBytes ?? 0;
+    const availNote = noteMemoryAvailability(beforeAvail, status.systemAvailBytes);
     showToast(
-      freed > 0 ? `已释放 ${formatBytes(freed)} 工作集` : "工作集已在低位，本次没有可释放的部分",
-      "success",
+      `${
+        freed > 0 ? `已释放 ${formatBytes(freed)} 工作集` : "工作集已在低位，本次没有可释放的部分"
+      }${availNote ? ` · ${availNote}` : ""}`,
+      freed > 0 ? "success" : "info",
     );
     void loadMemoryTop();
     void loadMemoryCandidates();
@@ -12745,6 +12806,7 @@ async function trimMemorySelected(): Promise<void> {
   if (state.memoryTrimBusy) return;
   const keys = [...state.memoryCandidatePicks];
   if (keys.length === 0) return;
+  const beforeAvail = state.memoryStatus?.systemAvailBytes ?? null;
   state.memoryTrimBusy = true;
   refreshActive();
   try {
@@ -12753,10 +12815,13 @@ async function trimMemorySelected(): Promise<void> {
     state.memoryError = null;
     state.memoryCandidatePicks = new Set();
     const freed = status.lastAction?.releasedBytes ?? 0;
+    const availNote = noteMemoryAvailability(beforeAvail, status.systemAvailBytes);
     showToast(
-      freed > 0
-        ? `已释放所选 ${keys.length} 个应用共 ${formatBytes(freed)} 工作集，应用不会退出`
-        : "所选应用的工作集已在低位，本次没有可释放的部分",
+      `${
+        freed > 0
+          ? `已释放所选 ${keys.length} 个应用共 ${formatBytes(freed)} 工作集，应用不会退出`
+          : "所选应用的工作集已在低位，本次没有可释放的部分"
+      }${availNote ? ` · ${availNote}` : ""}`,
       freed > 0 ? "success" : "info",
     );
     void loadMemoryTop();
@@ -12771,6 +12836,7 @@ async function trimMemorySelected(): Promise<void> {
 
 async function trimMemoryPid(group: ProcessGroup, pid: number): Promise<void> {
   if (state.memoryTrimBusy) return;
+  const beforeAvail = state.memoryStatus?.systemAvailBytes ?? null;
   state.memoryTrimBusy = true;
   refreshActive();
   const label = `${group.title} · PID ${pid}`;
@@ -12779,10 +12845,13 @@ async function trimMemoryPid(group: ProcessGroup, pid: number): Promise<void> {
     setMemoryStatus(status);
     state.memoryError = null;
     const freed = status.lastAction?.releasedBytes ?? 0;
+    const availNote = noteMemoryAvailability(beforeAvail, status.systemAvailBytes);
     showToast(
-      freed > 0
-        ? `${label} 已释放 ${formatBytes(freed)} 工作集`
-        : `${label} 的工作集已在低位，本次没有可释放的部分`,
+      `${
+        freed > 0
+          ? `${label} 已释放 ${formatBytes(freed)} 工作集`
+          : `${label} 的工作集已在低位，本次没有可释放的部分`
+      }${availNote ? ` · ${availNote}` : ""}`,
       freed > 0 ? "success" : "info",
     );
     void loadMemoryTop();
@@ -12797,6 +12866,7 @@ async function trimMemoryPid(group: ProcessGroup, pid: number): Promise<void> {
 
 async function trimMemoryApp(group: ProcessGroup): Promise<void> {
   if (state.memoryTrimBusy) return;
+  const beforeAvail = state.memoryStatus?.systemAvailBytes ?? null;
   state.memoryTrimBusy = true;
   refreshActive();
   try {
@@ -12807,10 +12877,13 @@ async function trimMemoryApp(group: ProcessGroup): Promise<void> {
     setMemoryStatus(status);
     state.memoryError = null;
     const freed = status.lastAction?.releasedBytes ?? 0;
+    const availNote = noteMemoryAvailability(beforeAvail, status.systemAvailBytes);
     showToast(
-      freed > 0
-        ? `${group.title} 已释放 ${formatBytes(freed)} 工作集，应用不会退出`
-        : `${group.title} 的工作集已在低位，本次没有可释放的部分`,
+      `${
+        freed > 0
+          ? `${group.title} 已释放 ${formatBytes(freed)} 工作集，应用不会退出`
+          : `${group.title} 的工作集已在低位，本次没有可释放的部分`
+      }${availNote ? ` · ${availNote}` : ""}`,
       freed > 0 ? "success" : "info",
     );
     void loadMemoryTop();
@@ -12871,18 +12944,25 @@ function toggleSkipKey(key: string): void {
 
 async function purgeMemorySystem(): Promise<void> {
   if (state.memoryPurgeBusy) return;
+  const beforeAvail = state.memoryStatus?.systemAvailBytes ?? null;
   state.memoryPurgeBusy = true;
   refreshActive();
   try {
     const freed = await api.memoryPurgeSystem();
-    showToast(
-      freed > 0
-        ? `已清理系统缓存与待机列表，可用内存增加约 ${formatBytes(freed)}`
-        : "系统缓存与待机列表已清理",
-      "success",
-    );
     await loadMemoryStatus(true);
     state.memoryError = null;
+    const availNote = noteMemoryAvailability(
+      beforeAvail,
+      state.memoryStatus?.systemAvailBytes ?? 0,
+    );
+    showToast(
+      `${
+        freed > 0
+          ? `已清理系统缓存与待机列表，系统报告释放约 ${formatBytes(freed)}`
+          : "系统缓存与待机列表已清理"
+      }${availNote ? ` · ${availNote}` : ""}`,
+      "success",
+    );
   } catch (error) {
     showToast(`清理系统缓存失败：${String(error)}`, "error");
   } finally {
@@ -15138,7 +15218,13 @@ async function onModalClick(event: MouseEvent): Promise<void> {
     }
     case "process-sort": {
       const value = actionEl.dataset.value;
-      if (value === "risk" || value === "memory" || value === "name" || value === "count") {
+      if (
+        value === "cpu" ||
+        value === "risk" ||
+        value === "memory" ||
+        value === "name" ||
+        value === "count"
+      ) {
         state.processSort = value;
         refreshActive();
       }
@@ -15943,7 +16029,12 @@ function renderMenu(): void {
 
   if (menu.mode === "main") {
     contents = `<div class="menu-heading">${escapeHtml(app.name)}</div>
-      <button class="menu-item" data-menu-action="launch">${icon("arrow-up-right")}启动应用</button>
+      <button class="menu-item" data-menu-action="launch"${app.launchable ? "" : " disabled"}>${icon(
+        "arrow-up-right",
+      )}启动应用</button>
+      <button class="menu-item" data-menu-action="admin"${app.launchable ? "" : " disabled"}>${icon(
+        "shield",
+      )}以管理员身份运行</button>
       <button class="menu-item" data-menu-action="hotkey">${icon("zap")}设置启动快捷键…</button>
       <button class="menu-item" data-menu-action="tray-quick">${icon("pin")}${
         inTrayQuick ? "移出托盘快捷启动" : "加入托盘快捷启动"
@@ -16057,6 +16148,11 @@ async function onMenuClick(event: MouseEvent): Promise<void> {
     await launchApp(app);
     return;
   }
+  if (action === "admin") {
+    closeMenu();
+    await launchAppAsAdmin(app);
+    return;
+  }
   if (action === "hotkey") {
     closeMenu();
     openAppHotkeySetup(app);
@@ -16138,7 +16234,10 @@ async function launchApp(app: AppEntry, sourceEl?: HTMLElement): Promise<void> {
   try {
     const result: LaunchResult = await api.launch(app.id);
     if (!result.ok) {
-      showToast(result.error ? `启动失败：${result.error}` : "启动失败", "error");
+      showToast(result.error ? `启动失败：${result.error}` : "启动失败", "error", {
+        label: "重新扫描",
+        onClick: () => void runScan(true),
+      });
       void pruneMissingApps(true);
       return;
     }
@@ -16146,7 +16245,10 @@ async function launchApp(app: AppEntry, sourceEl?: HTMLElement): Promise<void> {
     recordLaunch(app);
     showToast(`已启动 ${app.name}`, "success");
   } catch (error) {
-    showToast(`启动失败：${String(error)}`, "error");
+    showToast(`启动失败：${String(error)}`, "error", {
+      label: "重新扫描",
+      onClick: () => void runScan(true),
+    });
   }
 }
 

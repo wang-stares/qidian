@@ -658,6 +658,8 @@ export interface ProcessItem {
   name: string;
   path?: string | null;
   memoryBytes: number;
+  /** 最近一次 320ms 窗口采样的 CPU 占整机百分比（0–100）。 */
+  cpuPercent?: number;
   company?: string | null;
   description?: string | null;
   protected: boolean;

@@ -1,5 +1,6 @@
 use crate::models::{ProcessItem, ProcessTarget, TerminateFailure, TerminateReport};
 use serde::Serialize;
+use std::collections::HashMap;
 #[cfg(windows)]
 use std::sync::Mutex;
 #[cfg(windows)]
@@ -281,7 +282,18 @@ pub fn list_processes() -> Result<Vec<ProcessItem>, String> {
                 }
             }
         }
-        let items = list_windows()?;
+        let mut items = list_windows()?;
+        // 合并 320ms 窗口采样的 CPU 占用，让后台页能直接看出谁在耗 CPU；
+        // 采样器自带 2 秒缓存，进程列表自带 3 秒缓存，不额外增加常驻轮询。
+        let sample = sample_resources(usize::MAX);
+        let cpu_by_pid: HashMap<u32, u32> = sample
+            .items
+            .into_iter()
+            .map(|item| (item.pid, item.cpu_percent))
+            .collect();
+        for item in &mut items {
+            item.cpu_percent = *cpu_by_pid.get(&item.pid).unwrap_or(&0);
+        }
         if let Ok(mut guard) = PROCESS_CACHE.lock() {
             *guard = Some((Instant::now(), items.clone()));
         }
@@ -361,6 +373,7 @@ fn list_windows() -> Result<Vec<ProcessItem>, String> {
                 name: name.clone(),
                 path,
                 memory_bytes,
+                cpu_percent: 0,
                 company,
                 description,
                 protected: is_protected(&name, current.as_deref()),

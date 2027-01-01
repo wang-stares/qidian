@@ -150,6 +150,9 @@ pub struct ProcessItem {
     pub name: String,
     pub path: Option<String>,
     pub memory_bytes: u64,
+    /// 最近一次采样的 CPU 占整机百分比（0–100），由资源采样器填充。
+    #[serde(default)]
+    pub cpu_percent: u32,
     pub company: Option<String>,
     pub description: Option<String>,
     pub protected: bool,

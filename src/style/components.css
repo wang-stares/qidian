@@ -12610,3 +12610,81 @@ mark {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── 后台 CPU 占用与高占用提示（4.4） ──────────────────────── */
+.background-hot {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 26%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.background-hot > svg {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+  color: var(--warning);
+}
+
+.background-hot strong {
+  display: block;
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.background-hot span {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-3);
+  font-size: 9px;
+}
+
+.process-row-cpu,
+.process-group-cpu {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 8.5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.process-row-cpu.is-hot,
+.process-group-cpu.is-hot {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning);
+}
+
+.mem-verify {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--text-2);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.mem-verify svg {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  margin-top: 1px;
+  color: var(--accent);
+}
