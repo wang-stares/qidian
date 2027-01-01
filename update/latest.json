@@ -1,11 +1,11 @@
 {
-  "version": "4.8.0",
-  "notes": "### 磁盘空间分析可定位（系统优化插件 2.5.0）\n\n- **根目录大文件纳入统计**：`pagefile.sys`、`hiberfil.sys`、`swapfile.sys` 等系统盘根目录文件不再漏掉，单独标记「文件」并参与占用排行。\n- **最大文件排行**：扫描顶层目录时同步记录各目录中占用最大的 12 个文件，展示文件名、完整路径与大小，不再只能看到顶层目录。\n- **一键定位所在位置**：顶层目录、根目录文件与最大文件均可点文件夹图标直接在资源管理器中定位；新增只读定位命令，不会修改或删除任何文件。\n- **重新分析真正重扫**：点击「重新分析」跳过 10 分钟后端缓存重新统计，清理后核对磁盘空间变化更准确。\n- **插件版本**：系统优化插件升级到 2.5.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
-  "pub_date": "2027-01-01T14:35:11Z",
+  "version": "4.9.0",
+  "notes": "### 系统体检复检对比（系统体检插件 1.9.0）\n\n- **复检前后对比**：再次点击「刷新」或完成清理后重新体检，自动保留上次体检快照并展示「本次复检对比」：健康评分升降、内存占用增减、系统盘可用空间变化、启用启动项数量变化；卡片标注上次体检时间并可一键清除对比。\n- **问题项变化**：对比两次体检的问题项，分别列出已解决问题与新增问题（显示总数与前几项名称），清理或优化后是否真正减少问题一眼可见。\n- **报告同步附带对比**：复制体检报告会附带「复检对比」摘要；页面与报告均注明内存、CPU 等实时指标会随系统负载正常波动。\n- **插件版本**：系统体检插件升级到 1.9.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
+  "pub_date": "2027-01-01T15:03:47Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v4.8.0/QiDian-Setup-4.8.0-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTZKNWRxL215L3ZMdGVPcUw1SnowSDJGRWVXMjhoaXNSWXBQTmZ6QzlmNGpJeENFcm1LMmhsQUp0aUs3T3BkUWNYaFVDT2pEekljYWptY3NibFdzdndBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODE0MTExCWZpbGU6UWlEaWFuLVNldHVwLTQuOC4wLXg2NC5leGUJdmVyc2lvbjo0LjguMAo3QldJZy9PblR4WjlodjBkZGNEcm5zRjc0TmU5WW5FR3ZxZEdOb21JR3ZNSUpQWGY4dkNWY05PbjlNT3A3T2F5OUhzWlZ3a2RqSjNRTGNoL1dvZHdDQT09Cg=="
+      "url": "https://github.com/wang-stares/qidian/releases/download/v4.9.0/QiDian-Setup-4.9.0-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTRhQVd6M0RUcW5xT3A2MEs5V1FpT2IwdWxrREdtcmVlN2M2UVFTWjA1Ni8wQlM0cDhtNHJ2aXZrL1VES2k5M0tpMkVVUnlFK21Kc0NTak80cWpvSUFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODE1ODI3CWZpbGU6UWlEaWFuLVNldHVwLTQuOS4wLXg2NC5leGUJdmVyc2lvbjo0LjkuMApaRG9CMmhlL1ZDNFoyY1NBQWZGWVhmWWlSOThsWHhmN2V3QTk4aG0wMzBoamNzdXpxYnFpRWFlZUNPUEt1V0FRT1ZsQitHcHNSNmlYK1RteHlxWmxEUT09Cg=="
     }
   }
 }
