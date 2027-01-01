@@ -167,6 +167,9 @@ struct StartupInternal {
     item: StartupItem,
     key_name: String,
     approval: &'static str,
+    /// 计划任务条目对应的任务路径与名称；其它来源为空。
+    task_path: String,
+    task_name: String,
 }
 
 /// 启动项用途分类：按发布者、名称、路径与描述综合判断，不只看名称。
@@ -658,6 +661,8 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                 },
                 key_name: name.clone(),
                 approval,
+                task_path: String::new(),
+                task_name: String::new(),
             });
         }
     }
@@ -733,6 +738,8 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                 },
                 key_name: file_name.clone(),
                 approval: "StartupFolder",
+                task_path: String::new(),
+                task_name: String::new(),
             });
         }
     }
@@ -778,7 +785,7 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                             source: "scheduledTask".to_string(),
                             scope: "machine".to_string(),
                             enabled: task.enabled,
-                            editable: false,
+                            editable: true,
                             impact: assessment.impact,
                             recommendation: assessment.recommendation,
                             publisher,
@@ -789,6 +796,8 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                         },
                         key_name: String::new(),
                         approval: "ScheduledTask",
+                        task_path: task.path.clone(),
+                        task_name: task.name.clone(),
                     });
                 }
                 for service in probe.services {
@@ -826,6 +835,8 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                         },
                         key_name: String::new(),
                         approval: "Service",
+                        task_path: String::new(),
+                        task_name: String::new(),
                     });
                 }
             }
@@ -967,18 +978,102 @@ fn approval_subkey(approval: &str) -> &'static str {
     }
 }
 
+/// PowerShell 单引号字符串转义：字面量中的单引号翻倍。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ps_single_quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(windows)]
+fn verify_startup_state(
+    entries: &[StartupInternal],
+    id: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    match entries.iter().find(|entry| entry.item.id == id) {
+        Some(entry) if entry.item.enabled == enabled => Ok(()),
+        Some(entry) => Err(format!(
+            "回读校验不一致：「{}」当前仍为{}，请检查权限或安全软件是否拦截",
+            entry.item.name,
+            if entry.item.enabled { "启用" } else { "禁用" }
+        )),
+        None => Err("修改后回读未找到该启动项，可能已被其它程序移除，请刷新列表".to_string()),
+    }
+}
+
+#[cfg(windows)]
+fn toggle_scheduled_task(path: &str, name: &str, enabled: bool) -> Result<(), String> {
+    let path = ps_single_quoted(path);
+    let name = ps_single_quoted(name);
+    let action = if enabled {
+        "Enable-ScheduledTask"
+    } else {
+        "Disable-ScheduledTask"
+    };
+    let check = if enabled {
+        "if ([string]$after.State -eq 'Disabled') { throw '启用后任务仍处于禁用状态' }"
+    } else {
+        "if ([string]$after.State -ne 'Disabled') { throw ('禁用后任务状态仍为 ' + [string]$after.State) }"
+    };
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+        [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
+        try {{ {action} -TaskPath {path} -TaskName {name} -ErrorAction Stop | Out-Null; \
+        $after = Get-ScheduledTask -TaskPath {path} -TaskName {name} -ErrorAction Stop; \
+        {check}; Write-Output 'QIDIAN_TASK_OK' }} catch {{ \
+        Write-Output ('QIDIAN_TASK_ERR:' + $_.Exception.Message) }}"
+    );
+    let Some(bytes) = crate::powershell::run_encoded_with_timeout(&script, 30) else {
+        return Err("无法启动 PowerShell 修改计划任务".to_string());
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if text.contains("QIDIAN_TASK_OK") {
+        return Ok(());
+    }
+    if let Some(reason) = text.split("QIDIAN_TASK_ERR:").nth(1) {
+        let reason = reason.lines().next().unwrap_or("").trim();
+        if !reason.is_empty() {
+            return Err(format!("修改计划任务失败：{reason}"));
+        }
+    }
+    Err("修改计划任务超时（30 秒）或未返回结果，请确认管理员权限后重试".to_string())
+}
+
 #[cfg(windows)]
 fn set_enabled_windows(id: &str, enabled: bool) -> Result<StartupScan, String> {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_BINARY};
     use winreg::{RegKey, RegValue};
 
-    let (entries, _) = collect(false);
+    let (entries, _) = collect(true);
     let entry = entries
         .into_iter()
         .find(|entry| entry.item.id == id)
         .ok_or_else(|| "启动项已不存在，请刷新后重试".to_string())?;
+
+    if entry.item.source == "scheduledTask" {
+        if !crate::optimize::is_elevated() {
+            return Err(
+                "修改计划任务需要管理员权限；请以管理员身份重新打开启点，或在任务计划程序中修改"
+                    .to_string(),
+            );
+        }
+        if entry.task_name.trim().is_empty() {
+            return Err("无法定位计划任务名称，请刷新后重试".to_string());
+        }
+        toggle_scheduled_task(&entry.task_path, &entry.task_name, enabled)?;
+        invalidate_probe_cache();
+        let (entries, advanced_ok) = collect(true);
+        verify_startup_state(&entries, id, enabled)?;
+        return Ok(StartupScan {
+            items: entries.into_iter().map(|entry| entry.item).collect(),
+            advanced_ok,
+        });
+    }
+
     if !entry.item.editable {
-        return Err("这是只读启动项（一次性、组策略、计划任务或服务），请在 Windows 中修改".to_string());
+        return Err(
+            "这是只读启动项（一次性、组策略或自动服务），请在 Windows 中修改".to_string(),
+        );
     }
     let is_user = entry.item.scope == "user";
     if !is_user && !crate::optimize::is_elevated() {
@@ -1012,6 +1107,7 @@ fn set_enabled_windows(id: &str, enabled: bool) -> Result<StartupScan, String> {
     }
 
     let (entries, advanced_ok) = collect(true);
+    verify_startup_state(&entries, id, enabled)?;
     Ok(StartupScan {
         items: entries.into_iter().map(|entry| entry.item).collect(),
         advanced_ok,
@@ -1086,5 +1182,11 @@ mod tests {
         let once = assess_startup("SomeTool", "runOnce", None, None, None);
         assert_eq!(once.recommendation, "optional");
         assert!(once.reason.contains("一次性"));
+    }
+
+    #[test]
+    fn powershell_literals_escape_single_quotes() {
+        assert_eq!(ps_single_quoted(r"\Adobe\Acrobat Update"), r"'\Adobe\Acrobat Update'");
+        assert_eq!(ps_single_quoted(r"C:\O'Brien\Task"), r"'C:\O''Brien\Task'");
     }
 }
