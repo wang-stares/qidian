@@ -775,7 +775,8 @@ const SOURCE_LABELS: Record<AppEntry["source"], string> = {
 
 const APP_VERSION = __APP_VERSION__;
 /** 手动下载兜底地址；自动检查更新失败或网络受限时可复制到浏览器打开。 */
-const RELEASES_URL = "https://github.com/wang-stares/qidian/releases/latest";
+const RELEASE_ASSET_URL = `https://github.com/wang-stares/qidian/releases/download/v${__APP_VERSION__}/QiDian-Setup-${__APP_VERSION__}-x64.exe`;
+const RELEASE_MIRROR_URL = `https://gh-proxy.com/${RELEASE_ASSET_URL}`;
 /** 自定义强调色校验；自定义壁纸在设置文件中的字符上限。 */
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const WALLPAPER_MAX_CHARS = 1_200_000;
@@ -13856,7 +13857,7 @@ function updateActionResult(): string {
                 : "下载并安装"
           }</button>
         </div>
-        <p class="update-manual">手动下载：<span>${RELEASES_URL}</span><br />可复制到浏览器打开，适用于网络受限或自动更新失败时。</p>
+        <p class="update-manual">手动下载：<span>${RELEASE_ASSET_URL}</span><br />加速镜像：<span>${RELEASE_MIRROR_URL}</span><br />可复制到浏览器打开，适用于网络受限或自动更新失败时；请核对发布页校验值。</p>
       </div>`;
   }
   return `<div class="update-actions">
@@ -13885,7 +13886,7 @@ function updateActionResult(): string {
               ? ` · 将于 ${escapeHtml(formatUpdateRetryTime(state.updateRetryAt))} 自动重试`
               : ""
           }</div>
-          <p class="update-manual">手动下载：<span>${RELEASES_URL}</span></p>`
+          <p class="update-manual">手动下载：<span>${RELEASE_ASSET_URL}</span><br />加速镜像：<span>${RELEASE_MIRROR_URL}</span></p>`
         : ""
     }`;
 }

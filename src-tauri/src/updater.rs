@@ -1,5 +1,7 @@
 //! 应用更新：并发读取清单、后台静默下载并暂存，在用户不使用启点时自动静默安装。
 //! 用户正在使用窗口时绝不主动退出或重启，安装只发生在隐藏到托盘、最小化或退出时。
+use futures_util::stream::FuturesUnordered;
+use futures_util::StreamExt;
 use serde::Serialize;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -227,7 +229,128 @@ fn emit_progress_reset(app: &AppHandle) {
     let _ = app.emit("updater://progress", progress_payload(0, Some(0)));
 }
 
-/// 逐级尝试 GitHub 直连与镜像，下载并校验更新包；不启动安装程序。
+/// 下载源竞速阶段先读取的字节数：所有候选源并发连接，谁先稳定返回这一小段
+/// 数据就选谁继续下载，避免在缓慢的 GitHub 直连或失效镜像上干等。
+const RACE_BYTES: usize = 64 * 1024;
+/// 单个下载源连续多久没有新数据就判定为卡死；用于更快切换到其它源。
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 竞速阶段从某个候选源读到的响应头与开头字节；保留响应对象以便胜出后继续流式读取。
+struct RaceWinner {
+    index: usize,
+    response: reqwest::Response,
+    buffer: Vec<u8>,
+    content_length: Option<u64>,
+    finished: bool,
+}
+
+fn build_download_client() -> Result<reqwest::Client, String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .user_agent("QiDian Updater")
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(STREAM_READ_TIMEOUT)
+        .build()
+        .map_err(|error| download_error(error))
+}
+
+async fn race_fetch(
+    client: reqwest::Client,
+    index: usize,
+    url: String,
+) -> Result<RaceWinner, (usize, String)> {
+    let mut response = client
+        .get(&url)
+        .header(reqwest::header::ACCEPT, "application/octet-stream")
+        .timeout(DOWNLOAD_TIMEOUT)
+        .send()
+        .await
+        .map_err(|error| (index, format!("{url}：{error}")))?;
+    if !response.status().is_success() {
+        return Err((index, format!("{url}：HTTP {}", response.status())));
+    }
+    let content_length = response.content_length();
+    let target = content_length
+        .map(|length| (length as usize).min(RACE_BYTES))
+        .unwrap_or(RACE_BYTES)
+        .max(1);
+    let mut buffer = Vec::with_capacity(target.min(RACE_BYTES));
+    let mut finished = false;
+    while buffer.len() < target {
+        match response.chunk().await {
+            Ok(Some(chunk)) => buffer.extend_from_slice(&chunk),
+            Ok(None) => {
+                finished = true;
+                break;
+            }
+            Err(error) => return Err((index, format!("{url}：{error}"))),
+        }
+    }
+    if content_length == Some(buffer.len() as u64) {
+        finished = true;
+    }
+    Ok(RaceWinner {
+        index,
+        response,
+        buffer,
+        content_length,
+        finished,
+    })
+}
+
+/// 所有候选下载源并发启动，第一个返回开头数据的源胜出；其余连接立即丢弃取消。
+async fn race_download(client: &reqwest::Client, urls: &[String]) -> Result<RaceWinner, String> {
+    let mut tasks = FuturesUnordered::new();
+    for (index, url) in urls.iter().enumerate() {
+        let client = client.clone();
+        let url = url.clone();
+        tasks.push(async move { race_fetch(client, index, url).await });
+    }
+    let mut last_error: Option<String> = None;
+    while let Some(result) = tasks.next().await {
+        match result {
+            Ok(winner) => return Ok(winner),
+            Err((_, error)) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "所有下载源均不可用".to_string()))
+}
+
+/// 继续读取胜出源的剩余响应体，并按累计字节上报进度。
+async fn finish_race_download(app: &AppHandle, mut winner: RaceWinner) -> Result<Vec<u8>, String> {
+    let total = winner.content_length;
+    let mut buffer = winner.buffer;
+    let mut downloaded = buffer.len() as u64;
+    let mut last_emitted = downloaded;
+    let mut last_emit_at = Instant::now();
+    emit_progress(app, downloaded, total);
+    if winner.finished {
+        return Ok(buffer);
+    }
+    loop {
+        match winner.response.chunk().await {
+            Ok(Some(chunk)) => {
+                buffer.extend_from_slice(&chunk);
+                downloaded = downloaded.saturating_add(chunk.len() as u64);
+                let step = (total.unwrap_or(0) / 100).max(64 * 1024);
+                let now = Instant::now();
+                if total.map(|value| downloaded >= value).unwrap_or(false)
+                    || downloaded.saturating_sub(last_emitted) >= step
+                    || now.duration_since(last_emit_at) >= Duration::from_millis(120)
+                {
+                    last_emitted = downloaded;
+                    last_emit_at = now;
+                    emit_progress(app, downloaded, total);
+                }
+            }
+            Ok(None) => break,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(buffer)
+}
+
+/// 并发竞速选择最快下载源，下载并校验更新包；失败时剔除该源后重新竞速。
 async fn download_with_mirrors(app: &AppHandle, update: Update) -> Result<StagedUpdate, String> {
     let info = UpdateInfo {
         version: update.version.clone(),
@@ -241,53 +364,58 @@ async fn download_with_mirrors(app: &AppHandle, update: Update) -> Result<Staged
     let raw_base = update.raw_json.clone();
     let downloader = build_updater(app, DOWNLOAD_TIMEOUT)?;
     let primary = update.download_url.to_string();
-    let mut candidates = vec![primary.clone()];
+    let mut urls = vec![primary.clone()];
     for prefix in DOWNLOAD_MIRRORS {
-        candidates.push(format!("{prefix}{primary}"));
+        urls.push(format!("{prefix}{primary}"));
     }
 
     let mut last_error: Option<String> = None;
-    for url in candidates {
+    let mut candidates: Vec<(String, Update)> = Vec::new();
+    for url in urls {
         let Some(raw) = with_download_url(&raw_base, &url) else {
             last_error = Some("更新清单缺少可替换的下载地址".to_string());
             continue;
         };
-        let candidate: Update = match downloader.restore_update(raw) {
-            Ok(Some(candidate)) => candidate,
+        match downloader.restore_update(raw) {
+            Ok(Some(candidate)) => candidates.push((url, candidate)),
             Ok(None) => continue,
+            Err(error) => last_error = Some(error.to_string()),
+        }
+    }
+    if candidates.is_empty() {
+        return Err(download_error(
+            last_error.unwrap_or_else(|| "所有下载地址均不可用".to_string()),
+        ));
+    }
+
+    let client = build_download_client()?;
+    emit_progress_reset(app);
+    let mut excluded: Vec<usize> = Vec::new();
+    while excluded.len() < candidates.len() {
+        let active: Vec<usize> = (0..candidates.len())
+            .filter(|index| !excluded.contains(index))
+            .collect();
+        let active_urls: Vec<String> = active
+            .iter()
+            .map(|&index| candidates[index].0.clone())
+            .collect();
+        let winner = match race_download(&client, &active_urls).await {
+            Ok(winner) => winner,
             Err(error) => {
-                last_error = Some(error.to_string());
-                continue;
+                last_error = Some(error);
+                break;
             }
         };
-
-        let progress_app = app.clone();
-        let mut downloaded = 0u64;
-        let mut last_emitted = 0u64;
-        let mut last_emit_at = Instant::now();
-        let result = candidate
-            .download(
-                move |chunk_length, content_length| {
-                    downloaded = downloaded.saturating_add(chunk_length as u64);
-                    let total = content_length.unwrap_or(0);
-                    // 大文件每 1% 或每 64 KB 至少上报一次，并限制高频小包 IPC；
-                    // 总长度未知时按字节步长兜底，进度条仍能平滑推进。
-                    let step = (total / 100).max(64 * 1024);
-                    let now = Instant::now();
-                    if downloaded == total
-                        || downloaded.saturating_sub(last_emitted) >= step
-                        || now.duration_since(last_emit_at) >= Duration::from_millis(120)
-                    {
-                        last_emitted = downloaded;
-                        last_emit_at = now;
-                        emit_progress(&progress_app, downloaded, content_length);
-                    }
-                },
-                || {},
-            )
-            .await;
-        match result {
+        let target_index = active[winner.index];
+        let url = candidates[target_index].0.clone();
+        match finish_race_download(app, winner).await {
             Ok(bytes) => {
+                if let Err(error) = candidates[target_index].1.verify(&bytes) {
+                    last_error = Some(format!("{url}：校验失败 {error}"));
+                    excluded.push(target_index);
+                    emit_progress_reset(app);
+                    continue;
+                }
                 // 下载完成后补发 100%，即使服务端未提供 Content-Length 也能收尾。
                 emit_progress(app, bytes.len() as u64, Some(bytes.len() as u64));
                 return Ok(StagedUpdate {
@@ -297,7 +425,8 @@ async fn download_with_mirrors(app: &AppHandle, update: Update) -> Result<Staged
                 });
             }
             Err(error) => {
-                last_error = Some(error.to_string());
+                last_error = Some(format!("{url}：{error}"));
+                excluded.push(target_index);
                 emit_progress_reset(app);
             }
         }
