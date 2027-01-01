@@ -481,6 +481,12 @@ interface UiState {
   updateInstalling: boolean;
   /** 下载进度百分比；null 表示尚未收到进度事件。 */
   updateProgress: number | null;
+  /** 最近一次下载进度事件里的字节数、速度、剩余时间与来源。 */
+  updateDownloadedBytes: number | null;
+  updateContentLength: number;
+  updateSpeedBytesPerSec: number;
+  updateEtaSeconds: number | null;
+  updateSource: string | null;
   updateError: string | null;
   /** 最近一次检查更新的时间。 */
   updateLastCheckedAt: number | null;
@@ -754,6 +760,11 @@ const state: UiState = {
   updateStaged: false,
   updateInstalling: false,
   updateProgress: null,
+  updateDownloadedBytes: null,
+  updateContentLength: 0,
+  updateSpeedBytesPerSec: 0,
+  updateEtaSeconds: null,
+  updateSource: null,
   updateError: null,
   updateLastCheckedAt: null,
   updateRetryAt: null,
@@ -11251,7 +11262,54 @@ async function runCleanupRegistryDelete(ids: string[]): Promise<void> {
   }
 }
 
-/** 更新下载进度：百分比变化时就地更新进度条与文字，避免每块数据都重建设置页。 */
+function resetUpdateProgress(): void {
+  state.updateProgress = null;
+  state.updateDownloadedBytes = null;
+  state.updateContentLength = 0;
+  state.updateSpeedBytesPerSec = 0;
+  state.updateEtaSeconds = null;
+  state.updateSource = null;
+}
+
+function formatTransferSpeed(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "";
+  if (bytesPerSecond >= 1024 ** 2) return `${(bytesPerSecond / 1024 ** 2).toFixed(1)} MB/s`;
+  if (bytesPerSecond >= 1024) return `${Math.round(bytesPerSecond / 1024)} KB/s`;
+  return `${Math.round(bytesPerSecond)} B/s`;
+}
+
+function formatTransferEta(seconds: number): string {
+  if (seconds < 60) return `${Math.max(1, Math.round(seconds))} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return rest > 0 ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`;
+}
+
+function updateProgressMetaText(): string {
+  const parts: string[] = [];
+  const downloaded = state.updateDownloadedBytes;
+  const total = state.updateContentLength;
+  if (downloaded !== null && downloaded > 0) {
+    if (total > 0) {
+      parts.push(`${formatBytes(Math.min(downloaded, total))} / ${formatBytes(total)}`);
+    } else {
+      parts.push(`已下载 ${formatBytes(downloaded)}`);
+    }
+  }
+  const speed = formatTransferSpeed(state.updateSpeedBytesPerSec);
+  if (speed) parts.push(speed);
+  if (
+    state.updateEtaSeconds !== null &&
+    state.updateEtaSeconds > 0 &&
+    state.updateEtaSeconds < 86_400
+  ) {
+    parts.push(`剩余约 ${formatTransferEta(state.updateEtaSeconds)}`);
+  }
+  if (state.updateSource) parts.push(`来源 ${state.updateSource}`);
+  return parts.join(" · ");
+}
+
+/** 更新下载进度：就地更新进度条、速度、剩余时间与来源，避免每块数据都重建设置页。 */
 function handleUpdateProgress(progress: UpdateProgress): void {
   if (!state.updateInstalling && !state.updateDownloading) return;
   const total = progress.contentLength;
@@ -11259,14 +11317,24 @@ function handleUpdateProgress(progress: UpdateProgress): void {
     total > 0
       ? Math.min(100, Math.max(0, Math.round((progress.downloadedBytes / total) * 100)))
       : null;
-  if (percent === state.updateProgress) return;
   state.updateProgress = percent;
+  state.updateDownloadedBytes = progress.downloadedBytes;
+  state.updateContentLength = Math.max(0, progress.contentLength);
+  state.updateSpeedBytesPerSec = Math.max(0, progress.speedBytesPerSec ?? 0);
+  state.updateEtaSeconds = progress.etaSeconds ?? null;
+  state.updateSource = progress.source ?? null;
   const wrap = els.modalLayer.querySelector<HTMLElement>(".update-progress");
   if (wrap) {
     const label = wrap.querySelector<HTMLElement>(".update-progress-head strong");
     if (label) label.textContent = percent == null ? "准备中" : `${percent}%`;
     const bar = wrap.querySelector<HTMLElement>(".update-progress-track span");
     if (bar) bar.style.width = `${percent ?? 0}%`;
+    const meta = wrap.querySelector<HTMLElement>(".update-progress-meta");
+    if (meta) {
+      const text = updateProgressMetaText();
+      meta.textContent = text;
+      meta.hidden = !text;
+    }
     return;
   }
   if (state.settingsOpen && state.settingsTab === "about") refreshActive();
@@ -11391,14 +11459,14 @@ async function startBackgroundUpdate(info: UpdateInfo): Promise<void> {
   }
   state.updateDownloading = true;
   state.updateStaged = false;
-  state.updateProgress = null;
+  resetUpdateProgress();
   state.updateError = null;
   refreshUpdateUi();
   try {
     const staged = await api.downloadUpdate(info.version);
     state.updateInfo = staged ?? info;
     state.updateDownloading = false;
-    state.updateProgress = null;
+    resetUpdateProgress();
     if (!state.settings.autoDownloadUpdates) {
       // 下载期间用户关闭了自动更新：丢弃已下载包，保留更新提示供手动安装。
       await api.clearStagedUpdate().catch(() => undefined);
@@ -11419,7 +11487,7 @@ async function startBackgroundUpdate(info: UpdateInfo): Promise<void> {
     await maybeInstallStagedUpdate();
   } catch (error) {
     state.updateDownloading = false;
-    state.updateProgress = null;
+    resetUpdateProgress();
     const raw = String(error);
     state.updateError = raw.startsWith("下载或安装更新失败") ? raw : `更新下载失败：${raw}`;
     scheduleUpdateRetry();
@@ -11502,14 +11570,14 @@ async function installStagedUpdate(hidden: boolean): Promise<void> {
   resetUpdateRetry();
   state.updateInstalling = true;
   state.updateDownloading = false;
-  state.updateProgress = null;
+  resetUpdateProgress();
   state.updateError = null;
   if (!hidden) refreshUpdateUi();
   try {
     await api.installUpdate({ hidden, restart: true });
     // 桌面端正常路径会退出并交给安装程序，能走到这里说明已安装完成或处于预览模式。
     state.updateInstalling = false;
-    state.updateProgress = null;
+    resetUpdateProgress();
     state.updateStaged = false;
     state.updateInfo = null;
     state.updateChecked = true;
@@ -11522,7 +11590,7 @@ async function installStagedUpdate(hidden: boolean): Promise<void> {
     }
   } catch (error) {
     state.updateInstalling = false;
-    state.updateProgress = null;
+    resetUpdateProgress();
     const raw = String(error);
     const message =
       raw.startsWith("下载或安装更新失败") || raw.startsWith("更新安装失败")
@@ -14570,6 +14638,10 @@ function releaseCard(release: Release, current: boolean): string {
 }
 
 function updateActionResult(): string {
+  const progressMeta = updateProgressMetaText();
+  const metaHtml = progressMeta
+    ? `<div class="update-progress-meta">${escapeHtml(progressMeta)}</div>`
+    : "";
   if (state.updateInstalling) {
     const percent = state.updateProgress;
     const installingLabel =
@@ -14579,6 +14651,7 @@ function updateActionResult(): string {
           percent == null ? "准备中" : `${percent}%`
         }</strong></div>
         <div class="update-progress-track"><span style="width:${percent ?? 0}%"></span></div>
+        ${metaHtml}
         <div class="update-sub">更新程序正在静默处理，完成后启点会自动重启。</div>
       </div>`;
   }
@@ -14589,6 +14662,7 @@ function updateActionResult(): string {
           percent == null ? "准备中" : `${percent}%`
         }</strong></div>
         <div class="update-progress-track"><span style="width:${percent ?? 0}%"></span></div>
+        ${metaHtml}
         <div class="update-sub">下载完全在后台进行，不影响当前使用；完成后会在隐藏到托盘、最小化或退出时自动静默安装。</div>
       </div>`;
   }

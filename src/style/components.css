@@ -10190,6 +10190,17 @@ mark {
   transition: width 180ms var(--ease-std);
 }
 
+.update-progress-meta {
+  margin-top: 6px;
+  color: var(--text-2);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-progress-meta[hidden] {
+  display: none;
+}
+
 .update-notes {
   margin-top: 10px;
   border: 1px solid var(--divider);

@@ -506,6 +506,12 @@ export interface UpdateInfo {
 export interface UpdateProgress {
   downloadedBytes: number;
   contentLength: number;
+  /** 当前估算下载速度（字节/秒）。 */
+  speedBytesPerSec?: number;
+  /** 预计剩余秒数；已接近完成或速度未知时为空。 */
+  etaSeconds?: number | null;
+  /** 当前提供下载的来源域名。 */
+  source?: string | null;
 }
 
 export interface CleanupApp {

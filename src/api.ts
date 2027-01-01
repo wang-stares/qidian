@@ -62,11 +62,23 @@ let mockUpdateStaged = false;
 
 async function mockDownloadProgress(): Promise<void> {
   const contentLength = 5_200_000;
+  const speedBytesPerSec = 4_333_333;
+  const source = "gh-proxy.com";
   let downloadedBytes = 0;
   while (downloadedBytes < contentLength) {
     downloadedBytes = Math.min(contentLength, downloadedBytes + 520_000);
+    const etaSeconds =
+      downloadedBytes >= contentLength
+        ? null
+        : Math.max(1, Math.ceil((contentLength - downloadedBytes) / speedBytesPerSec));
     for (const listener of mockUpdateListeners) {
-      listener({ downloadedBytes, contentLength });
+      listener({
+        downloadedBytes,
+        contentLength,
+        speedBytesPerSec,
+        etaSeconds,
+        source,
+      });
     }
     await sleep(120);
   }

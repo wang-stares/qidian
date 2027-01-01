@@ -211,22 +211,91 @@ fn with_download_url(raw: &serde_json::Value, url: &str) -> Option<serde_json::V
 /// 进度事件统一使用「累计已下载字节」而不是单块字节：
 /// tauri-plugin-updater 的回调参数是本次 chunk 的长度，必须由后端累加后再上报，
 /// 否则前端按 chunkLength / contentLength 算出的百分比会停留在 1% 左右来回跳。
-fn progress_payload(downloaded_bytes: u64, content_length: Option<u64>) -> serde_json::Value {
+/// 同时附带下载速度、预计剩余秒数与当前胜出的下载源域名，便于慢网时判断状态。
+fn progress_payload(
+    downloaded_bytes: u64,
+    content_length: Option<u64>,
+    speed_bytes_per_sec: u64,
+    eta_seconds: Option<u64>,
+    source: Option<&str>,
+) -> serde_json::Value {
     serde_json::json!({
         "downloadedBytes": downloaded_bytes,
         "contentLength": content_length.unwrap_or(0),
+        "speedBytesPerSec": speed_bytes_per_sec,
+        "etaSeconds": eta_seconds,
+        "source": source,
     })
 }
 
-fn emit_progress(app: &AppHandle, downloaded_bytes: u64, content_length: Option<u64>) {
+fn emit_progress(
+    app: &AppHandle,
+    downloaded_bytes: u64,
+    content_length: Option<u64>,
+    speed_bytes_per_sec: u64,
+    eta_seconds: Option<u64>,
+    source: Option<&str>,
+) {
     let _ = app.emit(
         "updater://progress",
-        progress_payload(downloaded_bytes, content_length),
+        progress_payload(
+            downloaded_bytes,
+            content_length,
+            speed_bytes_per_sec,
+            eta_seconds,
+            source,
+        ),
     );
 }
 
 fn emit_progress_reset(app: &AppHandle) {
-    let _ = app.emit("updater://progress", progress_payload(0, Some(0)));
+    let _ = app.emit(
+        "updater://progress",
+        progress_payload(0, Some(0), 0, None, None),
+    );
+}
+
+/// 从完整 URL 提取用于界面展示的来源域名。
+fn url_host(url: &str) -> String {
+    let without_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(without_scheme);
+    let host = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
+    let host = host
+        .rsplit_once(':')
+        .filter(|(_, port)| port.chars().all(|ch| ch.is_ascii_digit()))
+        .map(|(host, _)| host)
+        .unwrap_or(host);
+    host.trim().to_lowercase()
+}
+
+/// 解析 `Content-Range: bytes 100-199/1000`，返回分段起点与文件总大小。
+/// 总大小可能是 `*`，此时总大小返回 `None`。
+fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let value = value.trim();
+    let rest = value
+        .strip_prefix("bytes ")
+        .or_else(|| value.strip_prefix("BYTES "))
+        .or_else(|| {
+            let lower = value.to_ascii_lowercase();
+            lower
+                .starts_with("bytes ")
+                .then(|| value.split_once(' ').map(|(_, rest)| rest))
+                .flatten()
+        })?;
+    let (range, total) = rest.split_once('/')?;
+    let (start, _end) = range.split_once('-')?;
+    let start = start.trim().parse::<u64>().ok()?;
+    let total = match total.trim() {
+        "*" => None,
+        text => Some(text.parse::<u64>().ok()?),
+    };
+    Some((start, total))
 }
 
 /// 下载源竞速阶段先读取的字节数：所有候选源并发连接，谁先稳定返回这一小段
@@ -236,10 +305,14 @@ const RACE_BYTES: usize = 64 * 1024;
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 竞速阶段从某个候选源读到的响应头与开头字节；保留响应对象以便胜出后继续流式读取。
+/// `base_offset` 为响应体第一字节在完整安装包中的偏移：支持 Range 续传时为已下载长度，
+/// 若服务端忽略了 Range 并返回完整 200 响应，则重置为 0。
 struct RaceWinner {
     index: usize,
+    url: String,
     response: reqwest::Response,
     buffer: Vec<u8>,
+    base_offset: u64,
     content_length: Option<u64>,
     finished: bool,
 }
@@ -258,19 +331,64 @@ async fn race_fetch(
     client: reqwest::Client,
     index: usize,
     url: String,
+    start_offset: u64,
 ) -> Result<RaceWinner, (usize, String)> {
-    let mut response = client
-        .get(&url)
-        .header(reqwest::header::ACCEPT, "application/octet-stream")
-        .timeout(DOWNLOAD_TIMEOUT)
-        .send()
-        .await
-        .map_err(|error| (index, format!("{url}：{error}")))?;
-    if !response.status().is_success() {
-        return Err((index, format!("{url}：HTTP {}", response.status())));
-    }
-    let content_length = response.content_length();
-    let target = content_length
+    let mut range_header = start_offset > 0;
+    let (mut response, base_offset, content_length) = loop {
+        let mut request = client
+            .get(&url)
+            .header(reqwest::header::ACCEPT, "application/octet-stream")
+            .timeout(DOWNLOAD_TIMEOUT);
+        if range_header {
+            request = request.header(
+                reqwest::header::RANGE,
+                format!("bytes={start_offset}-"),
+            );
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| (index, format!("{url}：{error}")))?;
+        let status = response.status();
+        if range_header && status == reqwest::StatusCode::PARTIAL_CONTENT {
+            let header = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            if let Some((range_start, total)) = parse_content_range(header) {
+                if range_start == start_offset {
+                    let content_length = total.or_else(|| {
+                        response
+                            .content_length()
+                            .map(|length| start_offset.saturating_add(length))
+                    });
+                    break (response, start_offset, content_length);
+                }
+            }
+            // 返回了起点不一致的分段，降级为完整请求重新校验。
+            range_header = false;
+            continue;
+        }
+        if status == reqwest::StatusCode::OK {
+            let content_length = response.content_length();
+            break (response, 0, content_length);
+        }
+        if range_header
+            && (status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE || status.is_client_error())
+        {
+            // 有些代理不支持 Range，退回完整下载，避免续传反而失败。
+            range_header = false;
+            continue;
+        }
+        if !status.is_success() {
+            return Err((index, format!("{url}：HTTP {status}")));
+        }
+        let content_length = response.content_length();
+        break (response, 0, content_length);
+    };
+    let remaining = response.content_length();
+    let target = remaining
         .map(|length| (length as usize).min(RACE_BYTES))
         .unwrap_or(RACE_BYTES)
         .max(1);
@@ -286,25 +404,32 @@ async fn race_fetch(
             Err(error) => return Err((index, format!("{url}：{error}"))),
         }
     }
-    if content_length == Some(buffer.len() as u64) {
+    if remaining == Some(buffer.len() as u64) {
         finished = true;
     }
     Ok(RaceWinner {
         index,
+        url,
         response,
         buffer,
+        base_offset,
         content_length,
         finished,
     })
 }
 
 /// 所有候选下载源并发启动，第一个返回开头数据的源胜出；其余连接立即丢弃取消。
-async fn race_download(client: &reqwest::Client, urls: &[String]) -> Result<RaceWinner, String> {
+/// `start_offset > 0` 时请求各源从该字节起续传。
+async fn race_download(
+    client: &reqwest::Client,
+    urls: &[String],
+    start_offset: u64,
+) -> Result<RaceWinner, String> {
     let mut tasks = FuturesUnordered::new();
     for (index, url) in urls.iter().enumerate() {
         let client = client.clone();
         let url = url.clone();
-        tasks.push(async move { race_fetch(client, index, url).await });
+        tasks.push(async move { race_fetch(client, index, url, start_offset).await });
     }
     let mut last_error: Option<String> = None;
     while let Some(result) = tasks.next().await {
@@ -316,22 +441,63 @@ async fn race_download(client: &reqwest::Client, urls: &[String]) -> Result<Race
     Err(last_error.unwrap_or_else(|| "所有下载源均不可用".to_string()))
 }
 
-/// 继续读取胜出源的剩余响应体，并按累计字节上报进度。
-async fn finish_race_download(app: &AppHandle, mut winner: RaceWinner) -> Result<Vec<u8>, String> {
+/// 继续读取胜出源的剩余响应体，并按累计字节、下载速度与剩余时间上报进度。
+/// 出错时返回已读取到的部分字节，供下一轮换源时通过 Range 续传。
+async fn finish_race_download(
+    app: &AppHandle,
+    mut winner: RaceWinner,
+    prefix: &[u8],
+) -> Result<Vec<u8>, (Vec<u8>, String)> {
+    let source = url_host(&winner.url);
+    let source_label = format!("来源 {}", source);
     let total = winner.content_length;
-    let mut buffer = winner.buffer;
+    let base_offset = if winner.base_offset > 0 {
+        if winner.base_offset as usize != prefix.len() {
+            return Err((
+                prefix.to_vec(),
+                format!("{source_label}：续传起点与前序分片长度不一致"),
+            ));
+        }
+        winner.base_offset
+    } else {
+        0
+    };
+    let mut buffer = if base_offset > 0 {
+        let mut combined = Vec::with_capacity(prefix.len() + winner.buffer.len());
+        combined.extend_from_slice(prefix);
+        combined.extend_from_slice(&winner.buffer);
+        combined
+    } else {
+        winner.buffer
+    };
     let mut downloaded = buffer.len() as u64;
     let mut last_emitted = downloaded;
     let mut last_emit_at = Instant::now();
-    emit_progress(app, downloaded, total);
+    let mut speed_window_start = Instant::now();
+    let mut speed_window_bytes = 0u64;
+    let mut speed_bps = 0u64;
+    emit_progress(app, downloaded, total, 0, None, Some(&source));
     if winner.finished {
         return Ok(buffer);
     }
     loop {
         match winner.response.chunk().await {
             Ok(Some(chunk)) => {
+                let chunk_len = chunk.len() as u64;
                 buffer.extend_from_slice(&chunk);
-                downloaded = downloaded.saturating_add(chunk.len() as u64);
+                downloaded = downloaded.saturating_add(chunk_len);
+                speed_window_bytes = speed_window_bytes.saturating_add(chunk_len);
+                let window_elapsed = speed_window_start.elapsed();
+                if window_elapsed >= Duration::from_millis(250) {
+                    let instant = speed_window_bytes as f64 / window_elapsed.as_secs_f64();
+                    speed_bps = if speed_bps > 0 {
+                        (speed_bps as f64 * 0.55 + instant * 0.45) as u64
+                    } else {
+                        instant as u64
+                    };
+                    speed_window_start = Instant::now();
+                    speed_window_bytes = 0;
+                }
                 let step = (total.unwrap_or(0) / 100).max(64 * 1024);
                 let now = Instant::now();
                 if total.map(|value| downloaded >= value).unwrap_or(false)
@@ -340,11 +506,25 @@ async fn finish_race_download(app: &AppHandle, mut winner: RaceWinner) -> Result
                 {
                     last_emitted = downloaded;
                     last_emit_at = now;
-                    emit_progress(app, downloaded, total);
+                    let eta = total.and_then(|length| {
+                        (length > downloaded && speed_bps > 0).then(|| {
+                            (length - downloaded + speed_bps - 1) / speed_bps
+                        })
+                    });
+                    emit_progress(
+                        app,
+                        downloaded,
+                        total,
+                        speed_bps,
+                        eta,
+                        Some(&source),
+                    );
                 }
             }
             Ok(None) => break,
-            Err(error) => return Err(error.to_string()),
+            Err(error) => {
+                return Err((buffer, format!("{source_label}：{error}")));
+            }
         }
     }
     Ok(buffer)
@@ -391,6 +571,7 @@ async fn download_with_mirrors(app: &AppHandle, update: Update) -> Result<Staged
     let client = build_download_client()?;
     emit_progress_reset(app);
     let mut excluded: Vec<usize> = Vec::new();
+    let mut resume_bytes: Vec<u8> = Vec::new();
     while excluded.len() < candidates.len() {
         let active: Vec<usize> = (0..candidates.len())
             .filter(|index| !excluded.contains(index))
@@ -399,35 +580,53 @@ async fn download_with_mirrors(app: &AppHandle, update: Update) -> Result<Staged
             .iter()
             .map(|&index| candidates[index].0.clone())
             .collect();
-        let winner = match race_download(&client, &active_urls).await {
+        let winner = match race_download(&client, &active_urls, resume_bytes.len() as u64).await {
             Ok(winner) => winner,
             Err(error) => {
+                if !resume_bytes.is_empty() {
+                    // 续传请求失败时退回从零开始，再给剩余源一次机会。
+                    resume_bytes.clear();
+                    emit_progress_reset(app);
+                    continue;
+                }
                 last_error = Some(error);
                 break;
             }
         };
         let target_index = active[winner.index];
         let url = candidates[target_index].0.clone();
-        match finish_race_download(app, winner).await {
+        match finish_race_download(app, winner, &resume_bytes).await {
             Ok(bytes) => {
                 if let Err(error) = candidates[target_index].1.verify(&bytes) {
                     last_error = Some(format!("{url}：校验失败 {error}"));
                     excluded.push(target_index);
+                    resume_bytes.clear();
                     emit_progress_reset(app);
                     continue;
                 }
                 // 下载完成后补发 100%，即使服务端未提供 Content-Length 也能收尾。
-                emit_progress(app, bytes.len() as u64, Some(bytes.len() as u64));
+                let host = url_host(&url);
+                emit_progress(
+                    app,
+                    bytes.len() as u64,
+                    Some(bytes.len() as u64),
+                    0,
+                    None,
+                    Some(&host),
+                );
                 return Ok(StagedUpdate {
                     info,
                     raw_json: raw_base,
                     bytes,
                 });
             }
-            Err(error) => {
+            Err((partial, error)) => {
                 last_error = Some(format!("{url}：{error}"));
                 excluded.push(target_index);
-                emit_progress_reset(app);
+                // 断流时保留已经下载的部分，下一轮剩余源通过 Range 从断点续传。
+                if partial.len() > resume_bytes.len() {
+                    resume_bytes = partial;
+                }
             }
         }
     }
@@ -590,4 +789,33 @@ pub async fn install_update(
     }
     // install 失败时 take_install_staged 会把更新包放回，便于界面重试。
     take_install_staged(&app, hidden, restart)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_source_host_from_mirror_urls() {
+        assert_eq!(
+            url_host("https://gh-proxy.com/https://github.com/wang-stares/qidian/releases/download/v1/a.exe"),
+            "gh-proxy.com"
+        );
+        assert_eq!(
+            url_host("https://github.com/wang-stares/qidian/releases/download/v1/a.exe"),
+            "github.com"
+        );
+        assert_eq!(url_host("http://user@example.com:8080/a"), "example.com");
+    }
+
+    #[test]
+    fn parses_content_range_for_resume() {
+        assert_eq!(
+            parse_content_range("bytes 1024-2047/8192"),
+            Some((1024, Some(8192)))
+        );
+        assert_eq!(parse_content_range("bytes 0-10/*"), Some((0, None)));
+        assert_eq!(parse_content_range("bytes 100-"), None);
+        assert_eq!(parse_content_range("items 0-1/2"), None);
+    }
 }
