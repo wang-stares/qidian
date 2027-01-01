@@ -1127,9 +1127,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "optimize",
     name: "系统优化",
-    version: "2.4.0",
-    description: "集中所有主动优化动作：可撤销的一键优化与效果审计、智能推荐、优化前后快照；36 处垃圾清理与清理后复扫、电源计划（含卓越性能）、公共 DNS 解析测速与切换回读校验、网络诊断、深层内存清理；创建还原点失败时不再乱码，并可一键开启系统保护重试。",
-    features: ["一键优化", "实际效果审计", "智能推荐集合", "优化前后快照", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "清理后复扫", "失败原因说明", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理", "还原点修复", "DNS 切换校验", "DNS 解析测速"],
+    version: "2.5.0",
+    description: "集中所有主动优化动作：可撤销的一键优化与效果审计、智能推荐、优化前后快照；36 处垃圾清理与清理后复扫、磁盘空间分析（根目录文件与最大文件排行并定位）、电源计划（含卓越性能）、公共 DNS 解析测速与切换回读校验、网络诊断、深层内存清理；创建还原点失败时不再乱码，并可一键开启系统保护重试。",
+    features: ["一键优化", "实际效果审计", "智能推荐集合", "优化前后快照", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "清理后复扫", "失败原因说明", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理", "还原点修复", "DNS 切换校验", "DNS 解析测速", "最大文件排行", "磁盘目录定位"],
     sizeBytes: 1460,
     dependencies: ["performance"],
     permissions: ["修改注册表", "需要管理员权限", "重启资源管理器", "切换电源计划", "修改网络 DNS"],
@@ -1826,7 +1826,7 @@ function mockOptReady(): boolean {
   return mockPerfInstalled || mockOptimizeInstalled;
 }
 
-/** 磁盘占用分析：模拟 C 盘顶层目录占用（“空间去哪了”）。 */
+/** 磁盘占用分析：模拟 C 盘顶层目录、根目录文件与最大文件。 */
 export function mockDiskUsage(): DiskUsageScan {
   const gb = 1024 ** 3;
   return {
@@ -1834,15 +1834,22 @@ export function mockDiskUsage(): DiskUsageScan {
     totalBytes: 1024 * gb,
     usedBytes: Math.round(684 * gb),
     entries: [
-      { path: "C:\\Users", name: "Users", bytes: Math.round(318 * gb), files: 412_309 },
-      { path: "C:\\Windows", name: "Windows", bytes: Math.round(168 * gb), files: 203_118 },
-      { path: "C:\\Program Files", name: "Program Files", bytes: Math.round(94 * gb), files: 51_207 },
-      { path: "C:\\ProgramData", name: "ProgramData", bytes: Math.round(38 * gb), files: 22_601 },
-      { path: "C:\\Program Files (x86)", name: "Program Files (x86)", bytes: Math.round(26 * gb), files: 15_402 },
-      { path: "C:\\Windows.old", name: "Windows.old", bytes: Math.round(18.4 * gb), files: 41_209 },
-      { path: "C:\\pagefile.sys", name: "pagefile.sys", bytes: Math.round(12 * gb), files: 1 },
-      { path: "C:\\hiberfil.sys", name: "hiberfil.sys", bytes: Math.round(9.2 * gb), files: 1 },
-      { path: "C:\\swapfile.sys", name: "swapfile.sys", bytes: 0, files: 1 },
+      { path: "C:\\Users", name: "Users", bytes: Math.round(318 * gb), files: 412_309, isFile: false },
+      { path: "C:\\Windows", name: "Windows", bytes: Math.round(168 * gb), files: 203_118, isFile: false },
+      { path: "C:\\Program Files", name: "Program Files", bytes: Math.round(94 * gb), files: 51_207, isFile: false },
+      { path: "C:\\ProgramData", name: "ProgramData", bytes: Math.round(38 * gb), files: 22_601, isFile: false },
+      { path: "C:\\Program Files (x86)", name: "Program Files (x86)", bytes: Math.round(26 * gb), files: 15_402, isFile: false },
+      { path: "C:\\Windows.old", name: "Windows.old", bytes: Math.round(18.4 * gb), files: 41_209, isFile: false },
+      { path: "C:\\pagefile.sys", name: "pagefile.sys", bytes: Math.round(12 * gb), files: 1, isFile: true },
+      { path: "C:\\hiberfil.sys", name: "hiberfil.sys", bytes: Math.round(9.2 * gb), files: 1, isFile: true },
+      { path: "C:\\swapfile.sys", name: "swapfile.sys", bytes: 0, files: 1, isFile: true },
+    ],
+    largeFiles: [
+      { path: "C:\\Users\\you\\AppData\\Local\\Docker\\wsl\\data\\ext4.vhdx", name: "ext4.vhdx", bytes: Math.round(42.6 * gb) },
+      { path: "C:\\pagefile.sys", name: "pagefile.sys", bytes: Math.round(12 * gb) },
+      { path: "C:\\hiberfil.sys", name: "hiberfil.sys", bytes: Math.round(9.2 * gb) },
+      { path: "C:\\Users\\you\\Downloads\\VisualStudioSetup.exe", name: "VisualStudioSetup.exe", bytes: Math.round(1.9 * gb) },
+      { path: "C:\\Users\\you\\AppData\\Local\\Temp\\d3dscache.bin", name: "d3dscache.bin", bytes: Math.round(860 * 1024 ** 2) },
     ],
   };
 }

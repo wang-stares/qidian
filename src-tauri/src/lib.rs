@@ -1218,11 +1218,18 @@ async fn performance_clean_temp(
 async fn performance_disk_usage(
     state: State<'_, AppState>,
     drive: Option<String>,
+    force: Option<bool>,
 ) -> Result<performance::DiskUsageScan, String> {
     let base = state.paths.base.clone();
-    tauri::async_runtime::spawn_blocking(move || performance::disk_usage(&base, drive))
+    let force = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || performance::disk_usage(&base, drive, force))
         .await
         .map_err(|_| "磁盘空间分析失败".to_string())?
+}
+
+#[tauri::command]
+fn performance_disk_reveal(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    performance::reveal_disk_path(&state.paths.base, &path)
 }
 
 #[tauri::command]
@@ -2591,6 +2598,7 @@ pub fn run() {
             performance_scan_temp,
             performance_clean_temp,
             performance_disk_usage,
+            performance_disk_reveal,
             performance_set_power,
             performance_flush_dns,
             optimize_list,

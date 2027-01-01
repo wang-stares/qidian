@@ -881,6 +881,14 @@ export interface DiskUsageEntry {
   name: string;
   bytes: number;
   files: number;
+  /** 根目录下的单个文件（如 pagefile.sys / hiberfil.sys）为 true。 */
+  isFile?: boolean;
+}
+
+export interface DiskUsageFile {
+  path: string;
+  name: string;
+  bytes: number;
 }
 
 export interface DiskUsageScan {
@@ -888,6 +896,8 @@ export interface DiskUsageScan {
   totalBytes: number;
   usedBytes: number;
   entries: DiskUsageEntry[];
+  /** 扫描大目录时发现的占用最大文件，按大小降序。 */
+  largeFiles?: DiskUsageFile[];
 }
 
 export interface PerfCleanCategory {

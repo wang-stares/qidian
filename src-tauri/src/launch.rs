@@ -76,21 +76,18 @@ fn shell_execute_as_admin(file: &str, parameters: &str) -> Result<(), String> {
     }
 }
 
-pub fn reveal(target: &LaunchTarget) -> Result<(), String> {
+/// 在资源管理器中定位指定文件或目录（只读）。
+pub fn reveal_path(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
 
-        let path = match target {
-            LaunchTarget::Executable { path, .. } => path,
-            LaunchTarget::Shortcut { path } => path,
-            LaunchTarget::Uwp { .. } => {
-                return Err("Store 应用没有可定位的文件位置".to_string());
-            }
-        };
+        if !path.exists() {
+            return Err("路径不存在".to_string());
+        }
         Command::new("explorer.exe")
-            .arg(format!("/select,\"{path}\""))
+            .arg(format!("/select,\"{}\"", path.to_string_lossy()))
             .creation_flags(0x0800_0000)
             .spawn()
             .map(|_| ())
@@ -98,9 +95,20 @@ pub fn reveal(target: &LaunchTarget) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = target;
+        let _ = path;
         Err("启点目前只支持 Windows".to_string())
     }
+}
+
+pub fn reveal(target: &LaunchTarget) -> Result<(), String> {
+    let path = match target {
+        LaunchTarget::Executable { path, .. } => path,
+        LaunchTarget::Shortcut { path } => path,
+        LaunchTarget::Uwp { .. } => {
+            return Err("Store 应用没有可定位的文件位置".to_string());
+        }
+    };
+    reveal_path(Path::new(path))
 }
 
 pub fn open_folder(path: &Path) -> Result<(), String> {

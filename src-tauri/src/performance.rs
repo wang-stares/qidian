@@ -264,6 +264,16 @@ pub struct DiskUsageEntry {
     pub name: String,
     pub bytes: u64,
     pub files: u64,
+    /// 根目录下的单个文件（如 pagefile.sys / hiberfil.sys）为 true。
+    pub is_file: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskUsageFile {
+    pub path: String,
+    pub name: String,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -273,14 +283,47 @@ pub struct DiskUsageScan {
     pub total_bytes: u64,
     pub used_bytes: u64,
     pub entries: Vec<DiskUsageEntry>,
+    /// 扫描过程中发现的最大文件（按字节从大到小，最多 12 个）。
+    pub large_files: Vec<DiskUsageFile>,
 }
 
 const DISK_USAGE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const LARGE_FILE_LIMIT: usize = 12;
 #[cfg(windows)]
 static DISK_USAGE_CACHE: Mutex<Option<(Instant, DiskUsageScan)>> = Mutex::new(None);
 
+/// 维护最大文件候选列表（降序、固定上限），每遇到一个更大的文件才插入。
+fn track_large_file(top: &mut Vec<DiskUsageFile>, path: &Path, bytes: u64) {
+    if bytes == 0 {
+        return;
+    }
+    if top.len() >= LARGE_FILE_LIMIT {
+        let Some((min_index, min)) = top
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, item)| item.bytes)
+        else {
+            return;
+        };
+        if bytes <= min.bytes {
+            return;
+        }
+        top.remove(min_index);
+    }
+    let entry = DiskUsageFile {
+        path: path.to_string_lossy().to_string(),
+        name: path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        bytes,
+    };
+    let position = top.partition_point(|item| item.bytes >= bytes);
+    top.insert(position, entry);
+}
+
 /// 递归统计单个目录占用，跳过重解析点（junction/symlink）避免死循环。
-fn dir_usage(path: &Path, depth: u32) -> (u64, u64) {
+fn dir_usage(path: &Path, depth: u32, top: &mut Vec<DiskUsageFile>) -> (u64, u64) {
     let mut bytes = 0u64;
     let mut files = 0u64;
     let entries = match fs::read_dir(path) {
@@ -295,27 +338,36 @@ fn dir_usage(path: &Path, depth: u32) -> (u64, u64) {
         };
         if metadata.file_type().is_dir() {
             if !is_reparse_point(&metadata) {
-                let (sub_bytes, sub_files) = dir_usage(&path, depth + 1);
+                let (sub_bytes, sub_files) = dir_usage(&path, depth + 1, top);
                 bytes += sub_bytes;
                 files += sub_files;
             }
         } else if metadata.file_type().is_file() {
-            bytes += metadata.len();
+            let length = metadata.len();
+            bytes += length;
             files += 1;
+            track_large_file(top, &path, length);
         }
     }
     (bytes, files)
 }
 
-/// 扫描系统盘根目录第一层，找出占用最大的目录（“空间去哪了”）。
-pub fn disk_usage(base: &Path, drive: Option<String>) -> Result<DiskUsageScan, String> {
+/// 扫描系统盘根目录第一层，找出占用最大的目录、根目录大文件与全盘最大文件。
+/// `force=true` 时跳过 10 分钟缓存，供用户点击「重新分析」时重新统计。
+pub fn disk_usage(
+    base: &Path,
+    drive: Option<String>,
+    force: bool,
+) -> Result<DiskUsageScan, String> {
     require_opt_installed(base)?;
     #[cfg(windows)]
     {
-        if let Ok(cache) = DISK_USAGE_CACHE.lock() {
-            if let Some((at, scan)) = cache.as_ref() {
-                if at.elapsed() < DISK_USAGE_CACHE_TTL {
-                    return Ok(scan.clone());
+        if !force {
+            if let Ok(cache) = DISK_USAGE_CACHE.lock() {
+                if let Some((at, scan)) = cache.as_ref() {
+                    if at.elapsed() < DISK_USAGE_CACHE_TTL {
+                        return Ok(scan.clone());
+                    }
                 }
             }
         }
@@ -344,6 +396,7 @@ pub fn disk_usage(base: &Path, drive: Option<String>) -> Result<DiskUsageScan, S
         };
         let root_path = PathBuf::from(&root);
         let mut entries = Vec::new();
+        let mut large_files = Vec::new();
         if let Ok(read) = fs::read_dir(&root_path) {
             for entry in read.flatten() {
                 let path = entry.path();
@@ -351,11 +404,26 @@ pub fn disk_usage(base: &Path, drive: Option<String>) -> Result<DiskUsageScan, S
                     Ok(metadata) => metadata,
                     Err(_) => continue,
                 };
+                if metadata.file_type().is_file() {
+                    let length = metadata.len();
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    track_large_file(&mut large_files, &path, length);
+                    entries.push(DiskUsageEntry {
+                        path: path.to_string_lossy().to_string(),
+                        name,
+                        bytes: length,
+                        files: 1,
+                        is_file: true,
+                    });
+                    continue;
+                }
                 if !metadata.file_type().is_dir() || is_reparse_point(&metadata) {
                     continue;
                 }
-                // 跳过指向系统目录内部会拖慢扫描的大头：Windows 目录单独按一层统计。
-                let (bytes, files) = dir_usage(&path, 0);
+                let (bytes, files) = dir_usage(&path, 0, &mut large_files);
                 entries.push(DiskUsageEntry {
                     path: path.to_string_lossy().to_string(),
                     name: path
@@ -364,6 +432,7 @@ pub fn disk_usage(base: &Path, drive: Option<String>) -> Result<DiskUsageScan, S
                         .unwrap_or_default(),
                     bytes,
                     files,
+                    is_file: false,
                 });
             }
         }
@@ -390,6 +459,7 @@ pub fn disk_usage(base: &Path, drive: Option<String>) -> Result<DiskUsageScan, S
             total_bytes,
             used_bytes: total_bytes.saturating_sub(free_bytes),
             entries,
+            large_files,
         };
         if let Ok(mut cache) = DISK_USAGE_CACHE.lock() {
             *cache = Some((Instant::now(), scan.clone()));
@@ -398,9 +468,26 @@ pub fn disk_usage(base: &Path, drive: Option<String>) -> Result<DiskUsageScan, S
     }
     #[cfg(not(windows))]
     {
-        let _ = (base, drive);
+        let _ = (base, drive, force);
         Err("磁盘空间分析目前只支持 Windows".to_string())
     }
+}
+
+/// 在资源管理器中定位磁盘分析得到的目录或文件（只读操作）。
+pub fn reveal_disk_path(base: &Path, path: &str) -> Result<(), String> {
+    require_opt_installed(base)?;
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("路径为空".to_string());
+    }
+    let candidate = PathBuf::from(path);
+    if !candidate.is_absolute() {
+        return Err("只支持打开绝对路径".to_string());
+    }
+    if !candidate.exists() {
+        return Err("路径已不存在，请重新分析".to_string());
+    }
+    crate::launch::reveal_path(&candidate)
 }
 
 pub fn module_dir(base: &Path) -> PathBuf {
@@ -2949,6 +3036,27 @@ mod tests {
         assert_eq!(memory_points(90), 8);
         assert!(memory_points(85) > memory_points(90));
         assert!(memory_points(75) < memory_points(70));
+    }
+
+    #[test]
+    fn large_file_tracker_keeps_sorted_top_entries() {
+        let mut top = Vec::new();
+        for (index, bytes) in [(1u64, 100u64), (2, 500), (3, 300)] {
+            let path = format!("C:\\file-{index}.bin");
+            track_large_file(&mut top, std::path::Path::new(&path), bytes);
+        }
+        assert_eq!(
+            top.iter().map(|item| item.bytes).collect::<Vec<_>>(),
+            vec![500, 300, 100]
+        );
+        for index in 0..20u64 {
+            let path = format!("C:\\large-{index}.bin");
+            track_large_file(&mut top, std::path::Path::new(&path), 1000 + index);
+        }
+        assert_eq!(top.len(), LARGE_FILE_LIMIT);
+        assert!(top.windows(2).all(|pair| pair[0].bytes >= pair[1].bytes));
+        assert_eq!(top.first().map(|item| item.bytes), Some(1019));
+        assert_eq!(top.last().map(|item| item.bytes), Some(1008));
     }
 
 }

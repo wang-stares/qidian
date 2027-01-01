@@ -8166,12 +8166,13 @@ function performanceCleanReport(): string {
   </div>`;
 }
 
-/** 磁盘空间分析：C 盘顶层目录占用排行（“空间去哪了”）。 */
+/** 磁盘空间分析：系统盘顶层目录、根目录文件与最大文件排行（“空间去哪了”）。 */
 function performanceUsageCard(): string {
   const scan = state.diskUsage;
+  const largeFiles = scan?.largeFiles ?? [];
   return `<div class="perf-card">
     <div class="perf-card-head">
-      <div class="perf-card-title">${icon("hard-drive")}<div><strong>磁盘空间分析</strong><p>找出系统盘里真正占用空间的大目录，再决定清理什么。</p></div></div>
+      <div class="perf-card-title">${icon("hard-drive")}<div><strong>磁盘空间分析</strong><p>找出系统盘里真正占用空间的大目录与大文件，并可一键定位到资源管理器。</p></div></div>
       <button class="ghost-btn" data-settings-action="perf-disk-scan" data-focus-key="perf-disk-scan"${
         state.diskUsageLoading ? " disabled" : ""
       }>${state.diskUsageLoading ? "分析中…" : scan ? "重新分析" : "分析"}</button>
@@ -8180,40 +8181,75 @@ function performanceUsageCard(): string {
       state.diskUsageError
         ? perfState(`磁盘分析失败：${state.diskUsageError}`, true, "perf-disk-scan")
         : state.diskUsageLoading && !scan
-          ? perfState("正在统计目录占用，大容量磁盘可能需要一点时间…")
+          ? perfState("正在统计目录与大文件占用，大容量磁盘可能需要一点时间…")
           : scan
             ? `<div class="perf-scan-summary"><span>${escapeHtml(
                 scan.drive,
               )} 盘已用 <strong>${formatBytes(scan.usedBytes)}</strong> / ${formatBytes(
                 scan.totalBytes,
               )}</span><span>按占用从大到小</span></div>
-              <div class="perf-disk-list">${scan.entries
+              <div class="perf-usage-list">${scan.entries
                 .slice(0, 12)
                 .map((entry) => {
                   const width = scan.usedBytes
                     ? Math.max(2, Math.min(100, (entry.bytes / scan.usedBytes) * 100))
                     : 0;
-                  return `<div class="perf-disk-row" title="${escapeHtml(entry.path)}">
-                    <div class="perf-disk-name">${escapeHtml(entry.name)}<span>${formatBytes(
-                      entry.bytes,
-                    )}</span></div>
-                    <div class="perf-meter perf-disk-meter"><span style="width:${width.toFixed(1)}%"></span></div>
+                  return `<div class="perf-usage-row">
+                    <div class="perf-usage-head">
+                      <span class="perf-usage-name" title="${escapeHtml(entry.path)}">${escapeHtml(
+                        entry.name,
+                      )}${entry.isFile ? '<span class="perf-usage-tag">文件</span>' : ""}</span>
+                      <span class="perf-usage-meta">${formatBytes(entry.bytes)}${
+                        entry.isFile ? "" : ` · ${entry.files.toLocaleString("zh-CN")} 个文件`
+                      }</span>
+                      <button class="ghost-btn cleanup-icon-btn perf-usage-open" data-settings-action="perf-disk-reveal" data-path="${escapeHtml(
+                        entry.path,
+                      )}" title="打开所在位置" aria-label="打开 ${escapeHtml(entry.name)} 所在位置">${icon("folder")}</button>
+                    </div>
+                    <div class="perf-meter perf-usage-meter"><span style="width:${width.toFixed(1)}%"></span></div>
                   </div>`;
                 })
                 .join("")}</div>
-              <div class="perf-note">${icon("info")}<span>只统计顶层目录，不会改动任何文件。看到 Windows.old、hiberfil.sys 占大头时，可在上方临时文件清理中勾选对应项，或到电源设置关闭休眠释放 hiberfil.sys。</span></div>`
+              ${
+                largeFiles.length > 0
+                  ? `<div class="perf-large-title">${icon("doc")}<span>最大文件</span><small>扫描各目录时发现的前 ${largeFiles.length} 个大文件</small></div>
+                     <div class="perf-large-list">${largeFiles
+                       .map(
+                         (file) => `<div class="perf-large-row">
+                           <div class="perf-large-copy">
+                             <strong title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</strong>
+                             <span title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</span>
+                           </div>
+                           <span class="perf-large-size">${formatBytes(file.bytes)}</span>
+                           <button class="ghost-btn cleanup-icon-btn perf-usage-open" data-settings-action="perf-disk-reveal" data-path="${escapeHtml(
+                             file.path,
+                           )}" title="打开所在位置" aria-label="打开 ${escapeHtml(file.name)} 所在位置">${icon("folder")}</button>
+                         </div>`,
+                       )
+                       .join("")}</div>`
+                  : ""
+              }
+              <div class="perf-note">${icon("info")}<span>统计顶层目录、根目录文件与各目录中最大的文件，只读不会改动任何文件；点击文件夹图标可定位到资源管理器。Windows.old 可在上方临时文件清理中勾选，hiberfil.sys 可通过关闭休眠释放。</span></div>`
             : perfState("点击“分析”查看系统盘被什么占用了。分析只读，不会删除任何文件。")
     }
   </div>`;
 }
 
-async function loadDiskUsage(): Promise<void> {
+async function revealDiskPath(path: string): Promise<void> {
+  try {
+    await api.performanceDiskReveal(path);
+  } catch (error) {
+    showToast(`无法打开位置：${String(error)}`, "error");
+  }
+}
+
+async function loadDiskUsage(force = false): Promise<void> {
   if (!moduleReady("optimize") || state.diskUsageLoading) return;
   state.diskUsageLoading = true;
   state.diskUsageError = null;
   refreshActive();
   try {
-    state.diskUsage = await api.performanceDiskUsage();
+    state.diskUsage = await api.performanceDiskUsage(undefined, force);
   } catch (error) {
     state.diskUsageError = String(error);
   } finally {
@@ -15306,8 +15342,13 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       void scanPerformanceTemp();
       return;
     case "perf-disk-scan":
-      void loadDiskUsage();
+      void loadDiskUsage(true);
       return;
+    case "perf-disk-reveal": {
+      const path = actionEl.dataset.path;
+      if (path) void revealDiskPath(path);
+      return;
+    }
     case "perf-toggle-category": {
       const id = actionEl.dataset.category;
       if (id) togglePerformanceCategory(id);

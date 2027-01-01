@@ -1,7 +1,7 @@
 {
   "moduleId": "optimize",
   "moduleName": "系统优化",
-  "moduleVersion": "2.4.0",
+  "moduleVersion": "2.5.0",
   "minAppVersion": "0.19.0",
   "features": [
     "one-click-tune",
@@ -34,6 +34,9 @@
     "effect-snapshot",
     "restore-point-repair",
     "dns-switch-verify",
-    "dns-benchmark"
+    "dns-benchmark",
+    "disk-large-files",
+    "disk-reveal",
+    "disk-force-rescan"
   ]
 }

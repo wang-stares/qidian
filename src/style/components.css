@@ -2446,6 +2446,158 @@
   background: linear-gradient(90deg, var(--accent), var(--accent-2, #1557b0));
 }
 
+/* 磁盘空间分析：顶层目录、大文件与定位 */
+.perf-usage-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.perf-usage-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.perf-usage-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-1);
+}
+
+.perf-usage-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perf-usage-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 8px;
+}
+
+.perf-usage-meta {
+  flex: none;
+  color: var(--text-2);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.perf-usage-open {
+  flex: none;
+  width: 24px !important;
+  height: 24px !important;
+  border-radius: 6px;
+}
+
+.perf-usage-open svg {
+  width: 13px;
+  height: 13px;
+}
+
+.perf-usage-meter {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.perf-usage-meter span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2, #1557b0));
+}
+
+.perf-large-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 14px;
+  padding-top: 11px;
+  border-top: 1px solid var(--divider);
+  color: var(--text-1);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.perf-large-title svg {
+  width: 13px;
+  height: 13px;
+  color: var(--text-3);
+}
+
+.perf-large-title small {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 9px;
+  font-weight: 400;
+}
+
+.perf-large-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.perf-large-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.perf-large-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.perf-large-copy strong {
+  overflow: hidden;
+  color: var(--text-1);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perf-large-copy span {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perf-large-size {
+  flex: none;
+  color: var(--text-2);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 
 .startup-lock {
   background: var(--danger-soft);
