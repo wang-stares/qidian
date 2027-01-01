@@ -1,11 +1,11 @@
 {
-  "version": "4.3.0",
-  "notes": "### 优化效果化（系统优化插件 2.3.0）\n\n- **逐项审计实际效果**：51 项优化新增「收益方向」与「实际效果」标注。收益方向分为性能与资源、界面与通知、隐私与追踪、更新与驱动、网络与更新分发；实际效果分为效果明显、效果中等、效果有限。隐私、通知类开关不再被包装成性能优化；「关闭网络带宽节流」更正为「调整 QoS 预留带宽策略」并标明普通网络效果有限。\n- **重做智能优化**：不再把所有安全组开关（包括高风险驱动配套软件、QoS 网络策略及大量通知开关）一并勾选，改为只选择效果明确、风险不超过中等且可撤销的推荐项；「选中推荐项」与智能优化使用同一推荐集合，并新增每个推荐项的「推荐」标记。\n- **优化前后真实快照对比**：后端在应用、还原以及提权执行完成后都重新读取注册表策略状态，返回执行前后的快照：已生效项目数、效果明显项目数、推荐项数、已禁用后台服务数、已设置但待重启/重新登录项目数以及各收益方向分布；界面新增「当前实际效果」面板与「本次实际变化」对比，回读不一致的项目不计入生效。\n- **重复项与文案清理**：区分「关闭新功能引导弹窗」与「关闭使用提示与建议通知」两个原本同名的项目；搜索支持按收益方向和效果关键词筛选，逐项展示收益/效果/推荐标签。\n- **插件版本**：系统优化插件升级到 2.3.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
-  "pub_date": "2027-01-01T06:32:59Z",
+  "version": "4.4.0",
+  "notes": "### 核心体验实用化（后台管理插件 2.3.0）\n\n- **后台进程显示真实 CPU 占用**：进程列表合并 0.3 秒采样窗口的 CPU 占用（占整机百分比），进程行、应用分组与顶部汇总都显示 CPU；默认按 CPU 从高到低排序，方便直接找出当前拖慢系统的应用；高占用项以醒目标记提示，并保留内存 / 默认 / 名称 / 进程数排序切换。\n- **高占用速览**：后台页顶部直接列出最近 0.3 秒 CPU 占用最高的前三个应用及其内存占用；总览的「启动与后台」卡片同步显示当前 CPU 最高的应用。\n- **内存释放前后真实对比**：手动释放全部 / 所选应用 / 单个应用 / 单进程以及系统缓存清理后，记录释放前后重新采样的系统可用内存，并在提示与「上次释放报告」中展示「可用内存 A → B」，同时保留工作集回收量，明确可用内存受系统缓存与其它进程影响会有正常波动。\n- **启动台实用细节**：应用右键菜单新增「以管理员身份运行」；启动失败提示新增「重新扫描」快捷操作，失败后可一键重新扫描索引并清理失效目标。\n- **插件版本**：后台管理插件升级到 2.3.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
+  "pub_date": "2027-01-01T06:50:32Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v4.3.0/QiDian-Setup-4.3.0-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdXhRa0xKREI2U1ZOR3VsZlNkc24xZzJMR2ozRk1HNkFFOGtJcFhQWE9mOUZVSExDQ0hEKzFqNnB5eGNPU1dvTGdON3hLN0lDWWZDSlZWeWsyOXNmS0FjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Nzg1MTc5CWZpbGU6UWlEaWFuLVNldHVwLTQuMy4wLXg2NC5leGUJdmVyc2lvbjo0LjMuMApNdFBFZWYwbmNuZ2FVZmFHVXhqdTlEYXl1S1FpMVBFVUJYQXVISmluMEdMVjJKMFdBVGtKN1ZhVUtpZWNRaXpLTzBRNmQwUFlReWJCU1lvSzgxVmtEZz09Cg=="
+      "url": "https://github.com/wang-stares/qidian/releases/download/v4.4.0/QiDian-Setup-4.4.0-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTZnMzdwQ3M5RUQrdzFrVG9FZnlCdjVibEtHS3ZTU2doY1lWTUUyYlZHb21FL2dUL2R0L0NBNU03aW1qdlMrOFovUmhZbUs4VnlmMzQzem51OFdnU1E0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Nzg2MjMyCWZpbGU6UWlEaWFuLVNldHVwLTQuNC4wLXg2NC5leGUJdmVyc2lvbjo0LjQuMApqZHU4RmhSaDB2anJHby9FSVVxSWdBSUEyS000eFB4VTFZbTl4bURUTE5kMDdzTVBLZHl1V3BpeVlXSG5CM0t1SlpZMlMvSzh6QzdmMXlpUHBTTS9EUT09Cg=="
     }
   }
 }
