@@ -615,6 +615,12 @@ const mockBridge = {
     return mockCreateRestorePoint();
   },
 
+  async enableRestoreProtection(): Promise<string> {
+    await sleep(500);
+    const { mockEnableRestoreProtection } = await mockModule();
+    return mockEnableRestoreProtection();
+  },
+
   async optimizeApply(ids: string[]): Promise<OptimizeOutcome> {
     await sleep(520);
     const { mockOptimizeApply } = await mockModule();
@@ -1142,6 +1148,10 @@ const tauriBridge = {
 
   createRestorePoint(): Promise<string> {
     return tauriInvoke<string>("create_restore_point");
+  },
+
+  enableRestoreProtection(): Promise<string> {
+    return tauriInvoke<string>("enable_restore_protection");
   },
 
   optimizeApply(ids: string[]): Promise<OptimizeOutcome> {

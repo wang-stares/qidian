@@ -2583,6 +2583,7 @@ pub fn run() {
             optimize::optimize_sessions,
             optimize::undo_session,
             optimize::create_restore_point,
+            optimize::enable_restore_protection,
             optimize_power_status,
             optimize_dns_status,
             optimize_dns_set,

@@ -7665,6 +7665,7 @@ function optimizePresetDialogHtml(): string {
   const preset = state.optPresets?.find((item) => item.id === pending.id);
   const name = preset?.name ?? "激进";
   const failed = pending.stage === "restoreFailed";
+  const needsProtection = failed && (pending.error ?? "").includes("系统保护未开启");
   return `<div class="locked-dialog-layer">
       <button class="locked-backdrop" data-settings-action="opt-preset-cancel" aria-label="取消"></button>
       <div class="locked-dialog preset-dialog" role="alertdialog" aria-modal="true" aria-labelledby="preset-title">
@@ -7672,7 +7673,7 @@ function optimizePresetDialogHtml(): string {
         <p class="locked-desc">该预设包含高风险项，建议先创建系统还原点。创建还原点可能需要几秒。</p>
         ${
           failed
-            ? `<p class="plugin-warn">创建还原点失败：${escapeHtml(pending.error ?? "未知原因")}</p>`
+            ? `<p class="plugin-warn">${escapeHtml(pending.error ?? "创建还原点失败：未知原因")}</p>`
             : ""
         }
         <div class="locked-actions">
@@ -7682,9 +7683,19 @@ function optimizePresetDialogHtml(): string {
           <button class="ghost-btn" data-settings-action="opt-preset-skip"${
             state.optPresetBusy ? " disabled" : ""
           }>直接继续</button>
-          <button class="primary-btn" data-settings-action="opt-preset-restore-point"${
-            state.optPresetBusy ? " disabled" : ""
-          }>${state.optPresetBusy ? "正在创建还原点…" : failed ? "重试创建还原点" : "创建还原点并继续"}</button>
+          <button class="primary-btn" data-settings-action="${
+            needsProtection ? "opt-preset-enable-protection" : "opt-preset-restore-point"
+          }"${state.optPresetBusy ? " disabled" : ""}>${
+            state.optPresetBusy
+              ? needsProtection
+                ? "正在开启系统保护…"
+                : "正在创建还原点…"
+              : needsProtection
+                ? "开启系统保护并重试"
+                : failed
+                  ? "重试创建还原点"
+                  : "创建还原点并继续"
+          }</button>
         </div>
       </div>
     </div>`;
@@ -8872,6 +8883,33 @@ async function createRestorePointAndContinue(): Promise<void> {
     };
     refreshActive();
   }
+}
+
+async function enableRestoreProtectionAndContinue(): Promise<void> {
+  const pending = state.optPresetPending;
+  if (!pending || state.optPresetBusy) return;
+  const preset = state.optPresets?.find((item) => item.id === pending.id);
+  if (!preset) {
+    state.optPresetPending = null;
+    refreshActive();
+    return;
+  }
+  state.optPresetBusy = true;
+  refreshActive();
+  try {
+    await api.enableRestoreProtection();
+  } catch (error) {
+    state.optPresetBusy = false;
+    state.optPresetPending = {
+      id: pending.id,
+      stage: "restoreFailed",
+      error: String(error),
+    };
+    refreshActive();
+    return;
+  }
+  state.optPresetBusy = false;
+  await createRestorePointAndContinue();
 }
 
 function skipRestorePointAndApply(): void {
@@ -15262,6 +15300,9 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       return;
     case "opt-preset-restore-point":
       void createRestorePointAndContinue();
+      return;
+    case "opt-preset-enable-protection":
+      void enableRestoreProtectionAndContinue();
       return;
     case "opt-sessions-toggle":
       state.optSessionsOpen = !state.optSessionsOpen;

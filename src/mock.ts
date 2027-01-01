@@ -1124,9 +1124,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "optimize",
     name: "系统优化",
-    version: "2.3.0",
-    description: "集中所有主动优化动作：可撤销的一键优化与效果审计、智能推荐、优化前后快照；36 处垃圾清理与清理后复扫、电源计划（含卓越性能）、公共 DNS 切换与网络诊断、深层内存清理。",
-    features: ["一键优化", "实际效果审计", "智能推荐集合", "优化前后快照", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "清理后复扫", "失败原因说明", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理"],
+    version: "2.3.1",
+    description: "集中所有主动优化动作：可撤销的一键优化与效果审计、智能推荐、优化前后快照；36 处垃圾清理与清理后复扫、电源计划（含卓越性能）、公共 DNS 切换与网络诊断、深层内存清理；创建还原点失败时不再乱码，并可一键开启系统保护重试。",
+    features: ["一键优化", "实际效果审计", "智能推荐集合", "优化前后快照", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "清理后复扫", "失败原因说明", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理", "还原点修复"],
     sizeBytes: 1460,
     dependencies: ["performance"],
     permissions: ["修改注册表", "需要管理员权限", "重启资源管理器", "切换电源计划", "修改网络 DNS"],
@@ -2310,6 +2310,11 @@ export function mockUndoSession(sessionId: string): OptimizeOutcome {
 export function mockCreateRestorePoint(): string {
   if (!mockOptReady()) throw new Error("系统优化模块尚未安装");
   return `已创建系统还原点「启点优化前 ${new Date().toLocaleString("zh-CN")}」`;
+}
+
+export function mockEnableRestoreProtection(): string {
+  if (!mockOptReady()) throw new Error("系统优化模块尚未安装");
+  return "已为本盘开启系统保护";
 }
 
 /** 优化项类别，与 Rust 端 `item_category` 保持一致。 */

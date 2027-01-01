@@ -2387,36 +2387,130 @@ pub fn undo_session(app: tauri::AppHandle, session_id: String) -> Result<Optimiz
 }
 
 #[cfg(windows)]
+fn restore_services_preamble() -> &'static str {
+    // 卷影复制相关服务默认应为「手动」。部分优化工具会把它设为禁用，
+    // 导致 Checkpoint-Computer 直接报 ServiceDisabled；这里恢复为默认并尝试启动。
+    r#"foreach ($name in @('vss', 'swprv')) {
+  try {
+    $svc = Get-Service -Name $name -ErrorAction Stop
+    if ([string]$svc.StartType -eq 'Disabled') {
+      Set-Service -Name $name -StartupType Manual -ErrorAction Stop
+      $svc = Get-Service -Name $name -ErrorAction Stop
+      $script:qidianFixed += $name
+    }
+    if ($svc.Status -ne 'Running') {
+      Start-Service -Name $name -ErrorAction Stop
+    }
+  } catch { }
+}
+"#
+}
+
+#[cfg(windows)]
 fn create_restore_point_impl() -> Result<String, String> {
     // Checkpoint-Computer 需要管理员权限，先给出明确提示而不是等 PowerShell 报错。
     if !is_elevated() {
         return Err("创建还原点需要管理员权限，请以管理员身份运行启点后重试".to_string());
     }
-    let script = r#"$ErrorActionPreference = 'Stop'
-try {
+    let script = format!(
+        r#"$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$script:qidianFixed = @()
+{}
+try {{
   Checkpoint-Computer -Description 'QiDian 优化前' -RestorePointType MODIFY_SETTINGS
-  Write-Output 'QIDIAN_RESTORE_OK'
-} catch {
-  Write-Output ('QIDIAN_RESTORE_ERROR:' + $_.Exception.Message)
-}"#;
-    let Some(bytes) = crate::powershell::run_encoded_with_timeout(script, 90) else {
+  if ($script:qidianFixed.Count -gt 0) {{
+    Write-Output ('QIDIAN_RESTORE_OK:已恢复卷影复制服务 ' + ($script:qidianFixed -join '、') + ' 并创建还原点')
+  }} else {{
+    Write-Output 'QIDIAN_RESTORE_OK'
+  }}
+}} catch {{
+  $ex = $_.Exception
+  $raw = [string]$ex.Message
+  if ($ex.InnerException -and $ex.InnerException.Message) {{
+    $raw = $raw + ' ' + [string]$ex.InnerException.Message
+  }}
+  $fqid = [string]$_.FullyQualifiedErrorId
+  if ($raw -match 'already been created|past 24 hours|1440|已经创建.*还原点|时间间隔|频率') {{
+    Write-Output 'QIDIAN_RESTORE_FREQUENCY'
+  }} elseif ($fqid -match 'ServiceDisabled' -or $raw -match 'disabled|已禁用|禁用|service cannot be started|无法启动.*服务') {{
+    Write-Output 'QIDIAN_RESTORE_PROTECTION_DISABLED'
+  }} else {{
+    Write-Output ('QIDIAN_RESTORE_ERROR:' + $raw)
+  }}
+}}"#,
+        restore_services_preamble()
+    );
+    let Some(bytes) = crate::powershell::run_encoded_with_timeout(&script, 90) else {
         return Err("无法启动 PowerShell 创建还原点".to_string());
     };
     let text = String::from_utf8_lossy(&bytes);
     if text.contains("QIDIAN_RESTORE_OK") {
+        if let Some(note) = text.split("QIDIAN_RESTORE_OK:").nth(1) {
+            let note = note.lines().next().unwrap_or("").trim();
+            if !note.is_empty() {
+                return Ok(format!("已创建系统还原点「QiDian 优化前」；{note}"));
+            }
+        }
         return Ok("已创建系统还原点「QiDian 优化前」".to_string());
     }
+    if text.contains("QIDIAN_RESTORE_FREQUENCY") {
+        return Err("无法创建还原点：24 小时内只能通过命令创建一次系统还原点，请稍后重试，或直接继续后手动创建".to_string());
+    }
+    if text.contains("QIDIAN_RESTORE_PROTECTION_DISABLED") {
+        return Err("无法创建还原点：系统保护未开启或卷影复制服务异常，点击「开启系统保护并重试」会自动为本盘开启系统保护后重试".to_string());
+    }
     if let Some(reason) = text.split("QIDIAN_RESTORE_ERROR:").nth(1) {
-        let reason = reason.trim();
-        let disabled = reason.is_empty()
-            || reason.to_ascii_lowercase().contains("disabled")
-            || reason.contains("系统保护");
-        if disabled {
-            return Err("无法创建还原点：系统保护未开启，请先在「系统属性 → 系统保护」中为本盘启用后重试".to_string());
+        let reason = reason.lines().next().unwrap_or("").trim();
+        if reason.is_empty() {
+            return Err("无法创建还原点：系统返回了空错误信息，请确认系统保护已开启后重试".to_string());
         }
         return Err(format!("无法创建还原点：{reason}"));
     }
     Err("创建还原点超时（90 秒）或未返回结果，请确认系统保护已开启后重试".to_string())
+}
+
+#[cfg(windows)]
+fn enable_restore_protection_impl() -> Result<String, String> {
+    if !is_elevated() {
+        return Err("开启系统保护需要管理员权限，请以管理员身份运行启点后重试".to_string());
+    }
+    let script = format!(
+        r#"$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$script:qidianFixed = @()
+{}
+try {{
+  Enable-ComputerRestore -Drive ($env:SystemDrive + '\')
+  Start-Sleep -Milliseconds 500
+  Write-Output 'QIDIAN_RESTORE_ENABLE_OK'
+}} catch {{
+  $raw = [string]$_.Exception.Message
+  if ($_.Exception.InnerException -and $_.Exception.InnerException.Message) {{
+    $raw = $raw + ' ' + [string]$_.Exception.InnerException.Message
+  }}
+  Write-Output ('QIDIAN_RESTORE_ENABLE_ERROR:' + $raw)
+}}"#,
+        restore_services_preamble()
+    );
+    let Some(bytes) = crate::powershell::run_encoded_with_timeout(&script, 60) else {
+        return Err("无法启动 PowerShell 开启系统保护".to_string());
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if text.contains("QIDIAN_RESTORE_ENABLE_OK") {
+        return Ok("已为本盘开启系统保护".to_string());
+    }
+    if let Some(reason) = text.split("QIDIAN_RESTORE_ENABLE_ERROR:").nth(1) {
+        let reason = reason.lines().next().unwrap_or("").trim();
+        if !reason.is_empty() {
+            return Err(format!(
+                "开启系统保护失败：{reason}。也可手动在「系统属性 → 系统保护」中为本盘开启后重试"
+            ));
+        }
+    }
+    Err("开启系统保护超时（60 秒）或未返回结果，请手动在「系统属性 → 系统保护」中开启后重试".to_string())
 }
 
 /// 创建系统还原点，不加入 apply 流程，由前端在激进预设前主动调用。
@@ -2430,6 +2524,20 @@ pub fn create_restore_point(app: tauri::AppHandle) -> Result<String, String> {
     #[cfg(not(windows))]
     {
         Err("创建还原点目前只支持 Windows".to_string())
+    }
+}
+
+/// 在用户确认后为本盘开启系统保护，供前端在创建还原点失败时一键重试。
+#[tauri::command]
+pub fn enable_restore_protection(app: tauri::AppHandle) -> Result<String, String> {
+    let _ = app;
+    #[cfg(windows)]
+    {
+        enable_restore_protection_impl()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("开启系统保护目前只支持 Windows".to_string())
     }
 }
 
