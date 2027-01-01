@@ -4840,6 +4840,12 @@ function uninstallDialogHtml(): string {
   const step4 =
     flow.stage === "done" ? "is-done" : flow.stage === "failed" ? "is-error" : "is-pending";
 
+  const remainingDirs = report?.remainingDirs ?? [];
+  const remainingDataDirs = report?.remainingDataDirs ?? [];
+  const remainingShortcuts = report?.remainingShortcuts ?? [];
+  const remainingCount = remainingDirs.length + remainingDataDirs.length;
+  const hasResidual =
+    remainingCount > 0 || remainingShortcuts.length > 0 || Boolean(report?.registryEntryRemaining);
   const details = [
     !started
       ? "确认后将运行应用自带的卸载程序"
@@ -4869,7 +4875,9 @@ function uninstallDialogHtml(): string {
     flow.stage === "confirm"
       ? "等待开始"
       : flow.stage === "done"
-        ? "完成"
+        ? hasResidual
+          ? "完成（复检发现残留）"
+          : "完成（复检通过）"
         : flow.stage === "failed"
           ? "卸载未完成"
           : "处理中…",
@@ -4901,17 +4909,45 @@ function uninstallDialogHtml(): string {
         ? removedTotal > 0
           ? `已清理 ${removedTotal} 个残留目录，释放 ${formatBytes(report.freedBytes)}`
           : "未发现可清理的残留目录"
-        : "安装目录与数据目录已保留";
+        : remainingCount > 0
+          ? `安装目录与数据目录已保留，复检发现 ${remainingCount} 个目录仍在`
+          : "安装目录与数据目录已保留，复检未发现额外目录";
       lines.push(`已卸载 ${app.name}，${cleaned}。`);
+      if (remainingCount > 0) {
+        lines.push(
+          `复检残留：安装目录 ${remainingDirs.length} 个 · 关联数据目录 ${remainingDataDirs.length} 个 · 合计 ${formatBytes(
+            report.leftoverBytes ?? 0,
+          )}（${report.leftoverFiles ?? 0} 个文件）`,
+        );
+      }
+      if (remainingShortcuts.length > 0) {
+        lines.push(`复检发现 ${remainingShortcuts.length} 个失效快捷方式仍指向该应用。`);
+      }
+      if (report.registryEntryRemaining) lines.push("卸载登记项仍存在，可能需要管理员权限清理。");
+      if (!hasResidual && report.errors.length === 0) {
+        lines.push("复检通过：未发现残留目录、关联数据目录、失效快捷方式或卸载登记项。");
+      }
       if (report.errors.length > 0) lines.push(`部分残留未能清理：${report.errors[0]}`);
       if (report.timedOut) lines.push("卸载程序超时，可能仍在前台运行。");
     } else {
       lines.push(`卸载 ${app.name} 未完成：${report.errors[0] ?? "卸载程序未正常结束"}`);
     }
     const ok = flow.stage === "done";
+    const residualItems = [...remainingDirs, ...remainingDataDirs, ...remainingShortcuts];
+    const residualHtml =
+      ok && residualItems.length > 0
+        ? `<div class="uninstall-residual">${icon("info")}<div><strong>复检发现以下残留</strong>${residualItems
+            .slice(0, 6)
+            .map((item) => `<code title="${escapeHtml(item)}">${escapeHtml(item)}</code>`)
+            .join("")}${
+            residualItems.length > 6
+              ? `<small>另有 ${residualItems.length - 6} 项未展开</small>`
+              : ""
+          }</div></div>`
+        : "";
     result = `<div class="uninstall-result ${ok ? "is-success" : "is-error"}">${icon(
       ok ? "check" : "info",
-    )}<div>${lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("")}</div></div>`;
+    )}<div>${lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("")}</div></div>${residualHtml}`;
   }
 
   const actions = busy
@@ -4924,7 +4960,15 @@ function uninstallDialogHtml(): string {
          <button class="ghost-btn" data-uninstall-action="cancel">取消</button>
          <button class="mini-danger uninstall-confirm" data-uninstall-action="start">卸载</button>`
       : flow.stage === "done"
-        ? `<button class="ghost-btn" data-uninstall-action="cancel">完成</button>`
+        ? `${
+            remainingCount > 0
+              ? `<button class="mini-danger" data-uninstall-action="cleanup-remaining">清理剩余残留</button>`
+              : ""
+          }${
+            remainingShortcuts.length > 0
+              ? `<button class="ghost-btn" data-uninstall-action="open-shortcuts">处理失效快捷方式</button>`
+              : ""
+          }<button class="ghost-btn" data-uninstall-action="cancel">完成</button>`
         : `<span class="uninstall-hint">${
             report?.locked.length ? "结束占用进程后将自动重试。" : "可关闭面板稍后再试。"
           }</span>
@@ -4937,7 +4981,7 @@ function uninstallDialogHtml(): string {
         <div class="uninstall-head">
           <div>
             <h3 id="uninstall-title">卸载 ${escapeHtml(app.name)}</h3>
-            <p>先运行应用自带的卸载程序，再按需清理安装目录残留。</p>
+            <p>先运行应用自带的卸载程序，再按需清理残留；结束后会自动复检目录、数据、快捷方式与卸载登记。</p>
           </div>
           <button class="uninstall-close" data-uninstall-action="cancel" aria-label="关闭"${
             busy ? " disabled" : ""
@@ -4959,7 +5003,7 @@ function uninstallDialogHtml(): string {
           flow.removeLeftovers
         }" data-uninstall-action="toggle-leftovers"${flow.stage === "confirm" ? "" : " disabled"}>
           <span class="cleanup-choice-box">${icon("check")}</span>
-          <span><strong>同时清理安装目录残留</strong><small>卸载完成后删除安装目录中剩余的文件</small></span>
+          <span><strong>同时清理安装目录残留</strong><small>卸载完成后删除安装目录中剩余的文件；失效的卸载登记会自动移除</small></span>
         </button>
         <button class="cleanup-choice${flow.removeData ? " is-on" : ""}" role="checkbox" aria-checked="${
           flow.removeData
@@ -11426,6 +11470,8 @@ function handleUninstallAction(action: string | undefined): void {
   else if (action === "toggle-leftovers") toggleUninstallLeftovers();
   else if (action === "toggle-data") toggleUninstallData();
   else if (action === "start") void runUninstallFlow();
+  else if (action === "cleanup-remaining") void cleanupRemainingAfterUninstall();
+  else if (action === "open-shortcuts") openUninstallShortcuts();
 }
 
 /** 安装目录相等（忽略大小写与尾部分隔符）或名称一致时，视为同一个应用。 */
@@ -11515,11 +11561,23 @@ async function runUninstallFlow(): Promise<void> {
         (removeLeftovers || removeData) && removedCleanupDirs.length > 0
           ? `，清理 ${removedCleanupDirs.length} 个残留目录（${formatBytes(report.freedBytes)}）`
           : "";
+      const residualTotal =
+        (report.remainingDirs?.length ?? 0) + (report.remainingDataDirs?.length ?? 0);
+      const residualNote =
+        residualTotal > 0
+          ? `，复检仍有 ${residualTotal} 个残留目录（${formatBytes(report.leftoverBytes ?? 0)}）`
+          : report.remainingShortcuts?.length
+            ? `，复检发现 ${report.remainingShortcuts.length} 个失效快捷方式`
+            : report.registryEntryRemaining
+              ? "，卸载登记项仍存在"
+              : "";
       showToast(
         report.errors.length > 0
           ? `已卸载 ${app.name}，但残留清理未完成`
-          : `已卸载 ${app.name}${cleaned}`,
-        report.errors.length > 0 ? "error" : "success",
+          : report.errors.length === 0 && residualTotal === 0 && !report.remainingShortcuts?.length && !report.registryEntryRemaining
+            ? `已卸载 ${app.name}${cleaned}，复检通过`
+            : `已卸载 ${app.name}${cleaned}${residualNote}`,
+        report.errors.length > 0 ? "error" : residualTotal > 0 || report.remainingShortcuts?.length ? "info" : "success",
       );
       void pruneMissingApps(true);
     } else {
@@ -11564,6 +11622,14 @@ async function retryUninstallFlow(): Promise<void> {
   if (
     report &&
     uninstallExitOk(report) &&
+    ((report.remainingDirs?.length ?? 0) > 0 || (report.remainingDataDirs?.length ?? 0) > 0)
+  ) {
+    await cleanupRemainingAfterUninstall();
+    return;
+  }
+  if (
+    report &&
+    uninstallExitOk(report) &&
     report.registryRemoved &&
     flow.removeLeftovers &&
     flow.app.installLocation
@@ -11572,6 +11638,75 @@ async function retryUninstallFlow(): Promise<void> {
     return;
   }
   await runUninstallFlow();
+}
+
+/** 卸载完成后用户选择继续清理复检发现的残留目录（不重新运行卸载程序）。 */
+async function cleanupRemainingAfterUninstall(): Promise<void> {
+  const flow = state.uninstallFlow;
+  if (!flow || uninstallBusy()) return;
+  const report = flow.report;
+  if (!report) return;
+  const remainingDirs = report.remainingDirs ?? [];
+  const remainingDataDirs = report.remainingDataDirs ?? [];
+  const paths = [...remainingDirs, ...remainingDataDirs];
+  if (paths.length === 0) return;
+  flow.removeLeftovers = true;
+  flow.removeData = true;
+  flow.stage = "cleanup";
+  flow.error = null;
+  renderOverlays();
+  try {
+    const result = await api.cleanupDelete(paths, false);
+    if (state.uninstallFlow !== flow) return;
+    const cleaned = new Set([...result.deleted, ...result.pendingReboot]);
+    const removedDirs = remainingDirs.filter((path) => cleaned.has(path));
+    const removedDataDirs = remainingDataDirs.filter((path) => cleaned.has(path));
+    flow.report = {
+      ...report,
+      removedDirs: [...report.removedDirs, ...removedDirs],
+      removedDataDirs: [...report.removedDataDirs, ...removedDataDirs],
+      freedBytes: report.freedBytes + result.freedBytes,
+      files: report.files + result.files,
+      remainingDirs: remainingDirs.filter((path) => !cleaned.has(path)),
+      remainingDataDirs: remainingDataDirs.filter((path) => !cleaned.has(path)),
+      leftoverBytes: Math.max(0, (report.leftoverBytes ?? 0) - result.freedBytes),
+      leftoverFiles: Math.max(0, (report.leftoverFiles ?? 0) - result.files),
+      errors: result.errors,
+      locked: result.locked,
+    };
+    flow.stage = result.errors.length > 0 ? "failed" : "done";
+    if (result.errors.length > 0) {
+      showToast(`仍有 ${result.errors.length} 项残留未能清理：${result.errors[0]}`, "error");
+    } else {
+      showToast(
+        result.freedBytes > 0
+          ? `已清理剩余残留，释放 ${formatBytes(result.freedBytes)}`
+          : "已清理剩余残留",
+        "success",
+      );
+    }
+    void loadCleanupHistory();
+  } catch (error) {
+    if (state.uninstallFlow === flow) {
+      flow.error = String(error);
+      flow.stage = "failed";
+      showToast(`清理剩余残留失败：${String(error)}`, "error");
+    }
+  } finally {
+    renderOverlays();
+    refreshActive();
+  }
+}
+
+/** 关闭卸载结果面板并跳转到失效快捷方式分区。 */
+function openUninstallShortcuts(): void {
+  state.uninstallFlow = null;
+  renderOverlays();
+  state.workspace = "cleanup";
+  state.cleanupSection = "shortcuts";
+  state.resetScroll = true;
+  renderAll();
+  if (!state.brokenShortcuts && !state.brokenScanLoading) void loadBrokenShortcuts();
 }
 
 /** 卸载程序已成功但残留目录被占用时，仅重试删除安装目录。 */
@@ -11585,7 +11720,9 @@ async function continueLeftoverCleanup(flow: UninstallFlow): Promise<void> {
     const result = await api.cleanupDelete([directory], false);
     if (state.uninstallFlow !== flow) return;
     const previous = flow.report;
+    const cleaned = new Set([...result.deleted, ...result.pendingReboot]);
     flow.report = {
+      ...(previous ?? { registryRemoved: true }),
       appName: previous?.appName ?? flow.app.name,
       exitCode: previous?.exitCode ?? 0,
       timedOut: previous?.timedOut ?? false,
@@ -11597,7 +11734,11 @@ async function continueLeftoverCleanup(flow: UninstallFlow): Promise<void> {
       removedDataDirs: previous?.removedDataDirs ?? [],
       freedBytes: (previous?.freedBytes ?? 0) + result.freedBytes,
       files: (previous?.files ?? 0) + result.files,
-      registryRemoved: true,
+      remainingDirs: (previous?.remainingDirs ?? []).filter((path) => !cleaned.has(path)),
+      remainingDataDirs: previous?.remainingDataDirs ?? [],
+      leftoverBytes: Math.max(0, (previous?.leftoverBytes ?? 0) - result.freedBytes),
+      leftoverFiles: Math.max(0, (previous?.leftoverFiles ?? 0) - result.files),
+      registryRemoved: previous?.registryRemoved ?? true,
       errors: result.errors,
       locked: result.locked,
     };

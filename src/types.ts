@@ -602,6 +602,13 @@ export interface UninstallReport {
   errors: string[];
   /** 卸载后仍占用安装目录、导致删除失败的进程；无失败时为空数组。 */
   locked: LockedProcess[];
+  /** 卸载并清理后复检仍存在的安装目录 / 关联数据目录。 */
+  remainingDirs?: string[];
+  remainingDataDirs?: string[];
+  leftoverBytes?: number;
+  leftoverFiles?: number;
+  registryEntryRemaining?: boolean;
+  remainingShortcuts?: string[];
 }
 
 /** 一条全局快捷键的注册结果：id 为 "toggle" 或 "app:<应用 id>"。 */

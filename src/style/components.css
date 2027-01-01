@@ -12688,3 +12688,53 @@ mark {
   margin-top: 1px;
   color: var(--accent);
 }
+
+/* ── 卸载后残留复检（4.5） ─────────────────────────────────── */
+.uninstall-residual {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.uninstall-residual > svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+  color: var(--warning);
+}
+
+.uninstall-residual > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.uninstall-residual strong {
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.uninstall-residual code {
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 8.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uninstall-residual small {
+  color: var(--text-3);
+  font-size: 8.5px;
+}
