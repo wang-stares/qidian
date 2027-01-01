@@ -1,11 +1,11 @@
 {
-  "version": "4.0.1",
-  "notes": "### 修复更新下载速度慢\n\n- **多源并发竞速选择**：更新安装包不再先连接 GitHub 直连并等待其慢速完成或超时后再逐个回退镜像，而是同时连接 GitHub 直连与全部加速镜像，最先返回开头数据的源立即胜出并继续流式下载，其余连接随即取消；失败或签名校验未通过的源会被剔除并重新竞速剩余源。\n- **更早判定慢源与卡死源**：每个源连接超时 6 秒、连续 15 秒没有新数据即判定卡死，单源总超时 180 秒；下载过程仍按累计字节上报进度，完成后继续执行 Tauri 签名与版本校验，未通过校验的安装包不会安装。\n- **手动下载加速入口**：设置 › 关于的手动下载提示同时展示当前版本安装包地址与 `gh-proxy.com` 加速镜像地址，便于自动更新失败或网络受限时直接手动下载，并提示核对发布页校验值。",
-  "pub_date": "2027-01-01T02:53:07Z",
+  "version": "4.2.0",
+  "notes": "### 清理彻底化（系统优化插件 2.2.0）\n\n- **清理范围扩充到 36 处**：在原有 27 项基础上新增 NVIDIA / AMD / Intel 显卡着色器缓存、VS Code 与 Cursor 缓存、WebView2 缓存、Steam 客户端缓存、微信缓存、Windows 安装日志；扩充 Chrome / Edge / Brave 所有 profile 与 Service Worker / Media Cache、Firefox 的 startupCache / shader-cache、Teams 商店版与旧版缓存、Discord / Slack 的 Dawn 缓存，以及传递优化缓存的多路径覆盖；清理路径自动去重并支持 `MSTeams_*` 这类目录名通配。\n- **清理后立即复扫核对**：每个清理项完成后重新扫描目标目录，独立统计立即释放、仅安排重启后释放的字节数与对象数，以及复扫剩余字节数和文件数；待重启删除的文件不再被误算成已释放空间，清理记录只累计真正释放的容量。\n- **失败原因与残留更透明**：清理结果逐项展示立即释放 / 重启后释放 / 复扫剩余 / 失败数量与具体原因；扫描阶段也会提示无法访问的文件数量；清理结果卡片新增按分类的「清理结果与复扫」明细，清不掉的路径和受限原因不再被一句「已清理」掩盖。\n- **空目录与占用处理**：清理文件后自底向上移除已经清空的子目录（保留根目录本身）；权限不足的文件取回所有权重试，仍被占用则安排重启删除；支持「全选可清理 / 清空选择」批量操作。\n- **安全清理同步扩充**：一键安全清理从 21 项扩充为 29 项，包含新增缓存类项目，继续保留回收站、系统日志、蓝屏转储、Windows.old 与安装日志供手动选择；清理卡片文案与插件清单同步更新。\n- **插件版本**：系统优化插件升级到 2.2.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
+  "pub_date": "2027-01-01T05:36:02Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v4.0.1/QiDian-Setup-4.0.1-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTBWZnZ5T0V3V2RmM0JBYUtOOC95dnpUYm9mWUNXTmpVYUd4Nnl1TDdJSnlwWjNVYUhablBtaGRXdy9EVG9hU3Nza1o1czdUN3pWMUw3cjNjY0xaY3cwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzcxOTg3CWZpbGU6UWlEaWFuLVNldHVwLTQuMC4xLXg2NC5leGUJdmVyc2lvbjo0LjAuMQpjZDgwQjRjWHVWNGJTUE5NbEcxaUdlQ3R1NXNUbVBjV3FFRVVLK3Ezck1UZTUwNXEzVUl0T0p4RmFFdDhQSEZIdUxJNnk0V0U4cEc5dFVQL25yUXFDQT09Cg=="
+      "url": "https://github.com/wang-stares/qidian/releases/download/v4.2.0/QiDian-Setup-4.2.0-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdXlqRENGZHJIQkNTTDROUWVzVXRBbWNuNG94QWdJYVAycklpdDdEb1F5clVmd0lXQ2N5MVV4ZGdYWmhoRWx3MzJhWmRFdjNqSy85U3hxZkk3NzhWdFFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzgxNzYyCWZpbGU6UWlEaWFuLVNldHVwLTQuMi4wLXg2NC5leGUJdmVyc2lvbjo0LjIuMAplbjRNREloYkhXaGJwWkVjRWd3SjZrMGVWY2NpQkF0OHBzb2lRS1BQOHllL21idjNaWTJWeE4xLzYwbzdjN2JqOW13OStNRXNlWGZ6aTVyaGlMcjZDdz09Cg=="
     }
   }
 }
