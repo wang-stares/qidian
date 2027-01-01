@@ -1,11 +1,11 @@
 {
-  "version": "4.6.0",
-  "notes": "### 网络优化效果可验证（系统优化插件 2.4.0）\n\n- **DNS 切换后回读校验**：切换公共 DNS 后立即重新读取各网络接口的实际 DNS 配置，逐接口核对目标主 / 备 DNS 是否生效；回读不一致时明确报出接口与当前值，并保留原配置备份供还原，不再只凭写入命令未报错就宣告成功。页面上的「当前 DNS」也改为按接口实际配置识别，不再只信任备份里记录的档位。\n- **公共 DNS 解析测速**：新增「DNS 解析测速」，直接通过 UDP 向阿里 / 腾讯 / Google / Cloudflare 四家公共 DNS 并发查询 3 个常见域名的 A 记录并计时，展示平均耗时、成功次数与失败原因；全部成功时标记最快节点并提供「选用」按钮，按当前网络实测结果选择，而不是凭印象切换。\n- **网络诊断显示解析耗时**：域名解析探测补充实际耗时，诊断结果直接显示「解析成功 · X ms」；诊断与测速均只发送网络探测，不修改系统配置。\n- **插件版本**：系统优化插件升级到 2.4.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
-  "pub_date": "2027-01-01T09:57:08Z",
+  "version": "4.7.0",
+  "notes": "### 启动项管理可验证（后台管理插件 2.4.0）\n\n- **计划任务可直接启停**：第三方登录 / 开机计划任务不再只读，可在启点内启用或禁用（需要管理员权限）；被禁用的任务仍会列出并可随时恢复，不会删除任务本身；「一键关闭建议项」同步覆盖建议关闭的计划任务。\n- **启动项修改回读校验**：注册表 Run、启动文件夹与计划任务修改后都会重新读取实际状态核对是否生效；状态不一致或回读缺失时直接报错，不再只凭写入调用未报错就提示成功，并刷新列表显示真实结果。\n- **权限与只读项说明更清楚**：普通权限下系统级启动项与计划任务提示需要管理员权限；自动服务、一次性与组策略项保持只读并明确说明；预览数据同步支持计划任务启停。\n- **插件版本**：后台管理插件升级到 2.4.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
+  "pub_date": "2027-01-01T14:01:11Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v4.6.0/QiDian-Setup-4.6.0-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTluek9ySjFucXNxMHhXOXBBeWFGc2tDcXNla2xPaU85NG5aS01DellrQ0VjcG9sVjZ6OTRXMVRTREZYYUFPaDlSRGVyUGhDZk5CL09KUXJWTURMU2dVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Nzk3NDI4CWZpbGU6UWlEaWFuLVNldHVwLTQuNi4wLXg2NC5leGUJdmVyc2lvbjo0LjYuMAplelJQUTdLL2dnTUQ3bDdqQ1dVdlBqNlFhM3V5MjMwN013bWJBbzVrcEtDV2JrQzZ6YlRHRXFKTm1GOVh5NEFhSm5xbTNaVUUwYWw2NGh1eDlWYWhBdz09Cg=="
+      "url": "https://github.com/wang-stares/qidian/releases/download/v4.7.0/QiDian-Setup-4.7.0-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTF2MStUbktlbDZaeG5lZUVkMm5TSmdCSkZNTjQzd2VzL08zRWdBelB3TFFPcDVPeEIyWG5HZG50K1hteE5oMVB3ejZuNnU1S3ZCWXlkdmVMQU1SZmdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODEyMDcxCWZpbGU6UWlEaWFuLVNldHVwLTQuNy4wLXg2NC5leGUJdmVyc2lvbjo0LjcuMApwaGN1SWN4MGwrcW1keG1HV2ZiMklPN3ZhckhINHlrOFNHTmYyRHBCN1U0eFltem5yL0pzK0tLRWFRc01nVldZWmdKU3hLWlFYeU5MTDI3bUQ5aWtDZz09Cg=="
     }
   }
 }
