@@ -884,11 +884,17 @@ export interface DiskUsageScan {
 export interface PerfCleanCategory {
   id: string;
   name: string;
+  /** 本次立即释放的字节数。 */
   freedBytes: number;
   files: number;
   failed: number;
   /** 已安排下次重启后删除的对象数。 */
   pendingReboot: number;
+  /** 仅安排重启后删除、尚未释放的字节数。 */
+  pendingBytes?: number;
+  /** 清理后复扫该分类仍剩余的匹配内容。 */
+  remainingBytes?: number;
+  remainingFiles?: number;
   error?: string | null;
 }
 
@@ -897,6 +903,9 @@ export interface PerfCleanResult {
   files: number;
   failed: number;
   pendingReboot: number;
+  pendingBytes?: number;
+  remainingBytes?: number;
+  remainingFiles?: number;
   categories: PerfCleanCategory[];
 }
 

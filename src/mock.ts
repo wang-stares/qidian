@@ -1069,9 +1069,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "optimize",
     name: "系统优化",
-    version: "2.1.0",
-    description: "集中所有主动优化动作：可撤销的一键优化（13 项）、临时文件与更新缓存清理、电源计划（含卓越性能）、刷新 DNS、深层内存清理。",
-    features: ["一键优化", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理"],
+    version: "2.2.0",
+    description: "集中所有主动优化动作：可撤销的一键优化、36 处垃圾清理与清理后复扫、电源计划（含卓越性能）、公共 DNS 切换与网络诊断、深层内存清理。",
+    features: ["一键优化", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "清理后复扫", "失败原因说明", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理"],
     sizeBytes: 1460,
     dependencies: ["performance"],
     permissions: ["修改注册表", "需要管理员权限", "重启资源管理器", "切换电源计划", "修改网络 DNS"],
@@ -1524,6 +1524,96 @@ let mockTempCategories: PerfTempCategory[] = [
     errors: 0,
     error: null,
   },
+  {
+    id: "nvidiaCache",
+    name: "NVIDIA 着色器缓存",
+    path: "C:\\Users\\you\\AppData\\Local\\NVIDIA\\DXCache",
+    bytes: Math.round(0.62 * 1024 ** 2),
+    files: 84,
+    accessible: true,
+    errors: 0,
+    error: null,
+  },
+  {
+    id: "amdCache",
+    name: "AMD 着色器缓存",
+    path: "C:\\Users\\you\\AppData\\Local\\AMD\\DxCache",
+    bytes: Math.round(0.18 * 1024 ** 2),
+    files: 31,
+    accessible: true,
+    errors: 0,
+    error: null,
+  },
+  {
+    id: "intelCache",
+    name: "Intel 着色器缓存",
+    path: "C:\\Users\\you\\AppData\\Local\\Intel\\ShaderCache",
+    bytes: Math.round(0.07 * 1024 ** 2),
+    files: 12,
+    accessible: true,
+    errors: 0,
+    error: null,
+  },
+  {
+    id: "vscodeCache",
+    name: "VS Code 缓存",
+    path: "C:\\Users\\you\\AppData\\Roaming\\Code\\Cache 等 7 处",
+    bytes: Math.round(0.74 * 1024 ** 2),
+    files: 1520,
+    accessible: true,
+    errors: 0,
+    error: null,
+  },
+  {
+    id: "cursorCache",
+    name: "Cursor 缓存",
+    path: "C:\\Users\\you\\AppData\\Roaming\\Cursor\\Cache 等 7 处",
+    bytes: Math.round(0.21 * 1024 ** 2),
+    files: 430,
+    accessible: true,
+    errors: 0,
+    error: null,
+  },
+  {
+    id: "webviewCache",
+    name: "WebView2 缓存",
+    path: "C:\\Users\\you\\AppData\\Local\\Microsoft\\EdgeWebView\\User Data\\Default\\Cache 等 12 处",
+    bytes: Math.round(0.46 * 1024 ** 2),
+    files: 880,
+    accessible: true,
+    errors: 0,
+    error: null,
+  },
+  {
+    id: "steamCache",
+    name: "Steam 缓存",
+    path: "C:\\Users\\you\\AppData\\Local\\Steam\\htmlcache 等 3 处",
+    bytes: Math.round(0.33 * 1024 ** 2),
+    files: 610,
+    accessible: true,
+    errors: 0,
+    error: null,
+  },
+  {
+    id: "wechatCache",
+    name: "微信缓存",
+    path: "C:\\Users\\you\\AppData\\Roaming\\Tencent\\WeChat\\All Users\\FileStorage\\Cache",
+    bytes: Math.round(0.88 * 1024 ** 2),
+    files: 1240,
+    accessible: true,
+    errors: 0,
+    error: null,
+  },
+  {
+    id: "windowsSetupLogs",
+    name: "Windows 安装日志",
+    path: "C:\\Windows\\Panther",
+    bytes: Math.round(0.12 * 1024 ** 2),
+    files: 56,
+    accessible: true,
+    errors: 0,
+    error: null,
+  },
 ];
 
 function mockPerfStatus(): PerfModuleStatus {
@@ -1718,6 +1808,9 @@ export function mockPerformanceClean(categories: string[]): PerfCleanResult {
     files: 0,
     failed: 0,
     pendingReboot: 0,
+    pendingBytes: 0,
+    remainingBytes: 0,
+    remainingFiles: 0,
     categories: [],
   };
   for (const id of categories) {
@@ -1732,28 +1825,42 @@ export function mockPerformanceClean(categories: string[]): PerfCleanResult {
         files: 0,
         failed: 1,
         pendingReboot: 0,
+        pendingBytes: 0,
+        remainingBytes: item.bytes,
+        remainingFiles: item.files,
         error: item.error ?? "无法访问目录",
       });
+      result.remainingBytes = (result.remainingBytes ?? 0) + item.bytes;
+      result.remainingFiles = (result.remainingFiles ?? 0) + item.files;
       continue;
     }
     // 模拟 Windows 临时目录里少量文件被进程占用：强删后安排重启删除。
     const pending = id === "windowsTemp" ? 3 : 0;
     const bytes = item.bytes;
     const files = item.files;
-    result.freedBytes += bytes;
+    // 预览模式模拟三个被占用的临时文件：立即释放的字节数扣除少量待重启文件。
+    const pendingBytes = pending > 0 ? Math.min(bytes, pending * 1024 * 1024) : 0;
+    const freedBytes = Math.max(0, bytes - pendingBytes);
+    result.freedBytes += freedBytes;
+    result.pendingBytes = (result.pendingBytes ?? 0) + pendingBytes;
+    result.remainingBytes = (result.remainingBytes ?? 0) + pendingBytes;
+    result.remainingFiles = (result.remainingFiles ?? 0) + pending;
     result.files += files;
     result.pendingReboot += pending;
     result.categories.push({
       id: item.id,
       name: item.name,
-      freedBytes: bytes,
+      freedBytes,
       files: files,
       failed: 0,
       pendingReboot: pending,
+      pendingBytes,
+      remainingBytes: pendingBytes,
+      remainingFiles: pending,
       error: null,
     });
-    item.bytes = 0;
-    item.files = 0;
+    item.bytes = pendingBytes;
+    item.files = pending;
   }
   if (result.freedBytes > 0 || result.files > 0) {
     mockPerfCleanTotal += result.freedBytes;

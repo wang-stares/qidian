@@ -23,7 +23,7 @@ pub enum ForceError {
 }
 
 impl ForceError {
-    fn message(&self) -> String {
+    pub fn message(&self) -> String {
         match self {
             ForceError::AccessDenied(text) => text.clone(),
             ForceError::Locked(text) => text.clone(),
@@ -40,6 +40,8 @@ pub struct DeleteReport {
     pub files: u64,
     /// 已安排下次重启删除的对象数。
     pub pending: u64,
+    /// 仅安排重启后删除、尚未真正释放的字节数。
+    pub pending_bytes: u64,
     /// 彻底失败的原因列表。
     pub errors: Vec<String>,
 }
@@ -143,11 +145,16 @@ fn delete_tree_inner(path: &Path, report: &mut DeleteReport, depth: usize) {
             delete_tree_inner(&child, report, depth + 1);
             remove_dir_forced(&child, report, false);
         } else if metadata.file_type().is_file() {
-            report.freed_bytes += metadata.len();
-            report.files += 1;
             match remove_file_forced(&child) {
-                Ok(Some(_)) => {}
-                Ok(None) => report.pending += 1,
+                Ok(Some(_)) => {
+                    report.freed_bytes += metadata.len();
+                    report.files += 1;
+                }
+                Ok(None) => {
+                    report.pending_bytes += metadata.len();
+                    report.pending += 1;
+                    report.files += 1;
+                }
                 Err(error) => report.errors.push(error.message()),
             }
         }
@@ -190,6 +197,36 @@ fn remove_dir_forced(path: &Path, report: &mut DeleteReport, is_root: bool) {
             }
         }
     }
+}
+
+/// 尝试删除一个已经确认为空的目录：普通删除 → 取所有权重试 → 仍失败则安排重启删除。
+#[cfg(windows)]
+pub fn remove_empty_dir_forced(path: &Path) -> Result<Option<u64>, ForceError> {
+    match fs::remove_dir(path) {
+        Ok(()) => Ok(Some(0)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Some(0)),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+            if take_ownership_and_grant(path).is_ok() && fs::remove_dir(path).is_ok() {
+                return Ok(Some(0));
+            }
+            if schedule_delete_on_reboot(path).is_ok() {
+                return Ok(None);
+            }
+            Err(ForceError::AccessDenied(format!(
+                "{}：目录权限不足且无法取回所有权",
+                path.to_string_lossy()
+            )))
+        }
+        Err(error) => Err(ForceError::Other(format!(
+            "{}：{error}",
+            path.to_string_lossy()
+        ))),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn remove_empty_dir_forced(_path: &Path) -> Result<Option<u64>, ForceError> {
+    Err(ForceError::Other("强删只支持 Windows".to_string()))
 }
 
 /* ── 特权与所有权 ───────────────────────────────────────────── */

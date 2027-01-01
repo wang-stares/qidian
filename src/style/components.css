@@ -12281,3 +12281,90 @@ mark {
     font-size: 18px;
   }
 }
+
+/* ── 清理结果与复扫（4.2） ─────────────────────────────────── */
+.perf-clean-bulk {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.perf-clean-bulk .ghost-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 9.5px;
+}
+
+.perf-clean-report {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--settings-card-radius);
+  background: var(--surface);
+}
+
+.perf-clean-report-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.perf-clean-report-head svg {
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+
+.perf-clean-report-head > span {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 9px;
+  font-weight: 400;
+}
+
+.perf-clean-report .perf-scan-summary {
+  margin-top: 8px;
+  padding: 0;
+}
+
+.perf-clean-report-list {
+  display: grid;
+  gap: 4px;
+  max-height: 220px;
+  margin-top: 8px;
+  padding-top: 8px;
+  overflow: auto;
+  border-top: 1px solid var(--divider);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+
+.perf-clean-report-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.42fr) minmax(0, 1fr);
+  gap: 10px;
+  padding: 3px 0;
+  color: var(--text-2);
+  font-size: 9.5px;
+}
+
+.perf-clean-report-name {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perf-clean-report-detail {
+  color: var(--text-3);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.perf-clean-report-row.is-warn .perf-clean-report-detail {
+  color: var(--warning);
+}

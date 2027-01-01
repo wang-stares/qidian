@@ -5798,7 +5798,7 @@ function overviewOptimizeCard(): string {
     "zap",
     `<div class="overview-feature-list">
       <span>${icon("shield")}51 项可撤销系统策略</span>
-      <span>${icon("trash")}27 处临时文件清理</span>
+      <span>${icon("trash")}36 处垃圾清理与复扫</span>
       <span>${icon("globe")}公共 DNS 切换与网络诊断</span>
       <span>${icon("power")}电源计划与深层内存清理</span>
     </div>
@@ -6695,6 +6695,14 @@ const SAFE_CLEAN_IDS = [
   "teamsCache",
   "discordCache",
   "slackCache",
+  "nvidiaCache",
+  "amdCache",
+  "intelCache",
+  "vscodeCache",
+  "cursorCache",
+  "webviewCache",
+  "steamCache",
+  "wechatCache",
 ] as const;
 
 const PERF_TEMP_DESCRIPTIONS: Record<string, string> = {
@@ -6716,13 +6724,22 @@ const PERF_TEMP_DESCRIPTIONS: Record<string, string> = {
   eventLogs: "系统事件日志 .evtx；排查故障时会用到，建议按保留期清理。",
   thumbnailCache: "资源管理器生成的缩略图与图标缓存，删除后会自动重建；被占用时会自动跳过。",
   systemTemp32: "32 位子系统临时目录，可安全清理。",
-  chromeCache: "Chrome 各 profile 的 Cache / Code Cache / GPUCache，清理后首次打开网页稍慢。",
-  edgeCache: "Edge 各 profile 的缓存目录，清理后首次打开网页稍慢。",
-  braveCache: "Brave 浏览器缓存，未安装时自动跳过。",
-  firefoxCache: "Firefox 各 profile 的 cache2 目录，清理后首次打开网页稍慢。",
-  teamsCache: "Teams 桌面端缓存，清理后首次启动需重新加载数据。",
+  chromeCache: "Chrome 所有 profile 与根目录的 Cache / Code Cache / GPUCache / Service Worker 缓存，清理后首次打开网页稍慢。",
+  edgeCache: "Edge 所有 profile 与根目录的缓存、Service Worker 与 Media Cache，清理后首次打开网页稍慢。",
+  braveCache: "Brave 浏览器各 profile 与根目录缓存，未安装时自动跳过。",
+  firefoxCache: "Firefox 各 profile 的 cache2 / startupCache / shader-cache 目录，清理后首次打开网页稍慢。",
+  teamsCache: "Teams 桌面端与商店版缓存，清理后首次启动需重新加载数据。",
   discordCache: "Discord 缓存，清理后首次启动需重新加载头像与图片。",
   slackCache: "Slack 缓存，清理后首次启动需重新同步频道。",
+  nvidiaCache: "NVIDIA 驱动生成的 DXCache / GLCache / NV_Cache，删除后游戏首次启动会重新编译。",
+  amdCache: "AMD 驱动生成的 DxCache / GLCache / DxcCache / VkCache，删除后自动重建。",
+  intelCache: "Intel 显卡着色器缓存，删除后游戏或应用首次启动会重新编译。",
+  vscodeCache: "VS Code 的 Cache / Code Cache / GPUCache / CachedData，清理后首次启动稍慢。",
+  cursorCache: "Cursor 的 Cache / Code Cache / GPUCache / CachedData，清理后首次启动稍慢。",
+  webviewCache: "WebView2 应用的浏览器缓存与着色器缓存，清理后依赖 WebView2 的应用首次加载稍慢。",
+  steamCache: "Steam 客户端网页缓存与 appcache，清理后首次打开商店或社区需重新加载。",
+  wechatCache: "微信客户端缓存目录（不删除聊天记录与图片文件）；清理前建议先退出微信。",
+  windowsSetupLogs: "Windows 安装与升级日志，按保留期清理；排查安装故障时会用到。",
   windowsOld: "升级 Windows 后遗留的旧系统，通常 10 GB 以上；删除后无法回滚到旧版本。",
   recycleBin: "清空后无法恢复；一键安全清理默认不包含回收站，请手动勾选。",
 };
@@ -6824,7 +6841,7 @@ function optimizeInstallCard(): string {
     </div>
     <div class="perf-feature-grid">
       <div class="perf-feature">${icon("shield")}<div><strong>一键优化</strong><span>51 项可撤销的系统策略，写入前先备份原值。</span></div></div>
-      <div class="perf-feature">${icon("trash")}<div><strong>临时文件清理</strong><span>27 个位置：系统缓存、浏览器与聊天软件缓存、转储、Windows.old。</span></div></div>
+      <div class="perf-feature">${icon("trash")}<div><strong>临时文件清理</strong><span>36 个位置：系统缓存、浏览器 / 开发工具 / 聊天软件 / 显卡缓存、转储、Windows.old，清理后复扫核对剩余。</span></div></div>
       <div class="perf-feature">${icon("power")}<div><strong>电源计划</strong><span>省电、均衡、高性能与隐藏的卓越性能之间切换。</span></div></div>
       <div class="perf-feature">${icon("globe")}<div><strong>刷新 DNS</strong><span>处理域名解析异常，不影响网络配置。</span></div></div>
       <div class="perf-feature">${icon("cpu")}<div><strong>深层内存清理</strong><span>清空系统待机列表与已修改页面，不关闭应用。</span></div></div>
@@ -7333,21 +7350,30 @@ function performanceHistoryCard(): string {
 function performanceSafeClean(): string {
   const pending = state.perfPendingClean === "safe";
   const last = state.perfLastClean;
+  const safeCount = SAFE_CLEAN_IDS.length;
+  const pendingBytes = last?.pendingBytes ?? 0;
+  const remainingBytes = last?.remainingBytes ?? 0;
   return `<div class="perf-card perf-safe-card">
     <div class="perf-card-head">
-      <div class="perf-card-title">${icon("zap")}<div><strong>安全清理</strong><p>一键清理 21 项：系统临时目录、更新与 P2P 缓存、浏览器与聊天软件缓存、各类转储、缩略图缓存，并刷新 DNS。不含回收站与系统日志，不结束应用、不改启动项或电源计划。</p></div></div>
+      <div class="perf-card-title">${icon("zap")}<div><strong>安全清理</strong><p>一键清理 ${safeCount} 项：系统临时目录、更新与 P2P 缓存、浏览器 / 开发工具 / 聊天软件 / 显卡缓存、各类转储、缩略图缓存，并刷新 DNS。不含回收站与系统日志，不结束应用、不改启动项或电源计划。</p></div></div>
       <button class="primary-btn perf-safe-btn" data-settings-action="perf-clean-safe" data-focus-key="perf-safe-clean"${
         state.perfTempBusy ? " disabled" : ""
       }>${state.perfTempBusy ? "正在清理…" : pending ? "确认安全清理" : "一键安全清理"}</button>
     </div>
     ${
       last
-        ? `<div class="perf-result">${icon("check")}<span>已释放 ${formatBytes(
+        ? `<div class="perf-result">${icon("check")}<span>立即释放 ${formatBytes(
             last.freedBytes,
-          )} · ${last.files} 个文件${last.failed > 0 ? ` · ${last.failed} 项未能清理` : ""}</span></div>`
+          )} · ${last.files} 个文件${
+            pendingBytes > 0
+              ? ` · 重启后释放约 ${formatBytes(pendingBytes)}（${last.pendingReboot} 个对象）`
+              : ""
+          }${last.failed > 0 ? ` · ${last.failed} 项未能清理` : ""}${
+            remainingBytes > 0 ? ` · 复扫剩余 ${formatBytes(remainingBytes)}` : ""
+          }</span></div>`
         : ""
     }
-    <div class="perf-note">${icon("info")}<span>一键清理覆盖 21 项缓存与临时目录，但保留回收站、系统日志、蓝屏与内核转储、Windows.old，这些请在下方临时文件清理中手动勾选。被占用或无权限的文件会取回所有权重试，仍占用则安排重启后删除。</span></div>
+    <div class="perf-note">${icon("info")}<span>一键清理覆盖 ${safeCount} 项缓存与临时目录，但保留回收站、系统日志、蓝屏与内核转储、Windows.old，这些请在下方临时文件清理中手动勾选。被占用或无权限的文件会取回所有权重试，仍占用则安排重启后删除；清理后会立即复扫并显示剩余量。</span></div>
   </div>`;
 }
 
@@ -7789,11 +7815,15 @@ function performanceTempCategory(row: PerfTempCategory): string {
       <div class="perf-temp-desc">${escapeHtml(description)}</div>
       <div class="perf-temp-path" title="${escapeHtml(row.path)}">${escapeHtml(row.path || "路径不可用")}</div>
       ${
-        row.accessible
-          ? ""
-          : `<div class="perf-temp-error">${icon("info")}${escapeHtml(
+        !row.accessible
+          ? `<div class="perf-temp-error">${icon("info")}${escapeHtml(
               row.error || "目录不可访问，可能需要管理员权限",
             )}</div>`
+          : row.errors > 0
+            ? `<div class="perf-temp-error">${icon("info")}发现 ${row.errors} 个无法访问的文件或目录${
+                row.error ? `：${escapeHtml(row.error)}` : "，可能需要管理员权限"
+              }</div>`
+            : ""
       }
     </div>
     <div class="perf-temp-size">
@@ -7812,7 +7842,9 @@ function performanceTempCard(): string {
   const pending = state.perfPendingClean === "selected";
   return `<div class="perf-card">
     <div class="perf-card-head">
-      <div class="perf-card-title">${icon("trash")}<div><strong>临时文件清理</strong><p>27 个清理位置：系统临时文件、更新缓存、浏览器与聊天软件缓存、转储与旧系统目录。缓存类不受保留期限制，删掉会自动重建。</p></div></div>
+      <div class="perf-card-title">${icon("trash")}<div><strong>临时文件清理</strong><p>${
+        scan?.categories.length ?? 36
+      } 个清理位置：系统临时文件、更新缓存、浏览器 / 开发工具 / 聊天软件 / 显卡缓存、转储与旧系统目录。缓存类不受保留期限制，删掉会自动重建。</p></div></div>
       <div class="perf-card-actions">
         <div class="chips perf-day-chips">${[7, 30, 90]
           .map(
@@ -7839,12 +7871,71 @@ function performanceTempCard(): string {
                 .join("")}</div>
               <div class="perf-clean-actions">
                 <span>选中 ${formatBytes(selectedBytes)}${scan.totalFiles === 0 ? " · 当前没有可清理文件" : ""}</span>
+                <div class="perf-clean-bulk">
+                  <button class="ghost-btn" data-settings-action="perf-temp-select-all"${
+                    state.perfTempBusy ? " disabled" : ""
+                  }>全选可清理</button>
+                  <button class="ghost-btn" data-settings-action="perf-temp-select-none"${
+                    state.perfTempBusy || selected.length === 0 ? " disabled" : ""
+                  }>清空选择</button>
+                </div>
                 <button class="mini-danger${pending ? " is-confirming" : ""}" data-settings-action="perf-clean-selected" data-focus-key="perf-clean-selected"${
                   state.perfTempBusy || selected.length === 0 ? " disabled" : ""
                 }>${state.perfTempBusy ? "清理中…" : pending ? "确认清理" : "清理选中"}</button>
               </div>`
             : `<div class="perf-empty-scan">${icon("info")}<span>点击“扫描”查看可清理内容。日志按 ${state.perfTempDays} 天保留，缓存、转储与 Windows.old 会全部计入。扫描只读，不会删除任何内容。</span></div>`
     }
+  </div>`;
+}
+
+function performanceCleanReport(): string {
+  const result = state.perfLastClean;
+  if (!result) return "";
+  const pendingBytes = result.pendingBytes ?? 0;
+  const remainingBytes = result.remainingBytes ?? 0;
+  const remainingFiles = result.remainingFiles ?? 0;
+  const rows = result.categories
+    .filter(
+      (category) =>
+        category.freedBytes > 0 ||
+        (category.pendingBytes ?? 0) > 0 ||
+        (category.remainingBytes ?? 0) > 0 ||
+        category.failed > 0 ||
+        Boolean(category.error),
+    )
+    .map((category) => {
+      const pendingBytes = category.pendingBytes ?? 0;
+      const remainingBytes = category.remainingBytes ?? 0;
+      const remainingFiles = category.remainingFiles ?? 0;
+      const hasIssue = category.failed > 0 || remainingBytes > 0;
+      const detail = [
+        category.freedBytes > 0 ? `立即释放 ${formatBytes(category.freedBytes)}` : "",
+        pendingBytes > 0 ? `重启后释放 ${formatBytes(pendingBytes)}` : "",
+        remainingBytes > 0 ? `剩余 ${formatBytes(remainingBytes)}（${remainingFiles} 个文件）` : "",
+        category.failed > 0 ? `${category.failed} 项失败` : "",
+        category.error && hasIssue ? category.error : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return `<div class="perf-clean-report-row${hasIssue ? " is-warn" : ""}">
+        <span class="perf-clean-report-name">${escapeHtml(category.name)}</span>
+        <span class="perf-clean-report-detail">${escapeHtml(
+          detail || (remainingBytes === 0 ? "已清理干净" : "仍有残留"),
+        )}</span>
+      </div>`;
+    })
+    .join("");
+  return `<div class="perf-clean-report">
+    <div class="perf-clean-report-head">${icon("shield")}<strong>清理结果与复扫</strong><span>已重新扫描并核对剩余内容</span></div>
+    <div class="perf-scan-summary">
+      <span>立即释放 <strong>${formatBytes(result.freedBytes)}</strong> · ${result.files} 个文件</span>
+      <span>重启后释放 ${formatBytes(pendingBytes)}（${result.pendingReboot} 个对象） · 复扫剩余 ${formatBytes(
+        remainingBytes,
+      )}（${remainingFiles} 个文件）${
+        result.failed > 0 ? ` · ${result.failed} 项失败` : ""
+      }</span>
+    </div>
+    ${rows ? `<div class="perf-clean-report-list">${rows}</div>` : ""}
   </div>`;
 }
 
@@ -8135,6 +8226,7 @@ function optimizeDashboard(): string {
     ${optimizeHistoryCard()}
     ${performanceSafeClean()}
     ${performanceTempCard()}
+    ${performanceCleanReport()}
     ${performanceUsageCard()}
     ${optimizeMemoryCard()}
     ${performancePowerCard()}
@@ -8370,11 +8462,13 @@ async function runPerformanceClean(mode: "safe" | "selected"): Promise<void> {
     if (state.perfTempScan) {
       const categories = state.perfTempScan.categories.map((category) => {
         const cleaned = result.categories.find((item) => item.id === category.id);
-        if (!cleaned || cleaned.freedBytes === 0) return category;
+        if (!cleaned) return category;
         return {
           ...category,
-          bytes: Math.max(0, category.bytes - cleaned.freedBytes),
-          files: Math.max(0, category.files - cleaned.files),
+          bytes: cleaned.remainingBytes ?? Math.max(0, category.bytes - cleaned.freedBytes),
+          files: cleaned.remainingFiles ?? Math.max(0, category.files - cleaned.files),
+          errors: category.errors + (cleaned.failed > 0 ? cleaned.failed : 0),
+          error: cleaned.error ?? category.error ?? null,
         };
       });
       state.perfTempScan = {
@@ -8392,11 +8486,17 @@ async function runPerformanceClean(mode: "safe" | "selected"): Promise<void> {
           .map((category) => category.id),
       );
     }
-    let message = `已释放 ${formatBytes(result.freedBytes)}，清理 ${result.files} 个文件`;
+    let message = `立即释放 ${formatBytes(result.freedBytes)}，处理 ${result.files} 个文件`;
     if (result.pendingReboot > 0) {
-      message += `，${result.pendingReboot} 个文件被占用，已安排重启后删除`;
+      const pendingBytes = result.pendingBytes ?? 0;
+      message += `，${result.pendingReboot} 个对象已安排重启后删除${
+        pendingBytes > 0 ? `（约 ${formatBytes(pendingBytes)}）` : ""
+      }`;
     }
     if (result.failed > 0) message += `，${result.failed} 项未清理`;
+    if ((result.remainingBytes ?? 0) > 0) {
+      message += `，复扫剩余 ${formatBytes(result.remainingBytes ?? 0)}`;
+    }
     if (mode === "safe") {
       try {
         const dns = await api.performanceFlushDns();
@@ -14741,6 +14841,22 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       if (id) togglePerformanceCategory(id);
       return;
     }
+    case "perf-temp-select-all": {
+      const scan = state.perfTempScan;
+      if (!scan || state.perfTempBusy) return;
+      state.perfTempSelected = new Set(
+        scan.categories
+          .filter((category) => category.accessible && category.bytes > 0)
+          .map((category) => category.id),
+      );
+      refreshActive();
+      return;
+    }
+    case "perf-temp-select-none":
+      if (state.perfTempBusy) return;
+      state.perfTempSelected = new Set();
+      refreshActive();
+      return;
     case "perf-clean-selected":
       requestPerformanceClean("selected");
       return;

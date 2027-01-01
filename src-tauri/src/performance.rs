@@ -1,5 +1,6 @@
 use crate::store::now_millis;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -220,21 +221,37 @@ pub struct TempScan {
 pub struct CleanCategory {
     pub id: String,
     pub name: String,
+    /// 本次立即释放的字节数（不含仅安排重启后删除的文件）。
     pub freed_bytes: u64,
     pub files: u64,
     pub failed: u64,
     /// 已安排下次重启后删除的对象数。
     pub pending_reboot: u64,
+    /// 仅安排重启后删除、尚未真正释放的字节数。
+    #[serde(default)]
+    pub pending_bytes: u64,
+    /// 清理后复扫该分类仍剩余的匹配文件字节数与文件数。
+    #[serde(default)]
+    pub remaining_bytes: u64,
+    #[serde(default)]
+    pub remaining_files: u64,
     pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanResult {
+    /// 立即释放的字节数；被占用、已安排重启后删除的部分单独计入 pendingBytes。
     pub freed_bytes: u64,
     pub files: u64,
     pub failed: u64,
     pub pending_reboot: u64,
+    #[serde(default)]
+    pub pending_bytes: u64,
+    #[serde(default)]
+    pub remaining_bytes: u64,
+    #[serde(default)]
+    pub remaining_files: u64,
     pub categories: Vec<CleanCategory>,
 }
 
@@ -1670,13 +1687,29 @@ struct ScanStats {
     errors: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct CleanStats {
     freed_bytes: u64,
+    /// 已安排下次重启后删除、尚未真正释放的字节数。
+    pending_bytes: u64,
     files: u64,
     failed: u64,
     /// 已安排下次重启后删除的对象数。
     pending: u64,
+    first_error: Option<String>,
+}
+
+impl Default for CleanStats {
+    fn default() -> Self {
+        Self {
+            freed_bytes: 0,
+            pending_bytes: 0,
+            files: 0,
+            failed: 0,
+            pending: 0,
+            first_error: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1791,7 +1824,36 @@ fn expand_braces(text: &str) -> Vec<String> {
     expanded
 }
 
-/// 展开路径里的 `*` 目录段（Firefox 的 profile 目录名是随机的）。
+/// 大小写不敏感的通配符匹配，支持目录名里的 `*`（如 Firefox 随机 profile、MSTeams_*）。
+fn wildcard_match(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
+    let name: Vec<char> = name.to_lowercase().chars().collect();
+    let (mut p, mut n) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut mark = 0usize;
+    while n < name.len() {
+        if p < pattern.len() && pattern[p] == name[n] {
+            p += 1;
+            n += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            p += 1;
+            mark = n;
+        } else if let Some(star_index) = star {
+            p = star_index + 1;
+            mark += 1;
+            n = mark;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+/// 展开路径里的 `*` 目录段（Firefox 随机 profile、Teams 商店包目录等）。
 fn expand_wildcards(path: &Path) -> Vec<PathBuf> {
     use std::path::Component;
 
@@ -1801,7 +1863,8 @@ fn expand_wildcards(path: &Path) -> Vec<PathBuf> {
     let mut bases = vec![PathBuf::new()];
     for component in path.components() {
         if let Component::Normal(name) = component {
-            if name.to_string_lossy() == "*" {
+            let pattern = name.to_string_lossy();
+            if pattern.contains('*') {
                 let mut next = Vec::new();
                 for base in &bases {
                     let dir = if base.as_os_str().is_empty() {
@@ -1812,7 +1875,12 @@ fn expand_wildcards(path: &Path) -> Vec<PathBuf> {
                     if let Ok(entries) = fs::read_dir(dir) {
                         for entry in entries.flatten() {
                             let candidate = entry.path();
-                            if candidate.is_dir() {
+                            if candidate.is_dir()
+                                && wildcard_match(
+                                    &pattern,
+                                    &entry.file_name().to_string_lossy(),
+                                )
+                            {
                                 next.push(candidate);
                             }
                         }
@@ -1871,8 +1939,14 @@ fn rule_targets(rules: Vec<CleanupRule>) -> Vec<TempTarget> {
     let mut targets = Vec::with_capacity(rules.len());
     for rule in rules {
         let mut paths = Vec::new();
+        let mut seen = HashSet::new();
         for template in &rule.paths {
-            paths.extend(compile_path(template));
+            for path in compile_path(template) {
+                let key = path.to_string_lossy().to_lowercase();
+                if seen.insert(key) {
+                    paths.push(path);
+                }
+            }
         }
         targets.push(TempTarget {
             id: rule.id,
@@ -2073,6 +2147,9 @@ pub fn clean_temp(base: &Path, categories: Vec<String>, days: u32) -> Result<Cle
         files: 0,
         failed: 0,
         pending_reboot: 0,
+        pending_bytes: 0,
+        remaining_bytes: 0,
+        remaining_files: 0,
         categories: Vec::new(),
     };
     for target in &targets {
@@ -2080,17 +2157,33 @@ pub fn clean_temp(base: &Path, categories: Vec<String>, days: u32) -> Result<Cle
             continue;
         }
         let special = target.special.as_deref();
-        let (freed_bytes, files, failed, pending_reboot, error) = if special == Some("recycleBin") {
+        let (
+            freed_bytes,
+            pending_bytes,
+            files,
+            failed,
+            pending_reboot,
+            remaining_bytes,
+            remaining_files,
+            error,
+        ) = if special == Some("recycleBin") {
             match empty_recycle_bin() {
-                Ok((bytes, items)) => (bytes, items, 0, 0, None),
-                Err(error) => (0, 0, 0, 0, Some(error)),
+                Ok((bytes, items)) => {
+                    let (remaining_bytes, remaining_files) = recycle_bin_stats().unwrap_or((0, 0));
+                    (bytes, 0, items, 0, 0, remaining_bytes, remaining_files, None)
+                }
+                Err(error) => (0, 0, 0, 1, 0, 0, 0, Some(error)),
             }
         } else if special == Some("tree") {
             // 整棵目录删除（如 Windows.old）：逐个文件走 takeown 太慢，
             // 交给强删引擎一次性处理，删不掉的部分自动安排重启后删除。
             let mut freed = 0u64;
+            let mut pending_bytes = 0u64;
             let mut count = 0u64;
             let mut pending = 0u64;
+            let mut failed = 0u64;
+            let mut remaining_bytes = 0u64;
+            let mut remaining_files = 0u64;
             let mut existing = 0usize;
             let mut first_error: Option<String> = None;
             for dir in &target.paths {
@@ -2100,14 +2193,32 @@ pub fn clean_temp(base: &Path, categories: Vec<String>, days: u32) -> Result<Cle
                 existing += 1;
                 let report = crate::force_delete::delete_tree_forced(dir);
                 freed += report.freed_bytes;
+                pending_bytes += report.pending_bytes;
                 count += report.files;
                 pending += report.pending;
+                failed += report.errors.len() as u64;
                 if first_error.is_none() {
                     first_error = report.errors.first().cloned();
+                }
+                if dir.exists() {
+                    match scan_root(dir, cutoff, None, None, true) {
+                        Ok(part) => {
+                            remaining_bytes += part.bytes;
+                            remaining_files += part.files;
+                        }
+                        Err(error) => {
+                            if first_error.is_none() {
+                                first_error = Some(format!("复扫失败：{error}"));
+                            }
+                        }
+                    }
                 }
             }
             if existing == 0 {
                 (
+                    0,
+                    0,
+                    0,
                     0,
                     0,
                     0,
@@ -2122,13 +2233,25 @@ pub fn clean_temp(base: &Path, categories: Vec<String>, days: u32) -> Result<Cle
                     )),
                 )
             } else {
-                (freed, count, 0, pending, first_error)
+                (
+                    freed,
+                    pending_bytes,
+                    count,
+                    failed,
+                    pending,
+                    remaining_bytes,
+                    remaining_files,
+                    first_error,
+                )
             }
         } else {
             let mut freed = 0u64;
+            let mut pending_bytes = 0u64;
             let mut count = 0u64;
             let mut failures = 0u64;
             let mut pending = 0u64;
+            let mut remaining_bytes = 0u64;
+            let mut remaining_files = 0u64;
             let mut existing = 0usize;
             let mut first_error: Option<String> = None;
             for dir in &target.paths {
@@ -2145,19 +2268,46 @@ pub fn clean_temp(base: &Path, categories: Vec<String>, days: u32) -> Result<Cle
                 ) {
                     Ok(stats) => {
                         freed += stats.freed_bytes;
+                        pending_bytes += stats.pending_bytes;
                         count += stats.files;
                         failures += stats.failed;
                         pending += stats.pending;
+                        if first_error.is_none() {
+                            first_error = stats.first_error;
+                        }
+                    }
+                    Err(error) => {
+                        failures += 1;
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                    }
+                }
+                // 立即复扫：只有真正留在磁盘上的匹配内容才计入剩余，
+                // 已安排重启后删除的文件仍存在，也会如实统计为剩余。
+                match scan_root(
+                    dir,
+                    cutoff,
+                    target.prefixes.as_deref(),
+                    target.suffixes.as_deref(),
+                    target.ignore_age,
+                ) {
+                    Ok(part) => {
+                        remaining_bytes += part.bytes;
+                        remaining_files += part.files;
                     }
                     Err(error) => {
                         if first_error.is_none() {
-                            first_error = Some(error);
+                            first_error = Some(format!("复扫失败：{error}"));
                         }
                     }
                 }
             }
             if existing == 0 {
                 (
+                    0,
+                    0,
+                    0,
                     0,
                     0,
                     0,
@@ -2172,13 +2322,25 @@ pub fn clean_temp(base: &Path, categories: Vec<String>, days: u32) -> Result<Cle
                     )),
                 )
             } else {
-                (freed, count, failures, pending, first_error)
+                (
+                    freed,
+                    pending_bytes,
+                    count,
+                    failures,
+                    pending,
+                    remaining_bytes,
+                    remaining_files,
+                    first_error,
+                )
             }
         };
         result.freed_bytes += freed_bytes;
+        result.pending_bytes += pending_bytes;
         result.files += files;
         result.failed += failed;
         result.pending_reboot += pending_reboot;
+        result.remaining_bytes += remaining_bytes;
+        result.remaining_files += remaining_files;
         result.categories.push(CleanCategory {
             id: target.id.clone(),
             name: target.name.clone(),
@@ -2186,6 +2348,9 @@ pub fn clean_temp(base: &Path, categories: Vec<String>, days: u32) -> Result<Cle
             files,
             failed,
             pending_reboot,
+            pending_bytes,
+            remaining_bytes,
+            remaining_files,
             error,
         });
     }
@@ -2286,17 +2451,20 @@ fn clean_root(
     ignore_age: bool,
 ) -> Result<CleanStats, String> {
     let mut stack = vec![root.to_path_buf()];
-    let mut stats = CleanStats {
-        freed_bytes: 0,
-        files: 0,
-        failed: 0,
-        pending: 0,
-    };
+    let mut visited: Vec<PathBuf> = Vec::new();
+    let mut stats = CleanStats::default();
     while let Some(dir) = stack.pop() {
+        visited.push(dir.clone());
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
-            Err(_) => {
+            Err(error) => {
                 stats.failed += 1;
+                if stats.first_error.is_none() {
+                    stats.first_error = Some(format!(
+                        "{}：无法读取目录：{error}",
+                        dir.to_string_lossy()
+                    ));
+                }
                 continue;
             }
         };
@@ -2311,8 +2479,14 @@ fn clean_root(
             let path = entry.path();
             let metadata = match fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
-                Err(_) => {
+                Err(error) => {
                     stats.failed += 1;
+                    if stats.first_error.is_none() {
+                        stats.first_error = Some(format!(
+                            "{}：{error}",
+                            path.to_string_lossy()
+                        ));
+                    }
                     continue;
                 }
             };
@@ -2344,11 +2518,38 @@ fn clean_root(
                     stats.files += 1;
                 }
                 Ok(None) => {
-                    stats.freed_bytes += metadata.len();
+                    stats.pending_bytes += metadata.len();
                     stats.files += 1;
                     stats.pending += 1;
                 }
-                Err(_) => stats.failed += 1,
+                Err(error) => {
+                    stats.failed += 1;
+                    if stats.first_error.is_none() {
+                        stats.first_error = Some(error.message());
+                    }
+                }
+            }
+        }
+    }
+    // 自底向上移除已经清空的子目录，让临时目录本身保持干净；根目录保留。
+    for dir in visited.iter().rev() {
+        if dir == root {
+            continue;
+        }
+        let empty = fs::read_dir(dir)
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(false);
+        if !empty {
+            continue;
+        }
+        match crate::force_delete::remove_empty_dir_forced(dir) {
+            Ok(Some(_)) => {}
+            Ok(None) => stats.pending += 1,
+            Err(error) => {
+                stats.failed += 1;
+                if stats.first_error.is_none() {
+                    stats.first_error = Some(error.message());
+                }
             }
         }
     }
@@ -2562,8 +2763,8 @@ fn run_hidden(program: &str, args: &[&str]) -> Result<(bool, String), String> {
 mod tests {
     use super::*;
 
-    /// 改造前后必须完全一致的 27 个分类与展示名称。
-    const EXPECTED: [(&str, &str); 27] = [
+    /// 清理规则包的 36 个分类与展示名称。
+    const EXPECTED: [(&str, &str); 36] = [
         ("userTemp", "用户临时文件"),
         ("windowsTemp", "Windows 临时文件"),
         ("updateCache", "Windows 更新下载缓存"),
@@ -2591,12 +2792,21 @@ mod tests {
         ("slackCache", "Slack 应用缓存"),
         ("windowsOld", "旧系统目录 Windows.old"),
         ("recycleBin", "回收站"),
+        ("nvidiaCache", "NVIDIA 着色器缓存"),
+        ("amdCache", "AMD 着色器缓存"),
+        ("intelCache", "Intel 着色器缓存"),
+        ("vscodeCache", "VS Code 缓存"),
+        ("cursorCache", "Cursor 缓存"),
+        ("webviewCache", "WebView2 缓存"),
+        ("steamCache", "Steam 缓存"),
+        ("wechatCache", "微信缓存"),
+        ("windowsSetupLogs", "Windows 安装日志"),
     ];
 
     #[test]
-    fn rule_package_parses_27_targets() {
+    fn rule_package_parses_36_targets() {
         let rules = parse_cleanup_rules(CLEANUP_RULES);
-        assert_eq!(rules.len(), 27);
+        assert_eq!(rules.len(), 36);
         // 分类数量与名称逐项核对，防止规则包漂移。
         for (id, name) in EXPECTED {
             let rule = rules
@@ -2605,8 +2815,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("缺少清理项 {id}"));
             assert_eq!(rule.name, name, "清理项 {id} 的展示名称不一致");
         }
-        // 编译后的目标数量同样必须是 27，即使浏览器未安装也不能少分类。
-        assert_eq!(rule_targets(rules).len(), 27);
+        // 编译后的目标数量同样必须是 36，即使某些应用未安装也不能少分类。
+        assert_eq!(rule_targets(rules).len(), 36);
     }
 
     #[test]
@@ -2640,6 +2850,16 @@ mod tests {
     fn chromium_rule_expands_to_fifteen_paths() {
         let paths = compile_path(r"C:\Test\{Default,Profile 1,Profile 2,Profile 3,Guest Profile}\{Cache,Code Cache,GPUCache}");
         assert_eq!(paths.len(), 15);
+    }
+
+    #[test]
+    fn wildcard_segments_match_directory_names() {
+        assert!(wildcard_match("*", "Default"));
+        assert!(wildcard_match("MSTeams_*", "MSTeams_8wekyb3d8bbwe"));
+        assert!(wildcard_match("Profile *", "Profile 12"));
+        assert!(!wildcard_match("MSTeams_*", "MicrosoftTeams"));
+        assert!(wildcard_match("a*b*c", "a123b45c"));
+        assert!(!wildcard_match("a*b*c", "a123c45b"));
     }
 
     /// 环境变量缺失时与旧实现一样得到空路径，而不是保留 %VAR% 字面量。

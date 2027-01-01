@@ -1,7 +1,7 @@
 {
   "moduleId": "optimize",
   "moduleName": "系统优化",
-  "moduleVersion": "2.1.0",
+  "moduleVersion": "2.2.0",
   "minAppVersion": "0.19.0",
   "features": [
     "one-click-tune",
@@ -24,6 +24,10 @@
     "network-diagnose",
     "flush-dns",
     "deep-memory-clean",
-    "dns-fast-switch"
+    "dns-fast-switch",
+    "cleanup-verify-rescan",
+    "cleanup-empty-dirs",
+    "cleanup-more-caches",
+    "cleanup-failure-reasons"
   ]
 }
