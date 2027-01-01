@@ -83,6 +83,7 @@ import type {
   ModuleId,
   ModuleStatus,
   NavKey,
+  OptimizeEffectStats,
   OptimizeItem,
   OptimizeOutcome,
   OptimizePreset,
@@ -7397,6 +7398,30 @@ interface OptimizeSummary {
   relogin: number;
 }
 
+const OPT_BENEFIT_META: Record<string, { label: string; tone: string }> = {
+  performance: { label: "性能与资源", tone: "performance" },
+  quiet: { label: "界面与通知", tone: "quiet" },
+  privacy: { label: "隐私与追踪", tone: "privacy" },
+  updates: { label: "更新与驱动", tone: "updates" },
+  network: { label: "网络与更新分发", tone: "network" },
+};
+
+const OPT_EFFECTIVENESS_META: Record<string, { label: string; tone: string }> = {
+  high: { label: "效果明显", tone: "high" },
+  medium: { label: "效果中等", tone: "medium" },
+  low: { label: "效果有限", tone: "low" },
+};
+
+const OPT_BENEFIT_ORDER = ["performance", "quiet", "privacy", "updates", "network"] as const;
+
+function optimizeBenefitLabel(item: OptimizeItem): string {
+  return OPT_BENEFIT_META[item.benefit ?? "privacy"]?.label ?? "其它";
+}
+
+function optimizeEffectivenessMeta(item: OptimizeItem): { label: string; tone: string } {
+  return OPT_EFFECTIVENESS_META[item.effectiveness ?? "medium"] ?? OPT_EFFECTIVENESS_META.medium;
+}
+
 const OPT_CATEGORIES: { id: OptimizeCategory; label: string }[] = [
   { id: "all", label: "全部" },
   { id: "privacy", label: "隐私" },
@@ -7450,6 +7475,8 @@ function optimizeRow(item: OptimizeItem): string {
     : (item.unavailableReason ?? "当前系统不适用");
   const selectable = item.available && item.state !== "unknown" && item.state !== "applied";
   const risk = optimizeRiskMeta(item.risk);
+  const benefit = OPT_BENEFIT_META[item.benefit ?? "privacy"] ?? OPT_BENEFIT_META.privacy;
+  const effect = optimizeEffectivenessMeta(item);
   const impactOpen = state.perfOptImpactOpen === item.id;
   const impact = item.impact || item.description;
   return `<div class="perf-opt-row${selected ? " is-selected" : ""}${
@@ -7468,6 +7495,9 @@ function optimizeRow(item: OptimizeItem): string {
         )}" aria-expanded="${impactOpen}" data-settings-action="perf-opt-impact" data-id="${escapeHtml(
           item.id,
         )}">${risk.label}</button>
+        <span class="perf-benefit-badge is-${benefit.tone}" title="实际收益方向">${benefit.label}</span>
+        <span class="perf-effect-badge is-${effect.tone}" title="实际效果评估：基于该策略对响应、资源或界面干扰的真实影响">${effect.label}</span>
+        ${item.recommended ? `<span class="perf-recommend-tag" title="会被智能优化默认选中">推荐</span>` : ""}
         <span class="perf-opt-tag is-${status.tone}">${status.label}</span>
         ${item.requiresRestart ? `<span class="perf-restart-tag">需重启生效</span>` : ""}
       </div>
@@ -7616,6 +7646,97 @@ function optimizeOutcomeDetail(outcome: OptimizeOutcome): string {
   </div>`;
 }
 
+function optimizeStatsFromItems(items: OptimizeItem[]): OptimizeEffectStats {
+  const stats: OptimizeEffectStats = {
+    applied: 0,
+    available: 0,
+    recommendedApplied: 0,
+    recommendedAvailable: 0,
+    highEffectApplied: 0,
+    highEffectAvailable: 0,
+    servicesDisabled: 0,
+    servicesAvailable: 0,
+    pendingRestart: 0,
+    backedUp: 0,
+    byBenefit: {},
+    byBenefitAvailable: {},
+  };
+  for (const item of items) {
+    if (!item.available) continue;
+    const benefit = item.benefit ?? "privacy";
+    stats.available += 1;
+    stats.byBenefitAvailable[benefit] = (stats.byBenefitAvailable[benefit] ?? 0) + 1;
+    if (item.recommended) stats.recommendedAvailable += 1;
+    if (item.effectiveness === "high") stats.highEffectAvailable += 1;
+    if (item.id.startsWith("svc-")) stats.servicesAvailable += 1;
+    if (item.backedUp) stats.backedUp += 1;
+    if (item.state !== "applied") continue;
+    stats.applied += 1;
+    stats.byBenefit[benefit] = (stats.byBenefit[benefit] ?? 0) + 1;
+    if (item.recommended) stats.recommendedApplied += 1;
+    if (item.effectiveness === "high") stats.highEffectApplied += 1;
+    if (item.id.startsWith("svc-")) stats.servicesDisabled += 1;
+    if (item.requiresRestart) stats.pendingRestart += 1;
+  }
+  return stats;
+}
+
+/** 当前实际效果概览 + 本次执行前后的快照对比。 */
+function optimizeEffectOverview(items: OptimizeItem[]): string {
+  const stats = optimizeStatsFromItems(items);
+  const before = state.perfOptOutcome?.effectBefore ?? null;
+  const after = state.perfOptOutcome?.effectAfter ?? null;
+  const benefitRows = OPT_BENEFIT_ORDER.map((id) => {
+    const meta = OPT_BENEFIT_META[id];
+    const total = stats.byBenefitAvailable[id] ?? 0;
+    if (total === 0) return "";
+    const applied = stats.byBenefit[id] ?? 0;
+    const pct = Math.round((applied / total) * 100);
+    return `<div class="perf-effect-benefit">
+      <span class="perf-effect-benefit-name">${meta?.label ?? id}</span>
+      <span class="perf-effect-bar"><i class="is-${meta?.tone ?? id}" style="width:${pct}%"></i></span>
+      <span class="perf-effect-benefit-count">${applied}/${total}</span>
+    </div>`;
+  }).join("");
+  let deltaHtml = "";
+  if (before && after) {
+    const changes: string[] = [];
+    if (after.applied !== before.applied) {
+      changes.push(`已生效 ${before.applied} → ${after.applied} 项`);
+    }
+    if (after.servicesDisabled !== before.servicesDisabled) {
+      changes.push(`禁用服务 ${before.servicesDisabled} → ${after.servicesDisabled} 项`);
+    }
+    if (after.highEffectApplied !== before.highEffectApplied) {
+      changes.push(`效果明显 ${before.highEffectApplied} → ${after.highEffectApplied} 项`);
+    }
+    if (after.recommendedApplied !== before.recommendedApplied) {
+      changes.push(`推荐项 ${before.recommendedApplied} → ${after.recommendedApplied} 项`);
+    }
+    if (changes.length === 0) {
+      changes.push("本次没有新增生效项：所选项目可能已处于目标值、被跳过或当前系统不适用");
+    }
+    deltaHtml = `<div class="perf-effect-delta">${icon("check")}<span>本次实际变化：${escapeHtml(
+      changes.join(" · "),
+    )}</span></div>`;
+  }
+  return `<div class="perf-effect-panel">
+    <div class="perf-effect-head">
+      <div><strong>当前实际效果</strong><span>只统计真正写入并回读一致的项目，不把隐私开关当性能提升</span></div>
+      <span class="perf-effect-total">${stats.applied}/${stats.available} 已生效</span>
+    </div>
+    <div class="perf-effect-metrics">
+      <div class="perf-effect-metric"><span>效果明显</span><strong>${stats.highEffectApplied}<small>/${stats.highEffectAvailable}</small></strong></div>
+      <div class="perf-effect-metric"><span>推荐项</span><strong>${stats.recommendedApplied}<small>/${stats.recommendedAvailable}</small></strong></div>
+      <div class="perf-effect-metric"><span>后台服务已禁用</span><strong>${stats.servicesDisabled}<small>/${stats.servicesAvailable}</small></strong></div>
+      <div class="perf-effect-metric"><span>已设置待重启/重登录</span><strong>${stats.pendingRestart}</strong></div>
+    </div>
+    <div class="perf-effect-benefits">${benefitRows}</div>
+    ${deltaHtml}
+    <p class="perf-effect-note">${icon("info")}<span>界面动画、透明效果与后台服务对响应和资源占用更直接；隐私、通知与更新项主要减少打扰或控制更新行为，不等同于性能提升。策略多需重启、重新登录或重启资源管理器后完全生效。</span></p>
+  </div>`;
+}
+
 /** 最近一次一键优化的结果摘要条（可关闭），应用成功后的生效时机一目了然。 */
 function optimizeSummaryHtml(): string {
   const summary = state.perfOptimizeSummary;
@@ -7655,7 +7776,9 @@ function optimizeVisibleItems(): OptimizeItem[] {
       return false;
     }
     if (query) {
-      const haystack = `${item.name}\n${item.description}\n${item.impact}`.toLowerCase();
+      const haystack = `${item.name}\n${item.description}\n${item.impact}\n${optimizeBenefitLabel(
+        item,
+      )}\n${optimizeEffectivenessMeta(item).label}`.toLowerCase();
       if (!haystack.includes(query)) return false;
     }
     return true;
@@ -7740,27 +7863,27 @@ function performanceOptimizeCard(): string {
       item.available &&
       item.state !== "applied" &&
       item.state !== "unknown" &&
-      (item.group === "safe" || SMART_EXTRA_IDS.has(item.id)),
+      item.recommended,
   ).length;
   const summary = optimizeSummaryHtml();
   return `<div class="perf-card perf-opt-card">
     <div class="perf-card-head">
-      <div class="perf-card-title">${icon("zap")}<div><strong>一键优化（可撤销）</strong><p>每项写入前先备份原值，写入后回读校验，可单项或全部还原。系统级项目需要管理员权限。</p></div></div>
+      <div class="perf-card-title">${icon("zap")}<div><strong>一键优化（可撤销）</strong><p>每项写入前先备份原值，写入后回读校验，可单项或全部还原。智能优化只勾选效果明确、风险不超过中等的推荐项，不再把全部低风险开关都算进去。</p></div></div>
       <div class="perf-card-actions">
-        <button class="primary-btn perf-opt-btn" data-settings-action="perf-opt-smart" data-focus-key="perf-opt-smart"${
+        <button class="primary-btn perf-opt-btn" data-settings-action="perf-opt-smart" data-focus-key="perf-opt-smart" title="只选择效果明确且风险不超过中等的推荐项目"${
           state.perfOptimizeBusy || smartCount === 0 ? " disabled" : ""
         }>${
           state.perfOptimizeBusy
             ? "正在优化…"
             : pending
               ? `确认智能优化 ${smartCount} 项`
-              : "智能优化"
+              : `智能优化（${smartCount} 项）`
         }</button>
       </div>
     </div>
     ${optimizePresetBar()}
     <div class="perf-opt-toolbar">
-      <span>勾选下面的项目后手动应用，或直接使用上方的「智能优化」。</span>
+      <span>智能优化已改为只勾选推荐项；也可以在下方按类别、实际效果和风险手动勾选。</span>
       <div>
         <button class="ghost-btn" data-settings-action="perf-opt-select-safe"${
           state.perfOptimizeBusy ? " disabled" : ""
@@ -7776,8 +7899,9 @@ function performanceOptimizeCard(): string {
         }</button>
       </div>
     </div>
+    ${optimizeEffectOverview(items)}
     <div class="perf-opt-search-row">
-      <input class="perf-opt-search" type="search" data-opt-search data-focus-key="opt-search" placeholder="搜索名称、描述或影响说明" value="${escapeHtml(
+      <input class="perf-opt-search" type="search" data-opt-search data-focus-key="opt-search" placeholder="搜索名称、描述、收益方向或效果" value="${escapeHtml(
         state.perfOptQuery,
       )}" aria-label="搜索优化项">
       <span class="perf-opt-search-hint">筛选不影响已勾选项</span>
@@ -8750,7 +8874,11 @@ function selectSafeOptimizeItems(): void {
   state.perfOptimizeSelected = new Set(
     state.perfOptimize
       .filter(
-        (item) => item.group === "safe" && item.available && item.state !== "applied",
+        (item) =>
+          item.recommended &&
+          item.available &&
+          item.state !== "applied" &&
+          item.state !== "unknown",
       )
       .map((item) => item.id),
   );
@@ -8759,23 +8887,13 @@ function selectSafeOptimizeItems(): void {
   refreshActive();
 }
 
-/** 智能优化额外勾选的服务：禁用后不影响日常使用的轻量后台服务。 */
-const SMART_EXTRA_IDS = new Set([
-  "svc-diagtrack",
-  "svc-retail-demo",
-  "svc-fax",
-  "svc-wmp-network",
-  "svc-maps-broker",
-  "svc-geolocation",
-]);
-
-/** 一键智能优化：自动勾选全部安全项 + 明确安全的服务项，一步进入确认。 */
+/** 一键智能优化：只勾选后端标记为推荐的项目（效果明确、风险不超过中等）。 */
 function requestSmartOptimize(): void {
   if (state.perfOptimizeBusy) return;
   const selected = new Set<string>();
   for (const item of state.perfOptimize) {
     if (!item.available || item.state === "applied" || item.state === "unknown") continue;
-    if (item.group === "safe" || SMART_EXTRA_IDS.has(item.id)) selected.add(item.id);
+    if (item.recommended) selected.add(item.id);
   }
   state.perfOptimizeSelected = selected;
   clearOptimizeConfirm();
@@ -8853,7 +8971,13 @@ async function runOptimize(mode: "apply" | "restoreAll"): Promise<void> {
       );
     } else {
       state.perfOptimizeSummary = null;
-      state.perfOptOutcome = null;
+      state.perfOptOutcome =
+        outcome.effectBefore && outcome.effectAfter
+          ? outcome
+          : outcome.items && outcome.items.length > 0
+            ? outcome
+            : null;
+      state.perfOptOutcomeExpanded = false;
     }
     showToast(
       outcome.message,

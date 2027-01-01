@@ -360,7 +360,7 @@ const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: "soft-landing",
         group: "safe",
-        name: "关闭使用提示",
+        name: "关闭新功能引导弹窗",
         description: "关闭“软着陆”体验，系统不再在使用过程中弹窗介绍新功能。",
         risk: RiskLevel::Low,
         impact: "系统不再在使用过程中弹窗介绍新功能或引导操作。",
@@ -504,7 +504,7 @@ const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: "notif-tips",
         group: "safe",
-        name: "关闭使用提示",
+        name: "关闭使用提示与建议通知",
         description: "不再推送「获取使用提示和建议」类通知，界面更安静。",
         risk: RiskLevel::Low,
         impact: "不再接收「获取使用提示和建议」类通知，其它通知照常。",
@@ -775,10 +775,10 @@ const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: "network-throttling",
         group: "safe",
-        name: "关闭网络带宽节流",
-        description: "禁止系统为后台任务预留 20% 网络带宽，提升下载与视频加载速度；参考 WinUtil 的网络优化项。",
-        risk: RiskLevel::High,
-        impact: "解除系统为后台任务预留的 20% 带宽限制，下载可能更快；QoS 优先级保障会减弱。",
+        name: "调整 QoS 预留带宽策略",
+        description: "关闭 QoS 策略里的后台预留带宽限制；仅在配置了 QoS 策略时可能有效，普通网络环境下提升有限，不建议作为首选优化项。",
+        risk: RiskLevel::Medium,
+        impact: "仅影响 QoS 策略下的预留带宽配置，普通家庭网络通常感知不明显；需重启或重新应用网络策略。",
         min_build: 10240,
         applies: "立即生效",
         consumer_target: None,
@@ -1118,7 +1118,37 @@ pub struct OptimizeItem {
     pub unavailable_reason: Option<String>,
     /// 写入后真正生效的时机。
     pub applies: String,
+    /// 实际收益方向：performance / quiet / privacy / updates / network。
+    #[serde(default)]
+    pub benefit: String,
+    /// 实际效果评估：high（明显）/ medium（中等）/ low（有限）。
+    #[serde(default)]
+    pub effectiveness: String,
+    /// 是否进入「智能优化」推荐集合：只选效果明确且低/中风险的项目。
+    #[serde(default)]
+    pub recommended: bool,
     pub values: Vec<OptimizeValueInfo>,
+}
+
+/// 优化前后的系统策略状态快照：用于展示真实变化，而不是只报「已优化 N 项」。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizeEffectStats {
+    pub applied: usize,
+    pub available: usize,
+    pub recommended_applied: usize,
+    pub recommended_available: usize,
+    pub high_effect_applied: usize,
+    pub high_effect_available: usize,
+    pub services_disabled: usize,
+    pub services_available: usize,
+    /// 已生效但系统要求重启/重新登录才能完全生效的项目数。
+    pub pending_restart: usize,
+    pub backed_up: usize,
+    #[serde(default)]
+    pub by_benefit: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub by_benefit_available: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1145,6 +1175,11 @@ pub struct OptimizeOutcome {
     /// 本次批量执行的标识，用于整体撤销。
     #[serde(default)]
     pub session_id: String,
+    /// 执行前后的策略状态快照；用于显示实际变化。
+    #[serde(default)]
+    pub effect_before: Option<OptimizeEffectStats>,
+    #[serde(default)]
+    pub effect_after: Option<OptimizeEffectStats>,
 }
 
 /// 单个优化项的执行结果，供前端展示逐项耗时与成败。
@@ -1290,6 +1325,10 @@ struct ElevatedResult {
     total_ms: u64,
     #[serde(default)]
     session_id: String,
+    #[serde(default)]
+    effect_before: Option<OptimizeEffectStats>,
+    #[serde(default)]
+    effect_after: Option<OptimizeEffectStats>,
 }
 
 fn require_installed(base: &Path) -> Result<(), String> {
@@ -1354,6 +1393,121 @@ fn item_requires_restart(item: &ItemDef) -> bool {
         || (applies.contains("重启")
             && !applies.contains("资源管理器")
             && !applies.contains("游戏栏"))
+}
+
+/// 实际收益方向：区分「真的影响资源/响应」与「只是隐私/通知开关」。
+fn item_benefit(item: &ItemDef) -> &'static str {
+    match item.id {
+        "update-restart-asap" | "update-autoreboot" | "driver-updates" | "driver-coinstallers" => {
+            "updates"
+        }
+        "network-throttling" | "delivery-optimization" => "network",
+        "copilot" | "search-suggestions" | "start-recommendations" | "lock-screen-notifications"
+        | "recent-docs" | "content-delivery" | "subscribed-content" | "soft-landing"
+        | "oem-preinstalled-apps" | "preinstalled-apps" | "silent-installed-apps"
+        | "rotating-lock-screen" | "sound-startup" | "widgets" => "quiet",
+        id if id.starts_with("notif-") => "quiet",
+        "system-responsiveness" | "power-throttling" | "visual-effects" | "transparency"
+        | "whole-fs-search" | "game-dvr" => "performance",
+        id if id.starts_with("svc-") => "performance",
+        _ => "privacy",
+    }
+}
+
+/// 实际效果评估：直接改善界面/响应/后台资源为高或中，纯通知/隐私开关不夸大。
+fn item_effectiveness(item: &ItemDef) -> &'static str {
+    match item.id {
+        "visual-effects" | "transparency" | "power-throttling" | "game-dvr" | "whole-fs-search"
+        | "svc-diagtrack" | "svc-dmwappush" | "widgets" => "high",
+        "wifi-sense" | "sound-startup" | "rotating-lock-screen" | "soft-landing"
+        | "network-throttling" | "oem-preinstalled-apps" | "voice-activation" | "recall" => "low",
+        id if id.starts_with("notif-") => "low",
+        _ => "medium",
+    }
+}
+
+/// 「智能优化」只选真正值得动、风险不超过中等且可撤销的项目；
+/// 高风险项、纯通知噪音与效果有限项留给用户按需手动勾选。
+fn item_recommended(item: &ItemDef) -> bool {
+    matches!(
+        item.id,
+        "visual-effects"
+            | "transparency"
+            | "system-responsiveness"
+            | "power-throttling"
+            | "game-dvr"
+            | "whole-fs-search"
+            | "widgets"
+            | "svc-diagtrack"
+            | "svc-dmwappush"
+            | "svc-retail-demo"
+            | "svc-fax"
+            | "svc-wmp-network"
+            | "svc-maps-broker"
+            | "svc-geolocation"
+            | "delivery-optimization"
+            | "telemetry"
+            | "advertising-id"
+            | "consumer-features"
+            | "start-recommendations"
+            | "search-suggestions"
+    )
+}
+
+fn item_applied(item: &ItemDef, profile: &SystemProfile) -> bool {
+    if availability(item, profile).is_some() {
+        return false;
+    }
+    item.values.iter().all(|value| {
+        let target = effective_target(item, value, profile);
+        matches!(read_value(value), Ok(Some(current)) if current == target)
+    })
+}
+
+/// 统计当前注册表策略与备份状态；只统计当前系统可用的项目。
+fn effect_stats(backup: &BackupFile, profile: &SystemProfile) -> OptimizeEffectStats {
+    let mut stats = OptimizeEffectStats::default();
+    for item in ITEMS {
+        if availability(item, profile).is_some() {
+            continue;
+        }
+        stats.available += 1;
+        let benefit = item_benefit(item);
+        *stats
+            .by_benefit_available
+            .entry(benefit.to_string())
+            .or_insert(0) += 1;
+        if item_recommended(item) {
+            stats.recommended_available += 1;
+        }
+        if item_effectiveness(item) == "high" {
+            stats.high_effect_available += 1;
+        }
+        if item.id.starts_with("svc-") {
+            stats.services_available += 1;
+        }
+        if backed_up(item, backup) {
+            stats.backed_up += 1;
+        }
+        if !item_applied(item, profile) {
+            continue;
+        }
+        stats.applied += 1;
+        *stats.by_benefit.entry(benefit.to_string()).or_insert(0) += 1;
+        if item_recommended(item) {
+            stats.recommended_applied += 1;
+        }
+        if item_effectiveness(item) == "high" {
+            stats.high_effect_applied += 1;
+        }
+        if item.id.starts_with("svc-") {
+            stats.services_disabled += 1;
+        }
+        if item_requires_restart(item) {
+            stats.pending_restart += 1;
+        }
+    }
+    stats
 }
 
 /* ── presets ─────────────────────────────────────────────────── */
@@ -1770,6 +1924,9 @@ fn describe(item: &ItemDef, backup: &BackupFile, profile: &SystemProfile) -> Opt
         available: unavailable_reason.is_none(),
         unavailable_reason,
         applies: item.applies.to_string(),
+        benefit: item_benefit(item).to_string(),
+        effectiveness: item_effectiveness(item).to_string(),
+        recommended: item_recommended(item),
         values,
     }
 }
@@ -1793,6 +1950,7 @@ fn apply_local(base: &Path, ids: &[String]) -> Result<OptimizeOutcome, String> {
     let session_id = new_session_id();
     let profile = system_profile();
     let mut backup = load_backup(base);
+    let effect_before = Some(effect_stats(&backup, profile));
     let mut changed = Vec::new();
     let mut skipped = Vec::new();
     let mut results: Vec<OptimizeItemResult> = Vec::new();
@@ -1964,6 +2122,7 @@ fn apply_local(base: &Path, ids: &[String]) -> Result<OptimizeOutcome, String> {
     // v2 增加 keyExisted / kind / data；旧 v1 备份仍可读取并按「原本存在」还原。
     backup.version = 2;
     save_backup(base, &backup)?;
+    let effect_after = Some(effect_stats(&backup, profile));
     Ok(OptimizeOutcome {
         message: outcome_message("已优化", &changed, &skipped),
         changed,
@@ -1973,6 +2132,8 @@ fn apply_local(base: &Path, ids: &[String]) -> Result<OptimizeOutcome, String> {
         items: results,
         total_ms: started.elapsed().as_millis() as u64,
         session_id,
+        effect_before,
+        effect_after,
     })
 }
 
@@ -1984,7 +2145,9 @@ fn apply_local(_base: &Path, _ids: &[String]) -> Result<OptimizeOutcome, String>
 #[cfg(windows)]
 fn restore_local(base: &Path, ids: &[String], all: bool) -> Result<OptimizeOutcome, String> {
     let started = std::time::Instant::now();
+    let profile = system_profile();
     let mut backup = load_backup(base);
+    let effect_before = Some(effect_stats(&backup, profile));
     let targets: Vec<String> = if all {
         ITEMS
             .iter()
@@ -2073,6 +2236,7 @@ fn restore_local(base: &Path, ids: &[String], all: bool) -> Result<OptimizeOutco
     }
 
     save_backup(base, &backup)?;
+    let effect_after = Some(effect_stats(&backup, profile));
     Ok(OptimizeOutcome {
         message: outcome_message("已还原", &changed, &skipped),
         changed,
@@ -2082,6 +2246,8 @@ fn restore_local(base: &Path, ids: &[String], all: bool) -> Result<OptimizeOutco
         items: results,
         total_ms: started.elapsed().as_millis() as u64,
         session_id: String::new(),
+        effect_before,
+        effect_after,
     })
 }
 
@@ -2356,6 +2522,8 @@ fn elevate(base: &Path, mode: &str, ids: &[String]) -> Result<OptimizeOutcome, S
                         items: result.items,
                         total_ms: result.total_ms,
                         session_id: result.session_id,
+                        effect_before: result.effect_before,
+                        effect_after: result.effect_after,
                     });
                 }
             }
@@ -2420,6 +2588,8 @@ fn handle_request(path: &Path) -> ElevatedResult {
             items: result.items,
             total_ms: result.total_ms,
             session_id: result.session_id,
+            effect_before: result.effect_before,
+            effect_after: result.effect_after,
         },
         Err(error) => ElevatedResult {
             nonce: request.nonce,
@@ -2531,6 +2701,41 @@ mod tests {
             );
             assert!(!item.description.trim().is_empty());
         }
+    }
+
+    /// 每个项目必须有明确的收益方向、实际效果评估，且推荐项不含高风险或低效果项。
+    #[test]
+    fn every_item_has_effect_metadata() {
+        let mut recommended = 0usize;
+        for item in ITEMS {
+            assert!(
+                matches!(
+                    item_benefit(item),
+                    "performance" | "quiet" | "privacy" | "updates" | "network"
+                ),
+                "{} 收益方向非法",
+                item.id
+            );
+            assert!(
+                matches!(item_effectiveness(item), "high" | "medium" | "low"),
+                "{} 效果评估非法",
+                item.id
+            );
+            if item_recommended(item) {
+                recommended += 1;
+                assert!(
+                    item.risk.rank() <= RiskLevel::Medium.rank(),
+                    "推荐项 {} 不应为高风险",
+                    item.id
+                );
+                assert_ne!(item_effectiveness(item), "low", "推荐项 {} 不应是低效果", item.id);
+            }
+        }
+        assert!(recommended >= 12, "推荐集合过少：{recommended}");
+        assert!(item_recommended(find_item("visual-effects").unwrap()));
+        assert!(!item_recommended(find_item("driver-coinstallers").unwrap()));
+        assert!(!item_recommended(find_item("network-throttling").unwrap()));
+        assert_eq!(item_effectiveness(find_item("network-throttling").unwrap()), "low");
     }
 
     /// 预设集合必须满足 safe ⊂ standard ⊂ aggressive。

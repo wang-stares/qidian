@@ -939,7 +939,29 @@ export interface OptimizeItem {
   available: boolean;
   unavailableReason?: string | null;
   applies: string;
+  /** 实际收益方向：performance / quiet / privacy / updates / network。 */
+  benefit?: string;
+  /** 实际效果评估：high / medium / low。 */
+  effectiveness?: string;
+  /** 是否属于智能优化推荐集合。 */
+  recommended?: boolean;
   values: OptimizeValueInfo[];
+}
+
+/** 优化前后的策略状态快照。 */
+export interface OptimizeEffectStats {
+  applied: number;
+  available: number;
+  recommendedApplied: number;
+  recommendedAvailable: number;
+  highEffectApplied: number;
+  highEffectAvailable: number;
+  servicesDisabled: number;
+  servicesAvailable: number;
+  pendingRestart: number;
+  backedUp: number;
+  byBenefit: Record<string, number>;
+  byBenefitAvailable: Record<string, number>;
 }
 
 export interface OptimizeSkip {
@@ -967,6 +989,9 @@ export interface OptimizeOutcome {
   totalMs?: number;
   /** 本次批次 id，可用于撤销。 */
   sessionId?: string;
+  /** 执行前后的真实状态快照。 */
+  effectBefore?: OptimizeEffectStats | null;
+  effectAfter?: OptimizeEffectStats | null;
 }
 
 /** 系统优化预设方案：保守 / 推荐 / 激进。 */

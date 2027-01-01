@@ -17,6 +17,7 @@ import type {
   MemoryTrimReport,
   ModuleId,
   ModuleStatus,
+  OptimizeEffectStats,
   OptimizeItem,
   OptimizeOutcome,
   OptimizeOutcomeItem,
@@ -1069,9 +1070,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "optimize",
     name: "系统优化",
-    version: "2.2.0",
-    description: "集中所有主动优化动作：可撤销的一键优化、36 处垃圾清理与清理后复扫、电源计划（含卓越性能）、公共 DNS 切换与网络诊断、深层内存清理。",
-    features: ["一键优化", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "清理后复扫", "失败原因说明", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理"],
+    version: "2.3.0",
+    description: "集中所有主动优化动作：可撤销的一键优化与效果审计、智能推荐、优化前后快照；36 处垃圾清理与清理后复扫、电源计划（含卓越性能）、公共 DNS 切换与网络诊断、深层内存清理。",
+    features: ["一键优化", "实际效果审计", "智能推荐集合", "优化前后快照", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "清理后复扫", "失败原因说明", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理"],
     sizeBytes: 1460,
     dependencies: ["performance"],
     permissions: ["修改注册表", "需要管理员权限", "重启资源管理器", "切换电源计划", "修改网络 DNS"],
@@ -2065,7 +2066,7 @@ const MOCK_OPTIMIZE_DEFS: MockOptimizeDef[] = [
   { id: "remote-assistance", group: "safe", name: "关闭远程协助", description: "禁止他人通过远程协助连接本机提供支持，减少被远程入侵的入口。", risk: "safe", hive: "HKLM", path: "SYSTEM\\CurrentControlSet\\Control\\Remote Assistance", valueName: "fAllowToGetHelp", target: 0, requiresAdmin: true, applies: "立即生效", minBuild: 10240 },
   { id: "content-delivery", group: "safe", name: "关闭推广内容推送", description: "关闭“内容交付”，Windows 不再推送促销内容与建议安装的应用。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", valueName: "ContentDeliveryAllowed", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
   { id: "subscribed-content", group: "safe", name: "关闭订阅推送", description: "关闭微软与合作伙伴的“订阅内容”推送，减少系统内的推广信息。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", valueName: "SubscribedContentEnabled", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
-  { id: "soft-landing", group: "safe", name: "关闭使用提示", description: "关闭“软着陆”体验，系统不再在使用过程中弹窗介绍新功能。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", valueName: "SoftLandingEnabled", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
+  { id: "soft-landing", group: "safe", name: "关闭新功能引导弹窗", description: "关闭“软着陆”体验，系统不再在使用过程中弹窗介绍新功能。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", valueName: "SoftLandingEnabled", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
   { id: "oem-preinstalled-apps", group: "safe", name: "关闭 OEM 预装应用", description: "防止厂商（OEM）自动向系统推送预装与捆绑应用。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", valueName: "OemPreInstalledAppsEnabled", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
   { id: "preinstalled-apps", group: "safe", name: "关闭建议应用安装", description: "Windows 不再自动安装“建议应用”；已装应用不受影响。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", valueName: "PreInstalledAppsEnabled", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
   { id: "silent-installed-apps", group: "safe", name: "关闭后台静默安装", description: "应用不能在后台被静默安装，需要安装时都会先经过你确认。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", valueName: "SilentInstalledAppsEnabled", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
@@ -2073,7 +2074,7 @@ const MOCK_OPTIMIZE_DEFS: MockOptimizeDef[] = [
   { id: "sound-startup", group: "safe", name: "关闭开机启动音", description: "Windows 开机时不再播放启动提示音；参考 Winhance 的 Sound 优化项。", risk: "safe", hive: "HKLM", path: "Software\\Microsoft\\Windows\\CurrentVersion\\Authentication\\LogonUI\\BootAnimation", valueName: "DisableStartupSound", target: 1, requiresAdmin: true, applies: "下次开机生效", minBuild: 17763 },
   { id: "notif-welcome", group: "safe", name: "关闭更新后欢迎体验", description: "系统更新完成或登录后不再弹出「欢迎体验」介绍页；参考 Winhance 的通知优化项。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", valueName: "SubscribedContent-310093Enabled", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
   { id: "notif-setup-suggestions", group: "safe", name: "关闭完成设置建议", description: "不再提示「完成设备设置」之类的引导建议，减少通知打扰。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement", valueName: "ScoobeSystemSettingEnabled", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
-  { id: "notif-tips", group: "safe", name: "关闭使用提示", description: "不再推送「获取使用提示和建议」类通知，界面更安静。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", valueName: "SubscribedContent-338389Enabled", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
+  { id: "notif-tips", group: "safe", name: "关闭使用提示与建议通知", description: "不再推送「获取使用提示和建议」类通知，界面更安静。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", valueName: "SubscribedContent-338389Enabled", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
   { id: "notif-pane-suggestions", group: "safe", name: "关闭通知中心建议", description: "通知中心不再显示系统给出的建议卡片，只保留真实通知。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", valueName: "SystemPaneSuggestionsEnabled", target: 0, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
   { id: "notif-capability-access", group: "safe", name: "关闭权限请求通知", description: "应用申请摄像头、麦克风等系统权限时不再弹系统级通知（权限本身不受影响）。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\Windows.SystemToast.CapabilityAccess", valueName: "Enabled", target: 0, requiresAdmin: false, applies: "立即生效", minBuild: 10240 },
   { id: "notif-startup-app", group: "safe", name: "关闭启动应用通知", description: "有应用被加入开机启动项时不再弹「已启动」通知，减少打扰。", risk: "safe", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\Windows.SystemToast.StartupApp", valueName: "Enabled", target: 0, requiresAdmin: false, applies: "立即生效", minBuild: 10240 },
@@ -2088,7 +2089,7 @@ const MOCK_OPTIMIZE_DEFS: MockOptimizeDef[] = [
   { id: "power-throttling", group: "advanced", name: "关闭后台电源节流", description: "禁止 Windows 对后台进程进行 CPU 节流，满载运行更稳定；笔记本续航会略有下降。", risk: "caution", hive: "HKLM", path: "SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling", valueName: "PowerThrottlingOff", target: 1, requiresAdmin: true, applies: "重启后生效", minBuild: 10240 },
   { id: "visual-effects", group: "advanced", name: "关闭动画特效", description: "把视觉效果切换为「最佳性能」：关闭窗口动画、淡入淡出与菜单动画，界面响应立刻变快；参考 WinUtil / Optimizer 的性能优化项。", risk: "caution", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects", valueName: "VisualFXSetting", target: 2, requiresAdmin: false, applies: "重启资源管理器后生效", minBuild: 10240 },
   { id: "transparency", group: "advanced", name: "关闭透明与毛玻璃效果", description: "关闭任务栏与窗口的透明/毛玻璃（Mica）效果，降低图形渲染负担；Win10/11 通用。", risk: "caution", hive: "HKCU", path: "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", valueName: "EnableTransparency", target: 0, requiresAdmin: false, applies: "立即生效", minBuild: 10240 },
-  { id: "network-throttling", group: "safe", name: "关闭网络带宽节流", description: "禁止系统为后台任务预留 20% 网络带宽，提升下载与视频加载速度；参考 WinUtil 的网络优化项。", risk: "safe", hive: "HKLM", path: "SOFTWARE\\Policies\\Microsoft\\Windows\\Psched", valueName: "NonBestEffortLimit", target: 0, requiresAdmin: true, applies: "立即生效", minBuild: 10240 },
+  { id: "network-throttling", group: "safe", name: "调整 QoS 预留带宽策略", description: "关闭 QoS 策略里的后台预留带宽限制；仅在配置了 QoS 策略时可能有效，普通网络环境下提升有限，不建议作为首选优化项。", risk: "safe", hive: "HKLM", path: "SOFTWARE\\Policies\\Microsoft\\Windows\\Psched", valueName: "NonBestEffortLimit", target: 0, requiresAdmin: true, applies: "立即生效", minBuild: 10240 },
   { id: "svc-diagtrack", group: "advanced", name: "禁用诊断跟踪服务", description: "禁用 DiagTrack（Connected User Experiences and Telemetry）服务，彻底停止遥测后台进程；比策略限制更省资源。", risk: "caution", hive: "HKLM", path: "SYSTEM\\CurrentControlSet\\Services\\DiagTrack", valueName: "Start", target: 4, requiresAdmin: true, applies: "重启后生效", minBuild: 10240 },
   { id: "svc-pcasvc", group: "advanced", name: "禁用程序兼容性助手", description: "禁用 PcaSvc（Program Compatibility Assistant Service），减少程序启动时被它扫描的开销。", risk: "caution", hive: "HKLM", path: "SYSTEM\\CurrentControlSet\\Services\\PcaSvc", valueName: "Start", target: 4, requiresAdmin: true, applies: "重启后生效", minBuild: 10240 },
   { id: "svc-dmwappush", group: "advanced", name: "禁用设备管理推送服务", description: "禁用 dmwappushservice（Device Management WAP Push），停止常驻推送通道，减少后台进程与网络活动。", risk: "caution", hive: "HKLM", path: "SYSTEM\\CurrentControlSet\\Services\\dmwappushservice", valueName: "Start", target: 4, requiresAdmin: true, applies: "重启后生效", minBuild: 10240 },
@@ -2305,6 +2306,94 @@ function mockOptimizeRisk(def: MockOptimizeDef): "low" | "medium" | "high" {
   return def.id.startsWith("svc-") || def.id === "power-throttling" ? "high" : "medium";
 }
 
+function optimizeBenefitFor(id: string): string {
+  if (["update-restart-asap", "update-autoreboot", "driver-updates", "driver-coinstallers"].includes(id)) return "updates";
+  if (["network-throttling", "delivery-optimization"].includes(id)) return "network";
+  if (
+    [
+      "copilot",
+      "search-suggestions",
+      "start-recommendations",
+      "lock-screen-notifications",
+      "recent-docs",
+      "content-delivery",
+      "subscribed-content",
+      "soft-landing",
+      "oem-preinstalled-apps",
+      "preinstalled-apps",
+      "silent-installed-apps",
+      "rotating-lock-screen",
+      "sound-startup",
+      "widgets",
+    ].includes(id) ||
+    id.startsWith("notif-")
+  ) return "quiet";
+  if (
+    [
+      "system-responsiveness",
+      "power-throttling",
+      "visual-effects",
+      "transparency",
+      "whole-fs-search",
+      "game-dvr",
+    ].includes(id) ||
+    id.startsWith("svc-")
+  ) return "performance";
+  return "privacy";
+}
+
+function optimizeEffectivenessFor(id: string): string {
+  if (
+    [
+      "visual-effects",
+      "transparency",
+      "power-throttling",
+      "game-dvr",
+      "whole-fs-search",
+      "svc-diagtrack",
+      "svc-dmwappush",
+      "widgets",
+    ].includes(id)
+  ) return "high";
+  if (
+    [
+      "wifi-sense",
+      "sound-startup",
+      "rotating-lock-screen",
+      "soft-landing",
+      "network-throttling",
+      "oem-preinstalled-apps",
+      "voice-activation",
+      "recall",
+    ].includes(id) ||
+    id.startsWith("notif-")
+  ) return "low";
+  return "medium";
+}
+
+const MOCK_OPTIMIZE_RECOMMENDED = new Set([
+  "visual-effects",
+  "transparency",
+  "system-responsiveness",
+  "power-throttling",
+  "game-dvr",
+  "whole-fs-search",
+  "widgets",
+  "svc-diagtrack",
+  "svc-dmwappush",
+  "svc-retail-demo",
+  "svc-fax",
+  "svc-wmp-network",
+  "svc-maps-broker",
+  "svc-geolocation",
+  "delivery-optimization",
+  "telemetry",
+  "advertising-id",
+  "consumer-features",
+  "start-recommendations",
+  "search-suggestions",
+]);
+
 export function mockOptimizeItems(): OptimizeItem[] {
   if (!mockOptReady()) throw new Error("系统优化模块尚未安装");
   const records = loadOptimizeRecords();
@@ -2336,6 +2425,9 @@ export function mockOptimizeItems(): OptimizeItem[] {
         ? null
         : `需要 Windows Build ${def.minBuild} 及以上，当前为 ${MOCK_WINDOWS_BUILD}`,
       applies: def.applies,
+      benefit: optimizeBenefitFor(def.id),
+      effectiveness: optimizeEffectivenessFor(def.id),
+      recommended: MOCK_OPTIMIZE_RECOMMENDED.has(def.id),
       values: [
         {
           hive: def.hive,
@@ -2350,10 +2442,46 @@ export function mockOptimizeItems(): OptimizeItem[] {
   });
 }
 
+function mockOptimizeEffectStats(items: OptimizeItem[]): OptimizeEffectStats {
+  const stats: OptimizeEffectStats = {
+    applied: 0,
+    available: 0,
+    recommendedApplied: 0,
+    recommendedAvailable: 0,
+    highEffectApplied: 0,
+    highEffectAvailable: 0,
+    servicesDisabled: 0,
+    servicesAvailable: 0,
+    pendingRestart: 0,
+    backedUp: 0,
+    byBenefit: {},
+    byBenefitAvailable: {},
+  };
+  for (const item of items) {
+    if (!item.available) continue;
+    const benefit = item.benefit ?? "privacy";
+    stats.available += 1;
+    stats.byBenefitAvailable[benefit] = (stats.byBenefitAvailable[benefit] ?? 0) + 1;
+    if (item.recommended) stats.recommendedAvailable += 1;
+    if (item.effectiveness === "high") stats.highEffectAvailable += 1;
+    if (item.id.startsWith("svc-")) stats.servicesAvailable += 1;
+    if (item.backedUp) stats.backedUp += 1;
+    if (item.state !== "applied") continue;
+    stats.applied += 1;
+    stats.byBenefit[benefit] = (stats.byBenefit[benefit] ?? 0) + 1;
+    if (item.recommended) stats.recommendedApplied += 1;
+    if (item.effectiveness === "high") stats.highEffectApplied += 1;
+    if (item.id.startsWith("svc-")) stats.servicesDisabled += 1;
+    if (item.requiresRestart) stats.pendingRestart += 1;
+  }
+  return stats;
+}
+
 export function mockOptimizeApply(ids: string[]): OptimizeOutcome {
   if (!mockOptReady()) throw new Error("系统优化模块尚未安装");
   const records = loadOptimizeRecords();
   const items = mockOptimizeItems();
+  const effectBefore = mockOptimizeEffectStats(items);
   const changed: string[] = [];
   const skipped: OptimizeOutcome["skipped"] = [];
   const outcomeItems: OptimizeOutcomeItem[] = [];
@@ -2406,12 +2534,15 @@ export function mockOptimizeApply(ids: string[]): OptimizeOutcome {
     items: outcomeItems,
     totalMs: outcomeItems.reduce((sum, entry) => sum + entry.durationMs, 0),
     sessionId,
+    effectBefore,
+    effectAfter: mockOptimizeEffectStats(mockOptimizeItems()),
   };
 }
 
 export function mockOptimizeRestore(ids: string[], all: boolean): OptimizeOutcome {
   if (!mockOptReady()) throw new Error("系统优化模块尚未安装");
   const records = loadOptimizeRecords();
+  const effectBefore = mockOptimizeEffectStats(mockOptimizeItems());
   const targets = all
     ? Object.keys(records).filter((id) => records[id].backedUp)
     : ids.filter((id) => records[id]?.backedUp);
@@ -2429,6 +2560,8 @@ export function mockOptimizeRestore(ids: string[], all: boolean): OptimizeOutcom
     message: targets.length > 0 ? `已还原 ${targets.length} 项` : "没有可还原的项目",
     elevated: false,
     cancelled: false,
+    effectBefore,
+    effectAfter: mockOptimizeEffectStats(mockOptimizeItems()),
   };
 }
 

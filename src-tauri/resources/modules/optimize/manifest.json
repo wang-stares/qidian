@@ -1,7 +1,7 @@
 {
   "moduleId": "optimize",
   "moduleName": "系统优化",
-  "moduleVersion": "2.2.0",
+  "moduleVersion": "2.3.0",
   "minAppVersion": "0.19.0",
   "features": [
     "one-click-tune",
@@ -28,6 +28,9 @@
     "cleanup-verify-rescan",
     "cleanup-empty-dirs",
     "cleanup-more-caches",
-    "cleanup-failure-reasons"
+    "cleanup-failure-reasons",
+    "effect-audit",
+    "smart-recommended",
+    "effect-snapshot"
   ]
 }
