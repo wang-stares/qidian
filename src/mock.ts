@@ -1116,9 +1116,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "performance",
     name: "系统体检",
-    version: "1.8.0",
-    description: "只做体检不插手优化：分段线性平滑评分、逐项体检清单、提交内存与电池状态、CPU 与多磁盘状态、物理磁盘健康、资源占用排行与评分趋势。",
-    features: ["体检评分", "评分构成", "体检项清单", "提交内存", "电池状态", "CPU 采样", "多磁盘状态", "磁盘健康", "资源排行", "评分趋势", "清理记录", "平滑评分曲线"],
+    version: "1.9.0",
+    description: "只做体检不插手优化：分段线性平滑评分、逐项体检清单、提交内存与电池状态、CPU 与多磁盘状态、物理磁盘健康、资源占用排行与评分趋势；重新体检后对比评分、内存、系统盘、启动项与问题项变化。",
+    features: ["体检评分", "评分构成", "体检项清单", "提交内存", "电池状态", "CPU 采样", "多磁盘状态", "磁盘健康", "资源排行", "评分趋势", "清理记录", "平滑评分曲线", "复检对比", "问题项对比"],
     sizeBytes: 1680,
     dependencies: [],
     permissions: ["读取系统与磁盘信息", "需要管理员权限读取磁盘健康"],
@@ -1677,8 +1677,8 @@ let mockTempCategories: PerfTempCategory[] = [
 function mockPerfStatus(): PerfModuleStatus {
   return {
     installed: mockPerfInstalled,
-    installedVersion: mockPerfInstalled ? "1.8.0" : null,
-    availableVersion: "1.8.0",
+    installedVersion: mockPerfInstalled ? "1.9.0" : null,
+    availableVersion: "1.9.0",
     installedAt: mockPerfInstalled ? mockPerfInstalledAt : null,
     sizeBytes: mockPerfInstalled ? 1536 : 0,
     path: mockPerfInstalled

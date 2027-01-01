@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 const MODULE_ID: &str = "performance";
-const MODULE_VERSION: &str = "1.8.0";
+const MODULE_VERSION: &str = "1.9.0";
 /// 垃圾清理规则包：编译期嵌入二进制，运行时不需要任何外部文件。
 const CLEANUP_RULES: &str = include_str!("../resources/rules/cleanup-rules.json");
 const CLEANUP_RULES_SCHEMA_VERSION: u32 = 1;

@@ -299,6 +299,9 @@ interface UiState {
   perfSystemError: string | null;
   /** 最近一次体检完成时间。 */
   perfSystemAt: number | null;
+  /** 上一次体检快照，用于本次复检前后对比。 */
+  perfPrevious: PerfSystemInfo | null;
+  perfPreviousAt: number | null;
   perfTempScan: PerfTempScan | null;
   perfTempLoading: boolean;
   perfTempError: string | null;
@@ -606,6 +609,8 @@ const state: UiState = {
   perfSystemLoading: false,
   perfSystemError: null,
   perfSystemAt: null,
+  perfPrevious: null,
+  perfPreviousAt: null,
   perfTempScan: null,
   perfTempLoading: false,
   perfTempError: null,
@@ -4533,6 +4538,9 @@ async function uninstallModule(id: ModuleId): Promise<void> {
     if (id === "performance") {
       state.perfStatus = null;
       state.perfSystem = null;
+      state.perfSystemAt = null;
+      state.perfPrevious = null;
+      state.perfPreviousAt = null;
       state.perfTempScan = null;
       state.perfTempSelected.clear();
       state.perfLastClean = null;
@@ -6896,7 +6904,7 @@ function perfState(message: string, error = false, action = "perf-refresh"): str
 }
 
 function performanceInstallCard(): string {
-  const version = state.perfStatus?.availableVersion ?? "1.8.0";
+  const version = state.perfStatus?.availableVersion ?? "1.9.0";
   return `<div class="perf-install-card">
     <div class="perf-hero">
       <div class="perf-hero-icon">${icon("monitor")}</div>
@@ -7156,6 +7164,35 @@ function buildPerformanceReport(): string {
   lines.push(`系统：${info.os.caption} ${info.os.version}（Build ${info.os.build}）`);
   lines.push(`运行时长：${Math.floor(info.os.uptimeSeconds / 3600)} 小时`);
   lines.push(`健康评分：${info.score} 分（${info.scoreLabel}）`);
+  if (state.perfPrevious) {
+    const compare = comparePerfSystem(state.perfPrevious, info);
+    const bits: string[] = [];
+    if (compare.scoreDelta !== 0) {
+      bits.push(`评分 ${compare.scoreDelta > 0 ? "+" : ""}${compare.scoreDelta}`);
+    }
+    if (compare.memoryDelta !== 0) {
+      bits.push(
+        `内存占用${compare.memoryDelta < 0 ? "减少" : "增加"} ${formatBytes(
+          Math.abs(compare.memoryDelta),
+        )}`,
+      );
+    }
+    if (compare.diskFreeDelta !== 0) {
+      bits.push(
+        `系统盘可用${compare.diskFreeDelta > 0 ? "增加" : "减少"} ${formatBytes(
+          Math.abs(compare.diskFreeDelta),
+        )}`,
+      );
+    }
+    if (compare.startupDelta !== 0) {
+      bits.push(
+        `启动项${compare.startupDelta < 0 ? "减少" : "增加"} ${Math.abs(compare.startupDelta)} 项`,
+      );
+    }
+    if (compare.resolved.length > 0) bits.push(`已解决 ${compare.resolved.length} 个问题`);
+    if (compare.added.length > 0) bits.push(`新增 ${compare.added.length} 个问题`);
+    lines.push(`复检对比：${bits.length > 0 ? bits.join(" · ") : "与上次体检持平"}`);
+  }
   lines.push("");
   if (info.scoreParts.length > 0) {
     lines.push(
@@ -7249,6 +7286,130 @@ async function copyPerformanceReport(): Promise<void> {
   } catch (error) {
     showToast(`复制失败：${String(error)}`, "error");
   }
+}
+
+interface PerfComparison {
+  scoreDelta: number;
+  memoryDelta: number;
+  diskFreeDelta: number;
+  startupDelta: number;
+  resolved: PerfSystemInfo["issues"];
+  added: PerfSystemInfo["issues"];
+}
+
+function comparePerfSystem(previous: PerfSystemInfo, current: PerfSystemInfo): PerfComparison {
+  const keyOf = (issue: PerfSystemInfo["issues"][number]) => `${issue.id}|${issue.title}`;
+  const meaningful = (issue: PerfSystemInfo["issues"][number]) =>
+    issue.severity !== "ok" || issue.points > 0;
+  const previousIssues = previous.issues.filter(meaningful);
+  const currentIssues = current.issues.filter(meaningful);
+  return {
+    scoreDelta: current.score - previous.score,
+    memoryDelta: current.memory.usedBytes - previous.memory.usedBytes,
+    diskFreeDelta: current.disk.freeBytes - previous.disk.freeBytes,
+    startupDelta: current.startupEnabled - previous.startupEnabled,
+    resolved: previousIssues.filter(
+      (old) => !currentIssues.some((item) => keyOf(item) === keyOf(old)),
+    ),
+    added: currentIssues.filter(
+      (item) => !previousIssues.some((old) => keyOf(old) === keyOf(item)),
+    ),
+  };
+}
+
+function performanceCompareCard(): string {
+  const previous = state.perfPrevious;
+  const current = state.perfSystem;
+  if (!previous || !current || !state.perfPreviousAt) return "";
+  const compare = comparePerfSystem(previous, current);
+  const scoreTone =
+    compare.scoreDelta > 0 ? "is-good" : compare.scoreDelta < 0 ? "is-bad" : "is-muted";
+  const scoreTitle =
+    compare.scoreDelta > 0
+      ? `本次复检提升 ${compare.scoreDelta} 分`
+      : compare.scoreDelta < 0
+        ? `本次复检下降 ${Math.abs(compare.scoreDelta)} 分`
+        : "评分与上次体检持平";
+  const item = (label: string, value: string, detail: string, tone: string) => `<div class="perf-compare-item ${tone}">
+      <span>${label}</span>
+      <strong>${value}</strong>
+      <small>${detail}</small>
+    </div>`;
+  const startupDetail =
+    compare.startupDelta === 0
+      ? "无变化"
+      : compare.startupDelta < 0
+        ? `已关闭 ${Math.abs(compare.startupDelta)} 项`
+        : `增加 ${compare.startupDelta} 项`;
+  const memoryDetail =
+    compare.memoryDelta === 0
+      ? "无变化"
+      : compare.memoryDelta < 0
+        ? `减少 ${formatBytes(-compare.memoryDelta)}`
+        : `增加 ${formatBytes(compare.memoryDelta)}`;
+  const diskDetail =
+    compare.diskFreeDelta === 0
+      ? "无变化"
+      : compare.diskFreeDelta > 0
+        ? `可用空间增加 ${formatBytes(compare.diskFreeDelta)}`
+        : `可用空间减少 ${formatBytes(-compare.diskFreeDelta)}`;
+  const issueBits: string[] = [];
+  if (compare.resolved.length > 0) {
+    const names = compare.resolved.slice(0, 3).map((issue) => issue.title);
+    issueBits.push(`<div class="perf-compare-issues is-good">${icon(
+      "check",
+    )}<span>已解决 ${compare.resolved.length} 项：${escapeHtml(names.join("、"))}${
+      compare.resolved.length > names.length ? " 等" : ""
+    }</span></div>`);
+  }
+  if (compare.added.length > 0) {
+    const names = compare.added.slice(0, 3).map((issue) => issue.title);
+    issueBits.push(`<div class="perf-compare-issues is-warn">${icon("info")}<span>新增 ${
+      compare.added.length
+    } 项：${escapeHtml(names.join("、"))}${
+      compare.added.length > names.length ? " 等" : ""
+    }</span></div>`);
+  }
+  return `<div class="perf-card perf-compare-card">
+    <div class="perf-card-head">
+      <div class="perf-card-title">${icon("refresh")}<div><strong>本次复检对比</strong><p>与 ${escapeHtml(
+        formatDateTime(state.perfPreviousAt),
+      )} 的体检结果对比；内存、CPU 等实时指标会随系统负载正常波动。</p></div></div>
+      <button class="ghost-btn" data-settings-action="perf-compare-dismiss" data-focus-key="perf-compare-dismiss">清除对比</button>
+    </div>
+    <div class="perf-compare-summary ${scoreTone}">${icon(
+      compare.scoreDelta >= 0 ? "zap" : "info",
+    )}<span>${scoreTitle}</span><small>${previous.score} 分 → ${current.score} 分</small></div>
+    <div class="perf-compare-grid">
+      ${item(
+        "健康评分",
+        `${previous.score} → ${current.score}`,
+        compare.scoreDelta === 0
+          ? "与上次持平"
+          : `${compare.scoreDelta > 0 ? "+" : ""}${compare.scoreDelta} 分`,
+        scoreTone,
+      )}
+      ${item(
+        "内存占用",
+        `${formatBytes(previous.memory.usedBytes)} → ${formatBytes(current.memory.usedBytes)}`,
+        memoryDetail,
+        compare.memoryDelta < 0 ? "is-good" : compare.memoryDelta > 0 ? "is-warn" : "is-muted",
+      )}
+      ${item(
+        "系统盘可用",
+        `${formatBytes(previous.disk.freeBytes)} → ${formatBytes(current.disk.freeBytes)}`,
+        diskDetail,
+        compare.diskFreeDelta > 0 ? "is-good" : compare.diskFreeDelta < 0 ? "is-warn" : "is-muted",
+      )}
+      ${item(
+        "启用启动项",
+        `${previous.startupEnabled} → ${current.startupEnabled} 项`,
+        startupDetail,
+        compare.startupDelta < 0 ? "is-good" : compare.startupDelta > 0 ? "is-warn" : "is-muted",
+      )}
+    </div>
+    ${issueBits.length > 0 ? `<div class="perf-compare-issues-list">${issueBits.join("")}</div>` : ""}
+  </div>`;
 }
 
 function performanceScoreCard(): string {
@@ -8526,6 +8687,7 @@ function performanceDashboard(): string {
     </div>
     ${performanceMetrics()}
     ${performanceScoreCard()}
+    ${performanceCompareCard()}
     ${performanceChecksCard()}
     ${performanceDiskCard()}
     ${performanceHogsCard()}
@@ -8587,7 +8749,7 @@ function performancePrivilegeBadge(): string {
   }</span>`;
 }
 
-async function loadPerformanceStatus(): Promise<void> {
+async function loadPerformanceStatus(compare = false): Promise<void> {
   if (state.perfStatusLoading || !moduleReady("performance")) return;
   state.perfStatusLoading = true;
   state.perfStatusError = null;
@@ -8611,6 +8773,8 @@ async function loadPerformanceStatus(): Promise<void> {
       state.perfSystem = null;
       state.perfSystemError = null;
       state.perfSystemAt = null;
+      state.perfPrevious = null;
+      state.perfPreviousAt = null;
       state.perfTempScan = null;
       state.perfLastClean = null;
       state.perfTempSelected = new Set<string>();
@@ -8625,19 +8789,26 @@ async function loadPerformanceStatus(): Promise<void> {
     state.perfStatusLoading = false;
     refreshActive();
     if (state.perfStatus?.installed) {
-      void loadPerformanceSystem();
+      void loadPerformanceSystem(compare);
       void loadPerformanceOptimize();
     }
   }
 }
 
-async function loadPerformanceSystem(): Promise<void> {
+async function loadPerformanceSystem(compare = false): Promise<void> {
   if (!moduleReady("performance") || state.perfSystemLoading) return;
   state.perfSystemLoading = true;
   state.perfSystemError = null;
   refreshActive();
   try {
-    state.perfSystem = await api.performanceSystemInfo();
+    const previous = compare ? state.perfSystem : null;
+    const previousAt = compare ? state.perfSystemAt : null;
+    const next = await api.performanceSystemInfo();
+    if (previous) {
+      state.perfPrevious = previous;
+      state.perfPreviousAt = previousAt;
+    }
+    state.perfSystem = next;
     state.perfSystemAt = Date.now();
   } catch (error) {
     state.perfSystemError = String(error);
@@ -8687,6 +8858,8 @@ async function uninstallPerformance(): Promise<void> {
     state.perfStatus = await api.performanceModuleUninstall();
     state.perfSystem = null;
     state.perfSystemAt = null;
+    state.perfPrevious = null;
+    state.perfPreviousAt = null;
     state.perfTempScan = null;
     state.perfTempSelected = new Set<string>();
     state.perfLastClean = null;
@@ -8836,7 +9009,7 @@ async function runPerformanceClean(mode: "safe" | "selected"): Promise<void> {
     showToast(`清理失败：${String(error)}`, "error");
   } finally {
     state.perfTempBusy = false;
-    if (state.perfStatus?.installed) void loadPerformanceSystem();
+    if (state.perfStatus?.installed) void loadPerformanceSystem(true);
     refreshActive();
   }
 }
@@ -15328,7 +15501,12 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       state.perfPendingClean = null;
       state.perfOptimizePending = null;
       clearOptimizeConfirm();
-      void loadPerformanceStatus();
+      void loadPerformanceStatus(true);
+      return;
+    case "perf-compare-dismiss":
+      state.perfPrevious = null;
+      state.perfPreviousAt = null;
+      refreshActive();
       return;
     case "perf-uninstall":
       requestPerformanceUninstall();
