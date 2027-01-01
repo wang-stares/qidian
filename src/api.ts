@@ -14,6 +14,7 @@ import type {
   CustomTheme,
   DiagReport,
   DiskUsageScan,
+  DnsBenchmarkReport,
   DnsStatus,
   HotkeyPauseState,
   HotkeyStatus,
@@ -663,6 +664,12 @@ const mockBridge = {
     return mockNetworkDiag();
   },
 
+  async optimizeDnsBenchmark(): Promise<DnsBenchmarkReport> {
+    await sleep(950);
+    const { mockDnsBenchmark } = await mockModule();
+    return mockDnsBenchmark();
+  },
+
   async elevatedStatus(): Promise<boolean> {
     // 浏览器预览环境模拟管理员权限。
     await sleep(40);
@@ -1180,6 +1187,10 @@ const tauriBridge = {
 
   optimizeNetworkDiag(): Promise<DiagReport> {
     return tauriInvoke<DiagReport>("optimize_network_diag");
+  },
+
+  optimizeDnsBenchmark(): Promise<DnsBenchmarkReport> {
+    return tauriInvoke<DnsBenchmarkReport>("optimize_dns_benchmark");
   },
 
   elevatedStatus(): Promise<boolean> {

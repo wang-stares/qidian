@@ -1340,6 +1340,23 @@ async fn optimize_network_diag(
     .map_err(|_| "网络诊断失败".to_string())?
 }
 
+/// 公共 DNS 解析测速：并发向四家公共 DNS 查询常见域名并计时，只读不改配置。
+#[tauri::command]
+async fn optimize_dns_benchmark(
+    state: State<'_, AppState>,
+) -> Result<network::DnsBenchmarkReport, String> {
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if crate::modules::is_installed(&base, "optimize") {
+            network::benchmark()
+        } else {
+            Err("系统优化模块尚未安装".to_string())
+        }
+    })
+    .await
+    .map_err(|_| "DNS 解析测速失败".to_string())?
+}
+
 #[tauri::command]
 fn autostart_status(state: State<'_, AppState>) -> Result<bool, String> {
     require_module(&state, "boot")?;
@@ -2589,6 +2606,7 @@ pub fn run() {
             optimize_dns_set,
             optimize_dns_restore,
             optimize_network_diag,
+            optimize_dns_benchmark,
             elevated_status,
             autostart_status,
             set_autostart,

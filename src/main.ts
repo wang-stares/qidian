@@ -66,6 +66,7 @@ import type {
   Density,
   DiagReport,
   DiskUsageScan,
+  DnsBenchmarkReport,
   DnsStatus,
   HotkeyPauseState,
   HotkeyStatus,
@@ -348,6 +349,9 @@ interface UiState {
   optDnsPreset: DnsPresetId;
   optDiag: DiagReport | null;
   optDiagBusy: boolean;
+  optDnsBench: DnsBenchmarkReport | null;
+  optDnsBenchBusy: boolean;
+  optDnsBenchError: string | null;
   perfOptimize: OptimizeItem[];
   perfOptimizeLoading: boolean;
   perfOptimizeError: string | null;
@@ -640,6 +644,9 @@ const state: UiState = {
   optDnsPreset: "ali",
   optDiag: null,
   optDiagBusy: false,
+  optDnsBench: null,
+  optDnsBenchBusy: false,
+  optDnsBenchError: null,
   perfOptimize: [],
   perfOptimizeLoading: false,
   perfOptimizeError: null,
@@ -5856,7 +5863,7 @@ function overviewOptimizeCard(): string {
     `<div class="overview-feature-list">
       <span>${icon("shield")}51 项可撤销系统策略</span>
       <span>${icon("trash")}36 处垃圾清理与复扫</span>
-      <span>${icon("globe")}公共 DNS 切换与网络诊断</span>
+      <span>${icon("globe")}公共 DNS 测速、切换校验与网络诊断</span>
       <span>${icon("power")}电源计划与深层内存清理</span>
     </div>
     <div class="overview-card-foot">
@@ -8264,9 +8271,11 @@ function networkDiagHtml(): string {
         <span class="perf-diag-value">${
           probe.target === "resolve"
             ? probe.ok
-              ? "解析成功"
+              ? probe.ms !== null && probe.ms !== undefined
+                ? `解析成功 · ${probe.ms} ms`
+                : "解析成功"
               : "解析失败"
-            : probe.ok && probe.ms !== null
+            : probe.ok && probe.ms !== null && probe.ms !== undefined
               ? `${probe.ms} ms`
               : "超时/失败"
         }</span>
@@ -8276,10 +8285,63 @@ function networkDiagHtml(): string {
   </div>`;
 }
 
+function networkBenchHtml(): string {
+  const report = state.optDnsBench;
+  if (!report) {
+    return state.optDnsBenchError
+      ? `<div class="perf-diag is-warn"><div class="perf-diag-head">${icon("info")}<span>${escapeHtml(
+          state.optDnsBenchError,
+        )}</span></div></div>`
+      : "";
+  }
+  const entries = [...report.entries].sort((a, b) => {
+    const okDiff = Number(b.ok) - Number(a.ok);
+    if (okDiff !== 0) return okDiff;
+    const aMs = a.ms ?? Number.POSITIVE_INFINITY;
+    const bMs = b.ms ?? Number.POSITIVE_INFINITY;
+    return aMs - bMs;
+  });
+  const fastest = entries.find((entry) => entry.ok && entry.ms !== null && entry.ms !== undefined) ?? null;
+  const hasAny = entries.some((entry) => entry.ms !== null && entry.ms !== undefined);
+  return `<div class="perf-diag is-${fastest ? "ok" : "warn"}">
+    <div class="perf-diag-head">${icon(fastest ? "check" : "info")}<span>${
+      fastest
+        ? `公共 DNS 测速：${escapeHtml(fastest.name)} 最快（${fastest.ms} ms）`
+        : hasAny
+          ? "公共 DNS 测速：部分节点超时"
+          : "公共 DNS 测速：全部节点无响应"
+    }</span>${
+      fastest && state.optDnsPreset !== fastest.id
+        ? `<button class="ghost-btn is-accent perf-bench-use" data-settings-action="perf-dns-preset" data-value="${escapeHtml(
+            fastest.id,
+          )}"${state.optDnsBusy ? " disabled" : ""}>选用${escapeHtml(fastest.name)}</button>`
+        : ""
+    }</div>
+    <div class="perf-diag-list">${entries
+      .map((entry) => {
+        const available = entry.ms !== null && entry.ms !== undefined;
+        const value = available
+          ? `${entry.ms} ms${entry.ok ? "" : ` · ${entry.success}/${entry.total} 成功`}`
+          : escapeHtml(entry.error ?? "无响应");
+        return `<div class="perf-diag-row${available ? "" : " is-fail"}">
+        <span class="perf-diag-name">${escapeHtml(entry.name)}${
+          entry.id === fastest?.id ? '<span class="perf-bench-best">最快</span>' : ""
+        }</span>
+        <span class="perf-diag-value">${value}</span>
+      </div>`;
+      })
+      .join("")}</div>
+    <div class="perf-bench-meta">直接向公共 DNS 查询 ${entries[0]?.total ?? 3} 个常见域名的平均耗时，越小越快，仅作当前网络下的参考。</div>
+  </div>`;
+}
+
 function performanceNetworkCard(): string {
   const dns = state.optDns;
   const backup = dns?.backup ?? null;
-  const activePreset = backup?.preset ?? null;
+  const activePreset = dns?.activePreset ?? null;
+  const hasBackup = backup !== null;
+  const lastActionAuto = backup?.preset === "auto";
+  const autoAlreadyApplied = lastActionAuto || (!hasBackup && activePreset === null);
   const busy = state.optDnsBusy || state.perfDnsBusy;
   const addr =
     dns && dns.interfaces.length > 0
@@ -8292,26 +8354,30 @@ function performanceNetworkCard(): string {
       : "";
   const applyLabel =
     state.optDnsPreset === "auto"
-      ? activePreset !== null
-        ? "恢复自动获取"
-        : "当前已是自动获取"
+      ? autoAlreadyApplied
+        ? "当前已是自动获取"
+        : "恢复自动获取"
       : `应用${dnsPresetName(state.optDnsPreset)}`;
   return `<div class="perf-card">
     <div class="perf-card-head">
-      <div class="perf-card-title">${icon("globe")}<div><strong>网络优化</strong><p>网页打不开或解析异常时先点「网络诊断」；需要稳定 DNS 时选定档位一键切换，随时可还原。切换需要管理员权限。</p></div></div>
+      <div class="perf-card-title">${icon("globe")}<div><strong>网络优化</strong><p>网页打不开或解析异常时先点「网络诊断」；需要稳定 DNS 时先测速再选定档位一键切换，切换后立即回读校验，随时可还原。切换需要管理员权限。</p></div></div>
       <button class="ghost-btn" data-settings-action="perf-dns" data-focus-key="perf-dns"${
         state.perfDnsBusy ? " disabled" : ""
       }>${state.perfDnsBusy ? "刷新中…" : "刷新 DNS 缓存"}</button>
     </div>
     <div class="perf-dns">
       <div class="perf-dns-head">
-        <span>当前 DNS${activePreset ? `：${dnsPresetName(activePreset)}（已切换，可还原）` : ""}</span>
+        <span>当前 DNS${activePreset ? `：${dnsPresetName(activePreset)}（实际生效）` : ""}${
+          hasBackup ? " · 已备份原配置" : ""
+        }</span>
         ${
-          activePreset
+          hasBackup
             ? `<button class="ghost-btn is-accent" data-settings-action="perf-dns-restore" data-focus-key="perf-dns-restore"${
                 busy ? " disabled" : ""
               }>${state.optDnsBusy ? "还原中…" : "还原 DNS"}</button>`
-            : `<span class="perf-dns-default">${state.optDnsLoading ? "读取中…" : "DHCP 自动获取"}</span>`
+            : `<span class="perf-dns-default">${
+                state.optDnsLoading ? "读取中…" : activePreset ? "可随时恢复自动获取" : "DHCP 自动获取"
+              }</span>`
         }
       </div>
       <div class="perf-dns-addr">${
@@ -8334,15 +8400,19 @@ function performanceNetworkCard(): string {
       }).join("")}</div>
       <div class="perf-dns-actions">
         <button class="primary-btn" data-settings-action="perf-dns-apply" data-focus-key="perf-dns-apply"${
-          busy || (state.optDnsPreset === "auto" && activePreset === null) ? " disabled" : ""
+          busy || (state.optDnsPreset === "auto" && autoAlreadyApplied) ? " disabled" : ""
         }>${state.optDnsBusy ? "切换中…" : applyLabel}</button>
         <button class="ghost-btn" data-settings-action="perf-dns-diag" data-focus-key="perf-dns-diag"${
           state.optDiagBusy ? " disabled" : ""
         }>${state.optDiagBusy ? "诊断中…" : "网络诊断"}</button>
+        <button class="ghost-btn" data-settings-action="perf-dns-bench" data-focus-key="perf-dns-bench"${
+          state.optDnsBenchBusy ? " disabled" : ""
+        }>${state.optDnsBenchBusy ? "测速中…" : "DNS 解析测速"}</button>
       </div>
+      ${networkBenchHtml()}
       ${state.optDiag ? networkDiagHtml() : ""}
     </div>
-    <div class="perf-note">${icon("info")}<span>切换前会备份当前配置，原配置随时可还原；诊断只发探测包、不改设置。切换或诊断后建议点「刷新 DNS 缓存」让新地址立即生效。</span></div>
+    <div class="perf-note">${icon("info")}<span>切换前会备份当前配置，切换后立即回读校验接口 DNS 是否生效，原配置随时可还原；诊断与测速只发网络探测、不改设置。切换后建议点「刷新 DNS 缓存」让新地址立即生效。</span></div>
   </div>`;
 }
 
@@ -9239,6 +9309,7 @@ async function applyOptimizeDns(): Promise<void> {
     }
     showToast(outcome.message, outcome.cancelled ? "info" : "success");
   } catch (error) {
+    state.optDns = await api.optimizeDnsStatus().catch(() => state.optDns);
     showToast(`切换 DNS 失败：${String(error)}`, "error");
   } finally {
     state.optDnsBusy = false;
@@ -9275,6 +9346,22 @@ async function runNetworkDiagnose(): Promise<void> {
     showToast(`网络诊断失败：${String(error)}`, "error");
   } finally {
     state.optDiagBusy = false;
+    refreshActive();
+  }
+}
+
+async function runDnsBenchmark(): Promise<void> {
+  if (state.optDnsBenchBusy) return;
+  state.optDnsBenchBusy = true;
+  state.optDnsBench = null;
+  state.optDnsBenchError = null;
+  refreshActive();
+  try {
+    state.optDnsBench = await api.optimizeDnsBenchmark();
+  } catch (error) {
+    state.optDnsBenchError = `DNS 解析测速失败：${String(error)}`;
+  } finally {
+    state.optDnsBenchBusy = false;
     refreshActive();
   }
 }
@@ -15187,6 +15274,8 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       state.optDns = null;
       state.optDnsError = null;
       state.optDiag = null;
+      state.optDnsBench = null;
+      state.optDnsBenchError = null;
       state.optPresets = null;
       clearOptimizeConfirm();
       void loadPerformanceOptimize();
@@ -15267,6 +15356,9 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       return;
     case "perf-dns-diag":
       void runNetworkDiagnose();
+      return;
+    case "perf-dns-bench":
+      void runDnsBenchmark();
       return;
     case "perf-opt-category": {
       const category = actionEl.dataset.value;

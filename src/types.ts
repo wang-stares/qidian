@@ -1039,6 +1039,8 @@ export interface DnsBackup {
 export interface DnsStatus {
   interfaces: DnsInterfaceInfo[];
   backup?: DnsBackup | null;
+  /** 当前所有接口实际配置与某个公共预设一致时的预设 id。 */
+  activePreset?: string | null;
 }
 
 export interface DiagProbe {
@@ -1050,4 +1052,22 @@ export interface DiagProbe {
 
 export interface DiagReport {
   probes: DiagProbe[];
+}
+
+export interface DnsBenchmarkEntry {
+  id: string;
+  name: string;
+  primary: string;
+  secondary: string;
+  /** 全部测试域名均解析成功时为 true。 */
+  ok: boolean;
+  /** 成功查询的平均耗时毫秒数；全部失败时为空。 */
+  ms?: number | null;
+  success: number;
+  total: number;
+  error?: string | null;
+}
+
+export interface DnsBenchmarkReport {
+  entries: DnsBenchmarkEntry[];
 }

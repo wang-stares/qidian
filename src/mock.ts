@@ -47,6 +47,7 @@ import type {
   CleanupUninstallRecord,
   DiagReport,
   DiskUsageScan,
+  DnsBenchmarkReport,
   DnsStatus,
   TerminateReport,
   UninstallReport,
@@ -1124,9 +1125,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "optimize",
     name: "系统优化",
-    version: "2.3.1",
-    description: "集中所有主动优化动作：可撤销的一键优化与效果审计、智能推荐、优化前后快照；36 处垃圾清理与清理后复扫、电源计划（含卓越性能）、公共 DNS 切换与网络诊断、深层内存清理；创建还原点失败时不再乱码，并可一键开启系统保护重试。",
-    features: ["一键优化", "实际效果审计", "智能推荐集合", "优化前后快照", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "清理后复扫", "失败原因说明", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理", "还原点修复"],
+    version: "2.4.0",
+    description: "集中所有主动优化动作：可撤销的一键优化与效果审计、智能推荐、优化前后快照；36 处垃圾清理与清理后复扫、电源计划（含卓越性能）、公共 DNS 解析测速与切换回读校验、网络诊断、深层内存清理；创建还原点失败时不再乱码，并可一键开启系统保护重试。",
+    features: ["一键优化", "实际效果审计", "智能推荐集合", "优化前后快照", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "清理后复扫", "失败原因说明", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理", "还原点修复", "DNS 切换校验", "DNS 解析测速"],
     sizeBytes: 1460,
     dependencies: ["performance"],
     permissions: ["修改注册表", "需要管理员权限", "重启资源管理器", "切换电源计划", "修改网络 DNS"],
@@ -1980,6 +1981,7 @@ export function mockDnsStatus(): DnsStatus {
     return {
       interfaces: MOCK_DNS_ORIGINALS.map((entry) => ({ ...entry, servers: [...entry.servers] })),
       backup: null,
+      activePreset: null,
     };
   }
   const def = MOCK_DNS_PRESETS[preset];
@@ -1991,6 +1993,7 @@ export function mockDnsStatus(): DnsStatus {
       at: Date.now(),
       interfaces: MOCK_DNS_ORIGINALS.map((entry) => ({ ...entry, servers: [...entry.servers] })),
     },
+    activePreset: preset,
   };
 }
 
@@ -2028,7 +2031,7 @@ export function mockDnsSet(preset: string): OptimizeOutcome {
   return {
     changed: [],
     skipped: [],
-    message: `已将网络适配器的 DNS 切换到${def.name}（${def.primary} / ${def.secondary}），原配置已备份，随时可还原`,
+    message: `已将网络适配器的 DNS 切换到${def.name}（${def.primary} / ${def.secondary}），回读校验通过，原配置已备份，随时可还原`,
     elevated: true,
     cancelled: false,
   };
@@ -2073,9 +2076,34 @@ export function mockNetworkDiag(): DiagReport {
       ping("223.5.5.5", "阿里 DNS", 26),
       ping("119.29.29.29", "腾讯 DNS", 32),
       ping("8.8.8.8", "Google DNS", 128),
-      { target: "resolve", label: "域名解析 www.baidu.com", ok: true, ms: null },
+      {
+        target: "resolve",
+        label: "域名解析 www.baidu.com",
+        ok: true,
+        ms: 12 + Math.floor(Math.random() * 18),
+      },
     ],
   };
+}
+
+export function mockDnsBenchmark(): DnsBenchmarkReport {
+  if (!mockOptReady()) throw new Error("系统优化模块尚未安装");
+  const bases: Record<string, number> = { ali: 24, tencent: 31, google: 132, cloudflare: 158 };
+  const entries = Object.entries(MOCK_DNS_PRESETS).map(([id, def]) => {
+    const ms = bases[id] + Math.floor(Math.random() * 12);
+    return {
+      id,
+      name: def.name,
+      primary: def.primary,
+      secondary: def.secondary,
+      ok: true,
+      ms,
+      success: 3,
+      total: 3,
+      error: null,
+    };
+  });
+  return { entries };
 }
 
 /* ── 一键优化（预览数据） ─────────────────────────────── */
