@@ -1,11 +1,11 @@
 {
-  "version": "4.12.0",
-  "notes": "### 休眠管理可验证（系统优化插件 2.6.0）\n\n- **查看休眠占用与系统盘可用空间**：新增「休眠与快速启动」卡片，展示当前休眠开关、`hiberfil.sys` 实际占用与系统盘可用空间；磁盘空间分析里的提示现在可直接在此操作。\n- **关闭休眠释放空间**：关闭休眠时二次确认，调用 Windows 自带 `powercfg /hibernate off` 删除 `hiberfil.sys`，成功后返回实际释放空间并提示快速启动与混合睡眠也会一并关闭；可随时重新开启休眠。\n- **修改后回读校验**：修改休眠设置后重新读取注册表开关与 `hiberfil.sys` 状态核对是否生效，并等待文件释放完成；状态不一致时直接报错，不会只凭命令返回成功就提示完成。需要管理员权限，普通权限会给出明确提示。\n- **插件版本**：系统优化插件升级到 2.6.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
-  "pub_date": "2027-01-02T04:23:11Z",
+  "version": "4.13.0",
+  "notes": "### 清理效果可核对（系统优化插件 2.7.0）\n\n- **清理前后磁盘可用空间核对**：临时文件清理（安全清理 / 清理选中）在开始前与结束后分别读取系统盘实际可用空间，结果区新增「系统盘可用空间 A → B（实际增加 / 减少 X）」核对行，不再只看删除文件的总字节数。\n- **差异说明更透明**：明确提示实际可用空间可能受其它程序写入、系统缓存与待重启删除影响，与「立即释放」统计存在正常差异；存在差异时不隐藏，直接展示真实读数。\n- **结果提示同步**：清理完成的 Toast 同时附带系统盘可用空间前后变化，清理报告与「体检复检对比」可以互相印证。\n- **插件版本**：系统优化插件升级到 2.7.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
+  "pub_date": "2027-01-02T05:15:30Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v4.12.0/QiDian-Setup-4.12.0-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdS9kMmRKUVdBb1JDUVdOU3pvM1c4M2pRVW55eVlMbE1oYThoUlhEN0ZQRzE0Zi9jU2Z1bUJFZ0pkMEhDM0FtZUVJeVZGMWFZeXZDQXlXYmczZFQ1R2d3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODYzNzkxCWZpbGU6UWlEaWFuLVNldHVwLTQuMTIuMC14NjQuZXhlCXZlcnNpb246NC4xMi4wClA5Z3hTYVRJVUM5UDFwWTNwZjJQUFdiQ2tZdFpRcStkWTl4ZThzMEZjRlIzcDF4Ni9ybVBKOU5RNVJWVXJia3ZhSHRrTVJ6YWlBZFlsaVpsL0RadkJBPT0K"
+      "url": "https://github.com/wang-stares/qidian/releases/download/v4.13.0/QiDian-Setup-4.13.0-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTFPRTIxUktTQjlzSHpnaG9SVG9wME04T1NlNUJpck55TjZjSWRuQ1pqMGM3bWRqbUhBSlNvR1RsZW52S01RUXl0VUZnMms4NHBPTTcrQ0dHVitCUWdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODY2OTMwCWZpbGU6UWlEaWFuLVNldHVwLTQuMTMuMC14NjQuZXhlCXZlcnNpb246NC4xMy4wCkEwbFJlQ2xaSDZhMUdHTzN0ZWFRUmxWSnhpQXZyRXNtMzJEc09TRVZRSW9pdTZzNTVwMllwcHJBelBEUmRpay83aTdpc1Q2TDBqdVplbFR6NHhLM0J3PT0K"
     }
   }
 }
