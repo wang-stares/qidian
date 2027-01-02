@@ -1,11 +1,11 @@
 {
-  "version": "4.15.0",
-  "notes": "### 更新下载跨重试与重启续传\n\n- **分片落盘续传**：下载断流或失败时把已下载分片保存到本地更新缓存（`update-cache/update-partial.bin`），后续自动重试、手动重试或重启启点后的再次下载都会通过 Range 从断点继续，不再每次从 0 开始；分片按目标版本校验，版本变化自动丢弃旧分片。\n- **成功后及时清理**：更新包通过签名校验、用户取消暂存或清空暂存更新时都会删除本地分片；校验失败会清掉坏分片再重试剩余源。\n- **与竞速逻辑兼容**：落盘分片只在剩余候选源之间续传竞速，服务端不支持 Range 时退回完整下载；进度仍显示已下载 / 总量、速度、剩余时间与来源。",
-  "pub_date": "2027-01-02T06:59:10Z",
+  "version": "4.16.0",
+  "notes": "### 内存释放记录可核对（内存管理插件 3.1.0）\n\n- **自动释放也记录可用内存前后变化**：工作集释放报告新增释放前后系统实际可用内存字段，手动释放、定时释放、空闲释放、窗口隐藏释放与自动降档释放都会记录，不再只在手动释放的提示里临时展示。\n- **报告与调节记录本地持久化**：上次释放报告与最近 8 条调节记录写入本地内存统计文件，重启启点后仍可查看上次释放详情与可用内存核对结果；旧统计文件缺少新字段时兼容读取。\n- **页面展示同步**：释放报告卡片直接展示后端记录的前后可用内存并标注「已保存」，调节记录标注已保存到本机；复制诊断等读取内存统计时继续沿用原格式。\n- **插件版本**：内存管理插件升级到 3.1.0，旧版本用户可在 设置 › 插件 看到「可更新」。",
+  "pub_date": "2027-01-02T07:57:40Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/wang-stares/qidian/releases/download/v4.15.0/QiDian-Setup-4.15.0-x64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTh4Ly9TdEo4L3orNTM4ejMydWtTSmoycTdLcy9pQUVqRXlGWFZPUGVCM1FZZStkaWVRRkplajNRNG5IMkpZT1luWWJiZ3lyQ1F1ZlpSNmdqWTR1NHdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODczMTUwCWZpbGU6UWlEaWFuLVNldHVwLTQuMTUuMC14NjQuZXhlCXZlcnNpb246NC4xNS4wCkRLSzNMdjZpMzBSVVZlVXFZemJ2SXNWOVVmMHlnbEpXM1JNTmJhcU9LNWdOdWV1bno2TnJtRFRKc2x0dWo4d1N5WnBpdUZHNlJleVJTdFdLMGg5bUR3PT0K"
+      "url": "https://github.com/wang-stares/qidian/releases/download/v4.16.0/QiDian-Setup-4.16.0-x64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWENCVGI5ekpjdTFRcTFCWXhtWHZmV0I4ckhUNTJ2WW5MRWtmbmZvaEJSaDIyMzRDanJWQ3dBWWlMbkxKWGYyck8vd1pFZ3RjRUovTlNHUisxTGZPcTVyQVl4azUvMkFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODc2NjYwCWZpbGU6UWlEaWFuLVNldHVwLTQuMTYuMC14NjQuZXhlCXZlcnNpb246NC4xNi4wCis1UjRKMkQxaS9UdElTVHhaYUFEbEtDbVdHNjlDdmNDMzBHV05UZUwrRFhtL2MvZTY0dThtS0EzYUZNa0JKWVczK0ovUTJFZWVyU2hqSG5pSmVGeERRPT0K"
     }
   }
 }
