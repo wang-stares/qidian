@@ -71,6 +71,7 @@ import type {
   HotkeyPauseState,
   HotkeyStatus,
   HotkeyStatusEntry,
+  HibernateInfo,
   HotkeyWindowApp,
   LaunchResult,
   LockedProcess,
@@ -317,6 +318,11 @@ interface UiState {
   perfPowerBusy: string | null;
   /** 优化插件的当前电源计划，独立于体检数据。 */
   optPower: PerfPowerInfo | null;
+  optHibernate: HibernateInfo | null;
+  optHibernateLoading: boolean;
+  optHibernateError: string | null;
+  optHibernateBusy: boolean;
+  optHibernateConfirm: boolean;
   perfDnsBusy: boolean;
   /** 优化项类别筛选：all/privacy/performance/services/updates。 */
   perfOptCategory: OptimizeCategory;
@@ -630,6 +636,11 @@ const state: UiState = {
   diskUsageError: null,
   perfPowerBusy: null,
   optPower: null,
+  optHibernate: null,
+  optHibernateLoading: false,
+  optHibernateError: null,
+  optHibernateBusy: false,
+  optHibernateConfirm: false,
   perfDnsBusy: false,
   perfOptCategory: "all",
   perfOptRisk: "all",
@@ -1950,6 +1961,7 @@ function setWorkspace(id: WorkspaceTab): void {
   if (id === "optimize") {
     void loadPerformanceOptimize();
     void loadOptimizePower();
+    void loadOptimizeHibernate();
     void loadOptimizeNetwork();
   }
   if (id === "memory") void loadMemoryStatus();
@@ -3624,6 +3636,7 @@ function refreshCurrentWorkspaceFromCommand(): void {
   if (workspace === "optimize") {
     void loadPerformanceOptimize();
     void loadOptimizePower();
+    void loadOptimizeHibernate();
     void loadOptimizeNetwork();
     return;
   }
@@ -4513,6 +4526,7 @@ async function installModule(id: ModuleId): Promise<void> {
     if (id === "optimize") {
       void loadPerformanceOptimize();
       void loadOptimizePower();
+      void loadOptimizeHibernate();
       void loadOptimizeNetwork();
     }
     if (id === "memory") void loadMemoryStatus();
@@ -4625,6 +4639,7 @@ function reloadModuleRuntime(id: ModuleId): void {
   if (id === "optimize") {
     void loadPerformanceOptimize();
     void loadOptimizePower();
+    void loadOptimizeHibernate();
     void loadOptimizeNetwork();
   }
   if (id === "memory") void loadMemoryStatus();
@@ -8405,7 +8420,7 @@ function performanceUsageCard(): string {
                        .join("")}</div>`
                   : ""
               }
-              <div class="perf-note">${icon("info")}<span>统计顶层目录、根目录文件与各目录中最大的文件，只读不会改动任何文件；点击文件夹图标可定位到资源管理器。Windows.old 可在上方临时文件清理中勾选，hiberfil.sys 可通过关闭休眠释放。</span></div>`
+              <div class="perf-note">${icon("info")}<span>统计顶层目录、根目录文件与各目录中最大的文件，只读不会改动任何文件；点击文件夹图标可定位到资源管理器。Windows.old 可在上方临时文件清理中勾选，hiberfil.sys 可在「休眠与快速启动」卡片中关闭休眠释放。</span></div>`
             : perfState("点击“分析”查看系统盘被什么占用了。分析只读，不会删除任何文件。")
     }
   </div>`;
@@ -8459,6 +8474,63 @@ function performancePowerCard(): string {
       </button>`;
     }).join("")}</div>
     <div class="perf-note">${icon("info")}<span>切换使用 Windows 自带的 powercfg，操作后立即生效；可随时切回均衡。卓越性能是系统隐藏方案，首次启用会自动创建；部分设备可能没有高性能计划。</span></div>
+  </div>`;
+}
+
+function performanceHibernateCard(): string {
+  const info = state.optHibernate;
+  const confirm = state.optHibernateConfirm;
+  let body = "";
+  if (state.optHibernateError && !info) {
+    body = perfState(`读取休眠状态失败：${state.optHibernateError}`, true, "perf-hibernate-refresh");
+  } else if (!info) {
+    body = perfState("正在读取休眠状态…", false, "perf-hibernate-refresh");
+  } else {
+    const enabled = info.enabled;
+    const disabled = state.optHibernateBusy || !info.elevated;
+    const actionLabel = state.optHibernateBusy
+      ? enabled
+        ? "关闭中…"
+        : "开启中…"
+      : enabled
+        ? confirm
+          ? "确认关闭休眠"
+          : "关闭休眠并释放空间"
+        : "重新开启休眠";
+    body = `<div class="perf-hibernate-status ${enabled ? "is-on" : "is-off"}">
+      <div class="perf-hibernate-copy">
+        <strong>${enabled ? "休眠已开启" : "休眠已关闭"}</strong>
+        <span>${
+          enabled
+            ? `hiberfil.sys 占用 ${formatBytes(info.hiberfilBytes)} · 系统盘可用 ${formatBytes(
+                info.diskFreeBytes,
+              )}`
+            : `未占用 hiberfil.sys · 系统盘可用 ${formatBytes(info.diskFreeBytes)}`
+        }</span>
+        ${
+          !info.elevated
+            ? "<small>当前不是管理员权限，修改休眠设置需以管理员身份重新打开启点。</small>"
+            : ""
+        }
+      </div>
+      <button class="${
+        enabled && confirm ? "mini-danger is-confirming" : enabled ? "ghost-btn" : "primary-btn"
+      }" data-settings-action="perf-hibernate-toggle" data-focus-key="perf-hibernate-toggle"${
+        disabled ? " disabled" : ""
+      }${
+        !info.elevated ? ' title="需要管理员权限"' : ""
+      }>${actionLabel}</button>
+    </div>`;
+  }
+  return `<div class="perf-card">
+    <div class="perf-card-head">
+      <div class="perf-card-title">${icon("power")}<div><strong>休眠与快速启动</strong><p>休眠会生成 hiberfil.sys 占用系统盘空间；关闭休眠可释放该文件，同时会关闭快速启动与混合睡眠，需要时可重新开启。</p></div></div>
+      <button class="ghost-btn" data-settings-action="perf-hibernate-refresh" data-focus-key="perf-hibernate-refresh"${
+        state.optHibernateLoading ? " disabled" : ""
+      }>${state.optHibernateLoading ? "读取中…" : "刷新"}</button>
+    </div>
+    ${body}
+    <div class="perf-note">${icon("info")}<span>修改使用 Windows 自带 powercfg /hibernate，并回读注册表与 hiberfil.sys 核对是否生效；关闭休眠不会删除个人文件，只释放休眠镜像并关闭快速启动 / 混合睡眠。</span></div>
   </div>`;
 }
 
@@ -8733,6 +8805,7 @@ function optimizeDashboard(): string {
     ${performanceUsageCard()}
     ${optimizeMemoryCard()}
     ${performancePowerCard()}
+    ${performanceHibernateCard()}
     ${performanceNetworkCard()}
     ${optimizeModuleFooter()}
   </div>`;
@@ -9053,6 +9126,67 @@ async function loadOptimizePower(): Promise<void> {
   } catch {
     state.optPower = null;
   } finally {
+    refreshActive();
+  }
+}
+
+let hibernateConfirmTimer: number | null = null;
+
+function clearHibernateConfirm(): void {
+  if (hibernateConfirmTimer !== null) {
+    window.clearTimeout(hibernateConfirmTimer);
+    hibernateConfirmTimer = null;
+  }
+  state.optHibernateConfirm = false;
+}
+
+async function loadOptimizeHibernate(force = false): Promise<void> {
+  if (!moduleReady("optimize") || state.optHibernateLoading) return;
+  if (!force && state.optHibernate !== null) return;
+  state.optHibernateLoading = true;
+  state.optHibernateError = null;
+  refreshActive();
+  try {
+    state.optHibernate = await api.optimizeHibernateStatus();
+  } catch (error) {
+    state.optHibernateError = String(error);
+  } finally {
+    state.optHibernateLoading = false;
+    refreshActive();
+  }
+}
+
+async function requestToggleHibernate(): Promise<void> {
+  const info = state.optHibernate;
+  if (!info || state.optHibernateBusy) return;
+  if (info.enabled && !state.optHibernateConfirm) {
+    state.optHibernateConfirm = true;
+    refreshActive();
+    hibernateConfirmTimer = window.setTimeout(() => {
+      if (state.optHibernateConfirm) {
+        state.optHibernateConfirm = false;
+        hibernateConfirmTimer = null;
+        refreshActive();
+      }
+    }, 5000);
+    return;
+  }
+  clearHibernateConfirm();
+  state.optHibernateBusy = true;
+  state.optHibernateError = null;
+  refreshActive();
+  try {
+    const result = await api.optimizeSetHibernate(!info.enabled);
+    state.optHibernate = result.info;
+    if (result.freedBytes > 0 || !result.info.enabled) {
+      state.diskUsage = null;
+    }
+    showToast(result.message, "success");
+    if (state.perfStatus?.installed) void loadPerformanceSystem();
+  } catch (error) {
+    showToast(`修改休眠设置失败：${String(error)}`, "error");
+  } finally {
+    state.optHibernateBusy = false;
     refreshActive();
   }
 }
@@ -15572,6 +15706,9 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       state.perfPendingClean = null;
       state.perfOptimizePending = null;
       state.optPower = null;
+      state.optHibernate = null;
+      state.optHibernateError = null;
+      state.optHibernateConfirm = false;
       state.optDns = null;
       state.optDnsError = null;
       state.optDiag = null;
@@ -15583,6 +15720,7 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       void loadOptimizePresets();
       void loadOptimizeSessions(true);
       void loadOptimizePower();
+      void loadOptimizeHibernate();
       void loadOptimizeNetwork();
       return;
     case "perf-copy-report":
@@ -15651,6 +15789,12 @@ async function onModalClick(event: MouseEvent): Promise<void> {
       if (guid) void setPerformancePower(guid);
       return;
     }
+    case "perf-hibernate-refresh":
+      void loadOptimizeHibernate(true);
+      return;
+    case "perf-hibernate-toggle":
+      void requestToggleHibernate();
+      return;
     case "perf-dns":
       void flushPerformanceDns();
       return;

@@ -473,6 +473,164 @@ pub fn disk_usage(
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HibernateInfo {
+    pub enabled: bool,
+    pub hiberfil_bytes: u64,
+    pub disk_free_bytes: u64,
+    pub elevated: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HibernateResult {
+    pub info: HibernateInfo,
+    pub freed_bytes: u64,
+    pub message: String,
+}
+
+#[cfg(windows)]
+fn hiberfil_path() -> PathBuf {
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+    PathBuf::from(format!("{}\\hiberfil.sys", drive.trim_end_matches('\\')))
+}
+
+#[cfg(windows)]
+fn hibernate_enabled_registry() -> Option<bool> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Control\Power", KEY_READ)
+        .ok()?;
+    key.get_value::<u32, _>("HibernateEnabled")
+        .ok()
+        .map(|value| value != 0)
+}
+
+#[cfg(windows)]
+fn system_drive_free_bytes() -> u64 {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+    let root = HSTRING::from(format!("{}\\", drive.trim_end_matches('\\')));
+    let mut free = 0u64;
+    let mut total = 0u64;
+    let _ = unsafe { GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut total), None) };
+    free
+}
+
+#[cfg(windows)]
+fn hibernate_info_current() -> HibernateInfo {
+    let hiberfil_bytes = fs::metadata(hiberfil_path())
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    let enabled = hibernate_enabled_registry().unwrap_or(hiberfil_bytes > 0);
+    HibernateInfo {
+        enabled,
+        hiberfil_bytes,
+        disk_free_bytes: system_drive_free_bytes(),
+        elevated: crate::optimize::is_elevated(),
+    }
+}
+
+/// 读取当前休眠状态、hiberfil.sys 占用与系统盘可用空间。
+pub fn hibernate_status(base: &Path) -> Result<HibernateInfo, String> {
+    require_opt_installed(base)?;
+    #[cfg(windows)]
+    {
+        Ok(hibernate_info_current())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("休眠管理目前只支持 Windows".to_string())
+    }
+}
+
+/// 开启或关闭休眠并回读校验；关闭成功时返回 hiberfil.sys 释放的空间。
+pub fn set_hibernate(base: &Path, enabled: bool) -> Result<HibernateResult, String> {
+    require_opt_installed(base)?;
+    #[cfg(windows)]
+    {
+        let before = hibernate_info_current();
+        if before.enabled == enabled {
+            return Ok(HibernateResult {
+                info: before,
+                freed_bytes: 0,
+                message: if enabled {
+                    "休眠已经开启".to_string()
+                } else {
+                    "休眠已经关闭，无需重复操作".to_string()
+                },
+            });
+        }
+        if !before.elevated {
+            return Err(
+                "开启或关闭休眠需要管理员权限，请以管理员身份重新打开启点后重试".to_string(),
+            );
+        }
+        let argument = if enabled { "on" } else { "off" };
+        let (ok, _output) = run_hidden("powercfg", &["/hibernate", argument])?;
+        if !ok {
+            return Err(
+                "修改休眠设置失败（powercfg 返回错误）；请确认系统支持休眠并已以管理员身份运行"
+                    .to_string(),
+            );
+        }
+        let mut after = hibernate_info_current();
+        for _ in 0..12 {
+            if after.enabled == enabled && (enabled || after.hiberfil_bytes == 0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            after = hibernate_info_current();
+        }
+        if after.enabled != enabled {
+            return Err(format!(
+                "休眠设置回读校验不一致：当前仍为{}，请稍后重试或重启系统",
+                if after.enabled { "开启" } else { "关闭" }
+            ));
+        }
+        let freed_bytes = if enabled {
+            0
+        } else {
+            before
+                .hiberfil_bytes
+                .saturating_sub(after.hiberfil_bytes)
+                .max(
+                    before
+                        .disk_free_bytes
+                        .saturating_sub(after.disk_free_bytes),
+                )
+        };
+        let message = if enabled {
+            "已开启休眠（powercfg /hibernate on）；需要时系统会重新创建 hiberfil.sys".to_string()
+        } else if freed_bytes > 0 {
+            format!(
+                "已关闭休眠并删除 hiberfil.sys，释放约 {}；快速启动与混合睡眠也已关闭",
+                human_bytes(freed_bytes)
+            )
+        } else if after.hiberfil_bytes > 0 {
+            format!(
+                "已关闭休眠，但 hiberfil.sys 仍占用 {}，可能被系统占用；重启后再检查",
+                human_bytes(after.hiberfil_bytes)
+            )
+        } else {
+            "已关闭休眠；快速启动与混合睡眠也已关闭".to_string()
+        };
+        Ok(HibernateResult {
+            info: after,
+            freed_bytes,
+            message,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("休眠管理目前只支持 Windows".to_string())
+    }
+}
+
 /// 在资源管理器中定位磁盘分析得到的目录或文件（只读操作）。
 pub fn reveal_disk_path(base: &Path, path: &str) -> Result<(), String> {
     require_opt_installed(base)?;

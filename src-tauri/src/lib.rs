@@ -1233,6 +1233,27 @@ fn performance_disk_reveal(state: State<'_, AppState>, path: String) -> Result<(
 }
 
 #[tauri::command]
+async fn optimize_hibernate_status(
+    state: State<'_, AppState>,
+) -> Result<performance::HibernateInfo, String> {
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || performance::hibernate_status(&base))
+        .await
+        .map_err(|_| "读取休眠状态失败".to_string())?
+}
+
+#[tauri::command]
+async fn optimize_set_hibernate(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<performance::HibernateResult, String> {
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || performance::set_hibernate(&base, enabled))
+        .await
+        .map_err(|_| "修改休眠设置失败".to_string())?
+}
+
+#[tauri::command]
 async fn performance_set_power(
     state: State<'_, AppState>,
     guid: String,
@@ -2599,6 +2620,8 @@ pub fn run() {
             performance_clean_temp,
             performance_disk_usage,
             performance_disk_reveal,
+            optimize_hibernate_status,
+            optimize_set_hibernate,
             performance_set_power,
             performance_flush_dns,
             optimize_list,

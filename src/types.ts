@@ -801,6 +801,21 @@ export interface PerfPowerInfo {
   error?: string | null;
 }
 
+export interface HibernateInfo {
+  enabled: boolean;
+  /** hiberfil.sys 当前占用字节数；不存在时为 0。 */
+  hiberfilBytes: number;
+  /** 系统盘当前可用字节数。 */
+  diskFreeBytes: number;
+  elevated: boolean;
+}
+
+export interface HibernateResult {
+  info: HibernateInfo;
+  freedBytes: number;
+  message: string;
+}
+
 export interface PerfOsInfo {
   caption: string;
   version: string;

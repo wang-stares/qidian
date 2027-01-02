@@ -1,7 +1,7 @@
 {
   "moduleId": "optimize",
   "moduleName": "系统优化",
-  "moduleVersion": "2.5.0",
+  "moduleVersion": "2.6.0",
   "minAppVersion": "0.19.0",
   "features": [
     "one-click-tune",
@@ -37,6 +37,8 @@
     "dns-benchmark",
     "disk-large-files",
     "disk-reveal",
-    "disk-force-rescan"
+    "disk-force-rescan",
+    "hibernate-toggle",
+    "hibernate-verify"
   ]
 }

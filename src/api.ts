@@ -34,6 +34,8 @@ import type {
   PerfCleanResult,
   PerfModuleStatus,
   PerfPowerInfo,
+  HibernateInfo,
+  HibernateResult,
   PerfSystemInfo,
   PerfTempScan,
   ProcessItem,
@@ -658,6 +660,18 @@ const mockBridge = {
     return mockOptimizePowerStatus();
   },
 
+  async optimizeHibernateStatus(): Promise<HibernateInfo> {
+    await sleep(120);
+    const { mockHibernateStatus } = await mockModule();
+    return mockHibernateStatus();
+  },
+
+  async optimizeSetHibernate(enabled: boolean): Promise<HibernateResult> {
+    await sleep(360);
+    const { mockSetHibernate } = await mockModule();
+    return mockSetHibernate(enabled);
+  },
+
   async optimizeDnsStatus(): Promise<DnsStatus> {
     await sleep(220);
     const { mockDnsStatus } = await mockModule();
@@ -1193,6 +1207,14 @@ const tauriBridge = {
 
   optimizePowerStatus(): Promise<PerfPowerInfo> {
     return tauriInvoke<PerfPowerInfo>("optimize_power_status");
+  },
+
+  optimizeHibernateStatus(): Promise<HibernateInfo> {
+    return tauriInvoke<HibernateInfo>("optimize_hibernate_status");
+  },
+
+  optimizeSetHibernate(enabled: boolean): Promise<HibernateResult> {
+    return tauriInvoke<HibernateResult>("optimize_set_hibernate", { enabled });
   },
 
   optimizeDnsStatus(): Promise<DnsStatus> {

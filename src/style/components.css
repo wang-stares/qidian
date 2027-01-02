@@ -4700,6 +4700,49 @@
   line-height: 1.45;
 }
 
+.perf-hibernate-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 11px;
+  padding: 11px 12px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--settings-card-radius);
+  background: var(--surface-2);
+}
+
+.perf-hibernate-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 180px;
+}
+
+.perf-hibernate-copy strong {
+  color: var(--text-1);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.perf-hibernate-copy span {
+  color: var(--text-2);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.perf-hibernate-copy small {
+  color: var(--warning);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.perf-hibernate-status.is-on strong {
+  color: var(--accent);
+}
+
 /* ── 网络优化：DNS 切换与诊断 ──────────────────────────────── */
 .perf-dns {
   margin-top: 2px;
