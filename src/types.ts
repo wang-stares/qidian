@@ -922,6 +922,8 @@ export interface DiskUsageFile {
 
 export interface DiskUsageScan {
   drive: string;
+  /** 当前查看的目录路径；顶层为盘符根目录。 */
+  currentPath?: string;
   totalBytes: number;
   usedBytes: number;
   entries: DiskUsageEntry[];

@@ -1223,12 +1223,15 @@ async fn performance_disk_usage(
     state: State<'_, AppState>,
     drive: Option<String>,
     force: Option<bool>,
+    path: Option<String>,
 ) -> Result<performance::DiskUsageScan, String> {
     let base = state.paths.base.clone();
     let force = force.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || performance::disk_usage(&base, drive, force))
-        .await
-        .map_err(|_| "磁盘空间分析失败".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        performance::disk_usage(&base, drive, force, path)
+    })
+    .await
+    .map_err(|_| "磁盘空间分析失败".to_string())?
 }
 
 #[tauri::command]

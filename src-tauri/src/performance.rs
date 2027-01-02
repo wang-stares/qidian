@@ -285,6 +285,8 @@ pub struct DiskUsageFile {
 #[serde(rename_all = "camelCase")]
 pub struct DiskUsageScan {
     pub drive: String,
+    /// 当前查看的目录路径（顶层为盘符根目录，钻取后为子目录）。
+    pub current_path: String,
     pub total_bytes: u64,
     pub used_bytes: u64,
     pub entries: Vec<DiskUsageEntry>,
@@ -357,17 +359,22 @@ fn dir_usage(path: &Path, depth: u32, top: &mut Vec<DiskUsageFile>) -> (u64, u64
     (bytes, files)
 }
 
-/// 扫描系统盘根目录第一层，找出占用最大的目录、根目录大文件与全盘最大文件。
-/// `force=true` 时跳过 10 分钟缓存，供用户点击「重新分析」时重新统计。
+/// 扫描系统盘根目录第一层或指定子目录，找出占用最大的目录与大文件。
+/// `force=true` 时跳过 10 分钟缓存；传入 `subpath` 时扫描该子目录供逐层钻取。
 pub fn disk_usage(
     base: &Path,
     drive: Option<String>,
     force: bool,
+    subpath: Option<String>,
 ) -> Result<DiskUsageScan, String> {
     require_opt_installed(base)?;
     #[cfg(windows)]
     {
-        if !force {
+        let requested_subpath = subpath
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if requested_subpath.is_none() && !force {
             if let Ok(cache) = DISK_USAGE_CACHE.lock() {
                 if let Some((at, scan)) = cache.as_ref() {
                     if at.elapsed() < DISK_USAGE_CACHE_TTL {
@@ -399,7 +406,26 @@ pub fn disk_usage(
                 format!("{root}\\")
             }
         };
-        let root_path = PathBuf::from(&root);
+        let drive_root = root.clone();
+        let root_path = match requested_subpath {
+            Some(path) => {
+                let candidate = PathBuf::from(path);
+                if !candidate.is_absolute() {
+                    return Err("只支持查看绝对路径目录".to_string());
+                }
+                if !candidate.is_dir() {
+                    return Err("目录不存在或不是文件夹".to_string());
+                }
+                let key = candidate.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+                let root_key = drive_root.to_ascii_lowercase();
+                if !key.starts_with(&root_key) {
+                    return Err("只能查看当前磁盘内的目录".to_string());
+                }
+                candidate
+            }
+            None => PathBuf::from(&drive_root),
+        };
+        let current_path = root_path.to_string_lossy().to_string();
         let mut entries = Vec::new();
         let mut large_files = Vec::new();
         if let Ok(read) = fs::read_dir(&root_path) {
@@ -460,20 +486,23 @@ pub fn disk_usage(
         let total_bytes = total_size;
         let free_bytes = free_avail;
         let scan = DiskUsageScan {
-            drive: root.trim_end_matches('\\').to_string(),
+            drive: drive_root.trim_end_matches('\\').to_string(),
+            current_path,
             total_bytes,
             used_bytes: total_bytes.saturating_sub(free_bytes),
             entries,
             large_files,
         };
-        if let Ok(mut cache) = DISK_USAGE_CACHE.lock() {
-            *cache = Some((Instant::now(), scan.clone()));
+        if requested_subpath.is_none() {
+            if let Ok(mut cache) = DISK_USAGE_CACHE.lock() {
+                *cache = Some((Instant::now(), scan.clone()));
+            }
         }
         Ok(scan)
     }
     #[cfg(not(windows))]
     {
-        let _ = (base, drive, force);
+        let _ = (base, drive, force, subpath);
         Err("磁盘空间分析目前只支持 Windows".to_string())
     }
 }

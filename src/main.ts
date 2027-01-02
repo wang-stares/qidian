@@ -8374,19 +8374,30 @@ function performanceCleanReport(): string {
   </div>`;
 }
 
-/** 磁盘空间分析：系统盘顶层目录、根目录文件与最大文件排行（“空间去哪了”）。 */
+function diskParentPath(current: string): string | null {
+  const trimmed = current.replace(/[\\/]+$/, "");
+  if (!trimmed || /^[A-Za-z]:$/.test(trimmed)) return null;
+  const index = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+  if (index <= 0) return null;
+  const parent = trimmed.slice(0, index);
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
+}
+
+/** 磁盘空间分析：系统盘目录、根目录文件与最大文件排行（“空间去哪了”）。 */
 function performanceUsageCard(): string {
   const scan = state.diskUsage;
   const largeFiles = scan?.largeFiles ?? [];
+  const currentPath = scan?.currentPath ?? (scan ? `${scan.drive}\\` : "");
+  const parent = currentPath ? diskParentPath(currentPath) : null;
   return `<div class="perf-card">
     <div class="perf-card-head">
-      <div class="perf-card-title">${icon("hard-drive")}<div><strong>磁盘空间分析</strong><p>找出系统盘里真正占用空间的大目录与大文件，并可一键定位到资源管理器。</p></div></div>
+      <div class="perf-card-title">${icon("hard-drive")}<div><strong>磁盘空间分析</strong><p>找出系统盘里真正占用空间的大目录与大文件；点击目录名称可逐层查看，文件夹图标可定位到资源管理器。</p></div></div>
       <button class="ghost-btn" data-settings-action="perf-disk-scan" data-focus-key="perf-disk-scan"${
         state.diskUsageLoading ? " disabled" : ""
       }>${state.diskUsageLoading ? "分析中…" : scan ? "重新分析" : "分析"}</button>
     </div>
     ${
-      state.diskUsageError
+      state.diskUsageError && !scan
         ? perfState(`磁盘分析失败：${state.diskUsageError}`, true, "perf-disk-scan")
         : state.diskUsageLoading && !scan
           ? perfState("正在统计目录与大文件占用，大容量磁盘可能需要一点时间…")
@@ -8395,32 +8406,52 @@ function performanceUsageCard(): string {
                 scan.drive,
               )} 盘已用 <strong>${formatBytes(scan.usedBytes)}</strong> / ${formatBytes(
                 scan.totalBytes,
-              )}</span><span>按占用从大到小</span></div>
-              <div class="perf-usage-list">${scan.entries
-                .slice(0, 12)
-                .map((entry) => {
-                  const width = scan.usedBytes
-                    ? Math.max(2, Math.min(100, (entry.bytes / scan.usedBytes) * 100))
-                    : 0;
-                  return `<div class="perf-usage-row">
-                    <div class="perf-usage-head">
-                      <span class="perf-usage-name" title="${escapeHtml(entry.path)}">${escapeHtml(
-                        entry.name,
-                      )}${entry.isFile ? '<span class="perf-usage-tag">文件</span>' : ""}</span>
-                      <span class="perf-usage-meta">${formatBytes(entry.bytes)}${
-                        entry.isFile ? "" : ` · ${entry.files.toLocaleString("zh-CN")} 个文件`
-                      }</span>
-                      <button class="ghost-btn cleanup-icon-btn perf-usage-open" data-settings-action="perf-disk-reveal" data-path="${escapeHtml(
-                        entry.path,
-                      )}" title="打开所在位置" aria-label="打开 ${escapeHtml(entry.name)} 所在位置">${icon("folder")}</button>
-                    </div>
-                    <div class="perf-meter perf-usage-meter"><span style="width:${width.toFixed(1)}%"></span></div>
-                  </div>`;
-                })
-                .join("")}</div>
+              )}</span><span class="perf-usage-path">${escapeHtml(currentPath)}${
+                parent
+                  ? `<button class="ghost-btn perf-usage-up" data-settings-action="perf-disk-up" data-focus-key="perf-disk-up">返回上级</button>`
+                  : ""
+              }</span></div>
+              ${
+                state.diskUsageError
+                  ? `<div class="background-note is-warn">${icon("info")}<span>${escapeHtml(state.diskUsageError)}</span></div>`
+                  : ""
+              }
+              ${
+                scan.entries.length > 0
+                  ? `<div class="perf-usage-list">${scan.entries
+                      .slice(0, 12)
+                      .map((entry) => {
+                        const width = scan.usedBytes
+                          ? Math.max(2, Math.min(100, (entry.bytes / scan.usedBytes) * 100))
+                          : 0;
+                        const nameHtml = entry.isFile
+                          ? `<span class="perf-usage-name" title="${escapeHtml(entry.path)}">${escapeHtml(
+                              entry.name,
+                            )}<span class="perf-usage-tag">文件</span></span>`
+                          : `<button class="perf-usage-name perf-usage-enter" data-settings-action="perf-disk-enter" data-path="${escapeHtml(
+                              entry.path,
+                            )}" title="${escapeHtml(entry.path)}（点击查看子目录）">${escapeHtml(
+                              entry.name,
+                            )}</button>`;
+                        return `<div class="perf-usage-row">
+                          <div class="perf-usage-head">
+                            ${nameHtml}
+                            <span class="perf-usage-meta">${formatBytes(entry.bytes)}${
+                              entry.isFile ? "" : ` · ${entry.files.toLocaleString("zh-CN")} 个文件`
+                            }</span>
+                            <button class="ghost-btn cleanup-icon-btn perf-usage-open" data-settings-action="perf-disk-reveal" data-path="${escapeHtml(
+                              entry.path,
+                            )}" title="打开所在位置" aria-label="打开 ${escapeHtml(entry.name)} 所在位置">${icon("folder")}</button>
+                          </div>
+                          <div class="perf-meter perf-usage-meter"><span style="width:${width.toFixed(1)}%"></span></div>
+                        </div>`;
+                      })
+                      .join("")}</div>`
+                  : `<div class="perf-empty-scan">${icon("info")}<span>当前目录没有可统计的子目录或文件。</span></div>`
+              }
               ${
                 largeFiles.length > 0
-                  ? `<div class="perf-large-title">${icon("doc")}<span>最大文件</span><small>扫描各目录时发现的前 ${largeFiles.length} 个大文件</small></div>
+                  ? `<div class="perf-large-title">${icon("doc")}<span>最大文件</span><small>当前目录下发现的前 ${largeFiles.length} 个大文件</small></div>
                      <div class="perf-large-list">${largeFiles
                        .map(
                          (file) => `<div class="perf-large-row">
@@ -8437,7 +8468,7 @@ function performanceUsageCard(): string {
                        .join("")}</div>`
                   : ""
               }
-              <div class="perf-note">${icon("info")}<span>统计顶层目录、根目录文件与各目录中最大的文件，只读不会改动任何文件；点击文件夹图标可定位到资源管理器。Windows.old 可在上方临时文件清理中勾选，hiberfil.sys 可在「休眠与快速启动」卡片中关闭休眠释放。</span></div>`
+              <div class="perf-note">${icon("info")}<span>统计当前目录的子目录、文件与最大文件，只读不会改动任何文件；点击目录名称可继续进入子目录，点击文件夹图标可定位到资源管理器。Windows.old 可在上方临时文件清理中勾选，hiberfil.sys 可在「休眠与快速启动」卡片中关闭休眠释放。</span></div>`
             : perfState("点击“分析”查看系统盘被什么占用了。分析只读，不会删除任何文件。")
     }
   </div>`;
@@ -8451,13 +8482,16 @@ async function revealDiskPath(path: string): Promise<void> {
   }
 }
 
-async function loadDiskUsage(force = false): Promise<void> {
+async function loadDiskUsage(force = false, path?: string): Promise<void> {
   if (!moduleReady("optimize") || state.diskUsageLoading) return;
+  if (path !== undefined) {
+    state.diskUsage = null;
+  }
   state.diskUsageLoading = true;
   state.diskUsageError = null;
   refreshActive();
   try {
-    state.diskUsage = await api.performanceDiskUsage(undefined, force);
+    state.diskUsage = await api.performanceDiskUsage(undefined, force, path);
   } catch (error) {
     state.diskUsageError = String(error);
   } finally {
@@ -15783,6 +15817,17 @@ async function onModalClick(event: MouseEvent): Promise<void> {
     case "perf-disk-reveal": {
       const path = actionEl.dataset.path;
       if (path) void revealDiskPath(path);
+      return;
+    }
+    case "perf-disk-enter": {
+      const path = actionEl.dataset.path;
+      if (path) void loadDiskUsage(true, path);
+      return;
+    }
+    case "perf-disk-up": {
+      const current = state.diskUsage?.currentPath;
+      const parent = current ? diskParentPath(current) : null;
+      if (parent) void loadDiskUsage(true, parent);
       return;
     }
     case "perf-toggle-category": {

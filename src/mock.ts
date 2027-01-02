@@ -1131,9 +1131,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "optimize",
     name: "系统优化",
-    version: "2.7.0",
-    description: "集中所有主动优化动作：可撤销的一键优化与效果审计、智能推荐、优化前后快照；36 处垃圾清理与清理后复扫、清理前后系统盘可用空间核对、磁盘空间分析（根目录文件与最大文件排行并定位）、休眠管理（关闭休眠释放 hiberfil.sys 并回读校验）、电源计划（含卓越性能）、公共 DNS 解析测速与切换回读校验、网络诊断、深层内存清理；创建还原点失败时不再乱码，并可一键开启系统保护重试。",
-    features: ["一键优化", "实际效果审计", "智能推荐集合", "优化前后快照", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "清理后复扫", "清理前后空间核对", "失败原因说明", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理", "还原点修复", "DNS 切换校验", "DNS 解析测速", "最大文件排行", "磁盘目录定位", "休眠管理", "关闭休眠释放空间"],
+    version: "2.8.0",
+    description: "集中所有主动优化动作：可撤销的一键优化与效果审计、智能推荐、优化前后快照；36 处垃圾清理与清理后复扫、清理前后系统盘可用空间核对、磁盘空间分析（逐层子目录钻取、根目录文件与最大文件排行并定位）、休眠管理（关闭休眠释放 hiberfil.sys 并回读校验）、电源计划（含卓越性能）、公共 DNS 解析测速与切换回读校验、网络诊断、深层内存清理；创建还原点失败时不再乱码，并可一键开启系统保护重试。",
+    features: ["一键优化", "实际效果审计", "智能推荐集合", "优化前后快照", "原值备份", "单项还原", "临时文件清理", "更新缓存清理", "预读取缓存清理", "回收站清理", "清理后复扫", "清理前后空间核对", "失败原因说明", "电源计划", "卓越性能", "刷新 DNS", "深度内存清理", "还原点修复", "DNS 切换校验", "DNS 解析测速", "最大文件排行", "目录钻取", "磁盘目录定位", "休眠管理", "关闭休眠释放空间"],
     sizeBytes: 1460,
     dependencies: ["performance"],
     permissions: ["修改注册表", "需要管理员权限", "重启资源管理器", "切换电源计划", "修改网络 DNS"],
@@ -1831,12 +1831,79 @@ function mockOptReady(): boolean {
 }
 
 /** 磁盘占用分析：模拟 C 盘顶层目录、根目录文件与最大文件。 */
-export function mockDiskUsage(): DiskUsageScan {
+export function mockDiskUsage(path?: string): DiskUsageScan {
   const gb = 1024 ** 3;
-  return {
-    drive: "C:",
+  const requested = path?.trim().replace(/\//g, "\\").replace(/\\+$/, "");
+  const filesBase = {
     totalBytes: 1024 * gb,
     usedBytes: Math.round(684 * gb),
+  };
+  if (requested && requested.toLowerCase() !== "c:" && requested.toLowerCase() !== "c:\\") {
+    const lower = requested.toLowerCase();
+    if (lower === "c:\\users") {
+      return {
+        drive: "C:",
+        currentPath: requested,
+        ...filesBase,
+        entries: [
+          { path: `${requested}\\you`, name: "you", bytes: Math.round(286 * gb), files: 386_204, isFile: false },
+          { path: `${requested}\\Public`, name: "Public", bytes: Math.round(31 * gb), files: 25_910, isFile: false },
+          { path: `${requested}\\Default`, name: "Default", bytes: Math.round(1.2 * gb), files: 1_190, isFile: false },
+        ],
+        largeFiles: [
+          { path: `${requested}\\you\\AppData\\Local\\Docker\\wsl\\data\\ext4.vhdx`, name: "ext4.vhdx", bytes: Math.round(42.6 * gb) },
+          { path: `${requested}\\you\\Downloads\\VisualStudioSetup.exe`, name: "VisualStudioSetup.exe", bytes: Math.round(1.9 * gb) },
+          { path: `${requested}\\you\\AppData\\Local\\Temp\\d3dscache.bin`, name: "d3dscache.bin", bytes: Math.round(860 * 1024 ** 2) },
+        ],
+      };
+    }
+    if (lower === "c:\\windows") {
+      return {
+        drive: "C:",
+        currentPath: requested,
+        ...filesBase,
+        entries: [
+          { path: `${requested}\\WinSxS`, name: "WinSxS", bytes: Math.round(62 * gb), files: 94_210, isFile: false },
+          { path: `${requested}\\System32`, name: "System32", bytes: Math.round(29 * gb), files: 66_310, isFile: false },
+          { path: `${requested}\\Installer`, name: "Installer", bytes: Math.round(22 * gb), files: 18_402, isFile: false },
+          { path: `${requested}\\SoftwareDistribution`, name: "SoftwareDistribution", bytes: Math.round(8.4 * gb), files: 5_201, isFile: false },
+          { path: `${requested}\\Temp`, name: "Temp", bytes: Math.round(2.1 * gb), files: 12_004, isFile: false },
+        ],
+        largeFiles: [
+          { path: `${requested}\\System32\\ntoskrnl.exe`, name: "ntoskrnl.exe", bytes: Math.round(12 * 1024 ** 2) },
+          { path: `${requested}\\Installer\\cached.msi`, name: "cached.msi", bytes: Math.round(640 * 1024 ** 2) },
+        ],
+      };
+    }
+    if (lower.startsWith("c:\\users\\you")) {
+      return {
+        drive: "C:",
+        currentPath: requested,
+        ...filesBase,
+        entries: [
+          { path: `${requested}\\AppData`, name: "AppData", bytes: Math.round(164 * gb), files: 244_013, isFile: false },
+          { path: `${requested}\\Downloads`, name: "Downloads", bytes: Math.round(48 * gb), files: 2_411, isFile: false },
+          { path: `${requested}\\Documents`, name: "Documents", bytes: Math.round(24 * gb), files: 18_304, isFile: false },
+          { path: `${requested}\\Videos`, name: "Videos", bytes: Math.round(18 * gb), files: 112, isFile: false },
+        ],
+        largeFiles: [
+          { path: `${requested}\\AppData\\Local\\Docker\\wsl\\data\\ext4.vhdx`, name: "ext4.vhdx", bytes: Math.round(42.6 * gb) },
+          { path: `${requested}\\Downloads\\VisualStudioSetup.exe`, name: "VisualStudioSetup.exe", bytes: Math.round(1.9 * gb) },
+        ],
+      };
+    }
+    return {
+      drive: "C:",
+      currentPath: requested,
+      ...filesBase,
+      entries: [],
+      largeFiles: [],
+    };
+  }
+  return {
+    drive: "C:",
+    currentPath: "C:\\",
+    ...filesBase,
     entries: [
       { path: "C:\\Users", name: "Users", bytes: Math.round(318 * gb), files: 412_309, isFile: false },
       { path: "C:\\Windows", name: "Windows", bytes: Math.round(168 * gb), files: 203_118, isFile: false },

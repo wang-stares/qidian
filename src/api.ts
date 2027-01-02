@@ -564,12 +564,16 @@ const mockBridge = {
     return mockPerformanceSystemInfo();
   },
 
-  async performanceDiskUsage(drive?: string, force?: boolean): Promise<DiskUsageScan> {
+  async performanceDiskUsage(
+    drive?: string,
+    force?: boolean,
+    path?: string,
+  ): Promise<DiskUsageScan> {
     void drive;
     void force;
     await sleep(420);
     const { mockDiskUsage } = await mockModule();
-    return mockDiskUsage();
+    return mockDiskUsage(path);
   },
 
   async performanceDiskReveal(path: string): Promise<void> {
@@ -1149,8 +1153,12 @@ const tauriBridge = {
     return tauriInvoke<PerfSystemInfo>("performance_system_info");
   },
 
-  performanceDiskUsage(drive?: string, force = false): Promise<DiskUsageScan> {
-    return tauriInvoke<DiskUsageScan>("performance_disk_usage", { drive, force });
+  performanceDiskUsage(
+    drive?: string,
+    force = false,
+    path?: string,
+  ): Promise<DiskUsageScan> {
+    return tauriInvoke<DiskUsageScan>("performance_disk_usage", { drive, force, path });
   },
 
   performanceDiskReveal(path: string): Promise<void> {
