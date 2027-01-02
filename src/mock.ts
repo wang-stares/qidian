@@ -331,7 +331,7 @@ let mockStartup: Omit<StartupItem, "impact" | "recommendation">[] = [
     source: "service",
     scope: "machine",
     enabled: true,
-    editable: false,
+    editable: true,
   },
   {
     id: "demo-startup-service-steam",
@@ -339,8 +339,8 @@ let mockStartup: Omit<StartupItem, "impact" | "recommendation">[] = [
     command: "\"C:\\Program Files (x86)\\Common Files\\Steam\\steamservice.exe\" /RunAsService",
     source: "service",
     scope: "machine",
-    enabled: true,
-    editable: false,
+    enabled: false,
+    editable: true,
   },
 ];
 
@@ -1093,15 +1093,17 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "background",
     name: "后台管理",
-    version: "2.4.0",
+    version: "2.5.0",
     description:
-      "管理注册表、启动文件夹、计划任务与自动服务里的自启动，按加权分类算法归类并说明每个进程的用途，支持搜索、筛选与排序；注册表 / 启动文件夹项与计划任务可直接启用 / 禁用并回读校验，自动服务只读展示；进程页显示 CPU 采样占用并默认按 CPU 排序。",
+      "管理注册表、启动文件夹、计划任务与自动服务里的自启动，按加权分类算法归类并说明每个进程的用途，支持搜索、筛选与排序；注册表 / 启动文件夹项、计划任务与第三方自动服务可直接启用 / 禁用并回读校验，服务禁用时保存原始配置并可恢复；进程页显示 CPU 采样占用并默认按 CPU 排序。",
     features: [
       "全量自启动扫描",
       "用途分类与建议原因",
       "发布者与路径解析",
       "搜索与筛选",
       "计划任务启停",
+      "自动服务启停",
+      "服务配置恢复",
       "启动项回读校验",
       "进程 CPU 占用",
       "进程 CPU 排序",

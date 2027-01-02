@@ -6056,7 +6056,7 @@ function startupImpact(item: StartupItem): string {
     return "登录或开机时由任务计划程序触发；可直接在启点启用 / 禁用（需管理员权限），关闭不会删除任务。";
   }
   if (item.source === "service") {
-    return "Windows 自动启动服务，开机即加载；启点只读展示，修改需要管理员权限。";
+    return "Windows 自动启动服务；可在启点禁用 / 恢复自动启动（需要管理员权限），禁用不会停止当前运行中的服务进程，也不会卸载服务。";
   }
   if (item.source === "runOnce") {
     return "一次性启动项，下次登录执行一次后会自动移除；启点只读展示。";
@@ -6451,7 +6451,7 @@ function startupContent(): string {
     ${advancedWarning}
     <div class="background-guide">
       <div class="guide-head">${icon("power")}<strong>自启动是什么？</strong></div>
-      <p>登录 Windows 后自动运行的程序，来源包括注册表 Run / RunOnce、启动文件夹、第三方计划任务和自动服务。关闭它只取消下次自动启动，不会卸载软件；计划任务与注册表项可在启点启停并回读校验，系统级项需要管理员权限；自动服务、一次性与组策略项仍为只读。</p>
+      <p>登录 Windows 后自动运行的程序，来源包括注册表 Run / RunOnce、启动文件夹、第三方计划任务和自动服务。关闭它只取消下次自动启动，不会卸载软件；计划任务、注册表 / 启动文件夹项与第三方自动服务可在启点启停并回读校验，系统级项需要管理员权限；一次性与组策略项仍为只读。</p>
     </div>
     <div class="background-search-row">
       <input class="background-search" type="search" data-startup-search data-focus-key="startup-search" placeholder="搜索名称、命令、发布者、路径或分类" value="${escapeHtml(
@@ -6475,9 +6475,9 @@ function startupContent(): string {
         .join("")}</div>
     </div>
     <div id="background-list-region">${startupListHtml()}</div>
-    <div class="background-note">${icon("info")}<span>计划任务与注册表 / 启动文件夹项可直接在启点启停并回读校验，自动服务仍为只读展示；Store 应用的启动项由系统管理，暂不在此列出。${
-      state.elevated === false ? "所有用户共用项与计划任务需要以管理员身份重新打开启点后才能修改。" : ""
-    }开关修改在下次登录时生效。</span></div>`;
+    <div class="background-note">${icon("info")}<span>计划任务、注册表 / 启动文件夹项与第三方自动服务可直接在启点启停并回读校验；一次性与组策略项仍为只读展示；Store 应用的启动项由系统管理，暂不在此列出。${
+      state.elevated === false ? "系统级项、计划任务与服务需要以管理员身份重新打开启点后才能修改。" : ""
+    }开关修改在下次登录（服务则下次开机）时生效。</span></div>`;
 }
 
 function processContent(): string {
@@ -6660,12 +6660,13 @@ async function toggleStartup(item: StartupItem): Promise<void> {
     const scan = await api.setStartupEnabled(item.id, !item.enabled);
     state.startupItems = scan.items;
     state.startupAdvancedOk = scan.advancedOk;
-    showToast(
-      item.enabled
-        ? `已关闭「${item.name}」的自启动并回读校验，不会卸载应用`
-        : `已恢复「${item.name}」的自启动并回读校验`,
-      "success",
-    );
+    const message =
+      item.source === "service" && item.enabled && item.running
+        ? `已禁用「${item.name}」的服务自启并回读校验，当前服务仍在运行，下次开机不再自动启动`
+        : item.enabled
+          ? `已关闭「${item.name}」的自启动并回读校验，不会卸载应用`
+          : `已恢复「${item.name}」的自启动并回读校验`;
+    showToast(message, "success");
   } catch (error) {
     showToast(`修改启动项失败：${String(error)}`, "error");
   } finally {
@@ -6701,7 +6702,7 @@ async function closeSuggestedStartup(): Promise<void> {
   state.startupBusyId = null;
   refreshActive();
   showToast(
-    `已关闭 ${done} 项建议项并回读校验${failed > 0 ? `，${failed} 项失败` : ""}，可在下次登录生效`,
+    `已关闭 ${done} 项建议项并回读校验${failed > 0 ? `，${failed} 项失败` : ""}，可在下次登录 / 开机生效`,
     failed > 0 ? "error" : "success",
   );
 }

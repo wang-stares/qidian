@@ -750,25 +750,29 @@ async fn list_startup(
     force: Option<bool>,
 ) -> Result<StartupScan, String> {
     require_module(&state, "background")?;
+    let base = state.paths.base.clone();
     let force = force.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         if force {
             startup::invalidate_probe_cache();
         }
-        startup::list_startup()
+        startup::list_startup(&base)
     })
     .await
     .map_err(|_| "启动项读取失败".to_string())
 }
 
 #[tauri::command]
-fn set_startup_enabled(
+async fn set_startup_enabled(
     state: State<'_, AppState>,
     id: String,
     enabled: bool,
 ) -> Result<StartupScan, String> {
     require_module(&state, "background")?;
-    startup::set_startup_enabled(&id, enabled)
+    let base = state.paths.base.clone();
+    tauri::async_runtime::spawn_blocking(move || startup::set_startup_enabled(&base, &id, enabled))
+        .await
+        .map_err(|_| "修改启动项失败".to_string())?
 }
 
 #[tauri::command]

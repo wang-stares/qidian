@@ -9,6 +9,46 @@ const APPROVAL_RUN32: &str =
 const APPROVAL_FOLDER: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
+const SERVICE_BACKUP_FILE: &str = "startup-services.json";
+
+/// 通过启点禁用的服务原始信息，用于在列表中继续显示并精确恢复启动类型。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServiceBackup {
+    name: String,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    delayed: bool,
+    #[serde(default)]
+    at: u64,
+}
+
+fn service_backup_path(base: &std::path::Path) -> std::path::PathBuf {
+    base.join(SERVICE_BACKUP_FILE)
+}
+
+fn load_service_backups(base: &std::path::Path) -> Vec<ServiceBackup> {
+    std::fs::read_to_string(service_backup_path(base))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<ServiceBackup>>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_service_backups(
+    base: &std::path::Path,
+    backups: &[ServiceBackup],
+) -> Result<(), String> {
+    std::fs::create_dir_all(base).map_err(|error| format!("无法创建数据目录：{error}"))?;
+    let data = serde_json::to_vec_pretty(backups).map_err(|error| error.to_string())?;
+    let path = service_backup_path(base);
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, data).map_err(|error| format!("无法保存服务备份：{error}"))?;
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
+    std::fs::rename(&tmp, &path).map_err(|error| format!("无法写入服务备份：{error}"))
+}
 
 /// 计划任务与自动服务通过 PowerShell 读取，结果短时间缓存，避免每次刷新和切换开关都重新跑一遍。
 static PROBE_CACHE: Mutex<Option<(Instant, AdvancedProbe)>> = Mutex::new(None);
@@ -65,8 +105,14 @@ struct ProbeTask {
 
 #[derive(Debug, Clone, serde::Deserialize)]
 struct ProbeService {
+    /// 显示名称。
     #[serde(default)]
     name: String,
+    /// 服务内部名称（sc.exe / 注册表键名）。
+    #[serde(default, rename = "serviceName")]
+    service_name: String,
+    #[serde(default, rename = "startMode")]
+    start_mode: String,
     #[serde(default)]
     command: String,
     #[serde(default)]
@@ -92,10 +138,10 @@ pub(crate) fn clear_runtime_caches() {
     invalidate_app_startup_cache();
 }
 
-pub fn list_startup() -> StartupScan {
+pub fn list_startup(base: &std::path::Path) -> StartupScan {
     #[cfg(windows)]
     {
-        let (entries, advanced_ok) = collect(true);
+        let (entries, advanced_ok) = collect(true, Some(base));
         StartupScan {
             items: entries.into_iter().map(|entry| entry.item).collect(),
             advanced_ok,
@@ -103,6 +149,7 @@ pub fn list_startup() -> StartupScan {
     }
     #[cfg(not(windows))]
     {
+        let _ = base;
         StartupScan {
             items: Vec::new(),
             advanced_ok: false,
@@ -120,7 +167,7 @@ pub fn list_app_startup() -> Vec<StartupItem> {
                     return items.clone();
                 }
             }
-            let items: Vec<StartupItem> = collect(false)
+            let items: Vec<StartupItem> = collect(false, None)
                 .0
                 .into_iter()
                 .map(|entry| entry.item)
@@ -128,7 +175,7 @@ pub fn list_app_startup() -> Vec<StartupItem> {
             *cache = Some((Instant::now(), items.clone()));
             return items;
         }
-        collect(false)
+        collect(false, None)
             .0
             .into_iter()
             .map(|entry| entry.item)
@@ -146,10 +193,14 @@ fn invalidate_app_startup_cache() {
     }
 }
 
-pub fn set_startup_enabled(id: &str, enabled: bool) -> Result<StartupScan, String> {
+pub fn set_startup_enabled(
+    base: &std::path::Path,
+    id: &str,
+    enabled: bool,
+) -> Result<StartupScan, String> {
     #[cfg(windows)]
     {
-        let result = set_enabled_windows(id, enabled);
+        let result = set_enabled_windows(base, id, enabled);
         if result.is_ok() {
             invalidate_app_startup_cache();
         }
@@ -157,7 +208,7 @@ pub fn set_startup_enabled(id: &str, enabled: bool) -> Result<StartupScan, Strin
     }
     #[cfg(not(windows))]
     {
-        let _ = (id, enabled);
+        let _ = (base, id, enabled);
         Err("启点目前只支持 Windows".to_string())
     }
 }
@@ -170,6 +221,8 @@ struct StartupInternal {
     /// 计划任务条目对应的任务路径与名称；其它来源为空。
     task_path: String,
     task_name: String,
+    /// 服务启动项对应的 Windows 服务内部名称。
+    service_name: String,
 }
 
 /// 启动项用途分类：按发布者、名称、路径与描述综合判断，不只看名称。
@@ -530,7 +583,10 @@ fn resolve_command(_command: &str) -> (Option<String>, Option<String>) {
 }
 
 #[cfg(windows)]
-fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
+fn collect(
+    include_advanced: bool,
+    base: Option<&std::path::Path>,
+) -> (Vec<StartupInternal>, bool) {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
 
     let mut entries = Vec::new();
@@ -663,6 +719,7 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                 approval,
                 task_path: String::new(),
                 task_name: String::new(),
+                service_name: String::new(),
             });
         }
     }
@@ -740,6 +797,7 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                 approval: "StartupFolder",
                 task_path: String::new(),
                 task_name: String::new(),
+                service_name: String::new(),
             });
         }
     }
@@ -798,11 +856,26 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                         approval: "ScheduledTask",
                         task_path: task.path.clone(),
                         task_name: task.name.clone(),
+                        service_name: String::new(),
                     });
                 }
+                let service_backups = base.map(load_service_backups).unwrap_or_default();
                 for service in probe.services {
-                    let name = service.name.trim();
-                    if name.is_empty() || service.command.trim().is_empty() {
+                    let service_name = service.service_name.trim();
+                    let display_name = service.name.trim();
+                    let name = if display_name.is_empty() {
+                        service_name
+                    } else {
+                        display_name
+                    };
+                    if service_name.is_empty() || service.command.trim().is_empty() {
+                        continue;
+                    }
+                    let is_auto = service.start_mode.trim().eq_ignore_ascii_case("Auto");
+                    let backed_up = service_backups
+                        .iter()
+                        .any(|item| item.name.eq_ignore_ascii_case(service_name));
+                    if !is_auto && !backed_up {
                         continue;
                     }
                     let command = service.command.trim().to_string();
@@ -818,13 +891,13 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                     let running = service.state.trim().eq_ignore_ascii_case("running");
                     entries.push(StartupInternal {
                         item: StartupItem {
-                            id: stable_id("service", "machine", name),
+                            id: stable_id("service", "machine", service_name),
                             name: name.to_string(),
                             command,
                             source: "service".to_string(),
                             scope: "machine".to_string(),
-                            enabled: true,
-                            editable: false,
+                            enabled: is_auto,
+                            editable: true,
                             impact: assessment.impact,
                             recommendation: assessment.recommendation,
                             publisher,
@@ -837,6 +910,7 @@ fn collect(include_advanced: bool) -> (Vec<StartupInternal>, bool) {
                         approval: "Service",
                         task_path: String::new(),
                         task_name: String::new(),
+                        service_name: service_name.to_string(),
                     });
                 }
             }
@@ -883,9 +957,10 @@ fn probe_advanced() -> Option<AdvancedProbe> {
         $ProgressPreference='SilentlyContinue'; \
         $servicesOk=$true; $services=@(); \
         try { $services = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue \
-            -Filter \"StartMode='Auto'\" | Where-Object { $_.PathName -and \
+            -Filter \"StartMode='Auto' OR StartMode='Disabled'\" | Where-Object { $_.PathName -and \
             $_.PathName -notmatch '(?i)\\\\(Windows\\\\)?(System32|SysWOW64)\\\\' } | \
-            ForEach-Object { [pscustomobject]@{ name=$_.DisplayName; command=$_.PathName; \
+            ForEach-Object { [pscustomobject]@{ name=$_.DisplayName; serviceName=$_.Name; \
+            startMode=[string]$_.StartMode; command=$_.PathName; \
             description=[string]$_.Description; state=[string]$_.State } }) \
         } catch { $servicesOk=$false }; \
         [pscustomobject]@{ services=$services; servicesOk=$servicesOk } | ConvertTo-Json -Depth 4 -Compress";
@@ -1040,11 +1115,125 @@ fn toggle_scheduled_task(path: &str, name: &str, enabled: bool) -> Result<(), St
 }
 
 #[cfg(windows)]
-fn set_enabled_windows(id: &str, enabled: bool) -> Result<StartupScan, String> {
+fn service_config_start(name: &str) -> Option<(u32, bool)> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            format!(r"SYSTEM\CurrentControlSet\Services\{name}"),
+            KEY_READ,
+        )
+        .ok()?;
+    let start = key.get_value::<u32, _>("Start").ok()?;
+    let delayed = key
+        .get_value::<u32, _>("DelayedAutostart")
+        .map(|value| value != 0)
+        .unwrap_or(false);
+    Some((start, delayed))
+}
+
+#[cfg(windows)]
+fn run_sc_config(name: &str, start_value: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let output = std::process::Command::new("sc.exe")
+        .args(["config", name, "start=", start_value])
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|error| format!("无法运行 sc.exe：{error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err("修改服务启动类型失败（sc.exe 返回错误），可能需要管理员权限或服务受到系统保护"
+            .to_string())
+    }
+}
+
+#[cfg(windows)]
+fn set_service_enabled(
+    base: &std::path::Path,
+    name: &str,
+    display_name: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    if !crate::optimize::is_elevated() {
+        return Err(
+            "修改服务启动项需要管理员权限；请以管理员身份重新打开启点，或在服务管理器中修改"
+                .to_string(),
+        );
+    }
+    let mut backups = load_service_backups(base);
+    if enabled {
+        let Some(index) = backups.iter().position(|item| item.name.eq_ignore_ascii_case(name))
+        else {
+            return Err(
+                "找不到该服务的禁用记录，只能恢复通过启点禁用的服务；请到服务管理器中修改"
+                    .to_string(),
+            );
+        };
+        let backup = backups[index].clone();
+        let start_value = if backup.delayed { "delayed-auto" } else { "auto" };
+        run_sc_config(name, start_value)?;
+        let (start, delayed) = service_config_start(name)
+            .ok_or_else(|| "无法读取服务配置，恢复结果未确认".to_string())?;
+        if start != 2 || (backup.delayed && !delayed) {
+            return Err(format!(
+                "服务恢复后回读校验不一致：Start={start}，延迟启动={}（期望 {}）",
+                if delayed { "是" } else { "否" },
+                if backup.delayed { "是" } else { "否" }
+            ));
+        }
+        backups.remove(index);
+        save_service_backups(base, &backups)?;
+        Ok(())
+    } else {
+        let (start, delayed) = service_config_start(name)
+            .ok_or_else(|| "无法读取服务启动配置，未做修改".to_string())?;
+        if start != 2 {
+            return Err(format!(
+                "服务当前启动类型不是自动（注册表 Start={start}），未做修改"
+            ));
+        }
+        let backup = ServiceBackup {
+            name: name.to_string(),
+            display_name: display_name.to_string(),
+            delayed,
+            at: crate::store::now_millis(),
+        };
+        backups.retain(|item| !item.name.eq_ignore_ascii_case(name));
+        backups.push(backup);
+        save_service_backups(base, &backups)?;
+        if let Err(error) = run_sc_config(name, "disabled") {
+            if service_config_start(name).map(|(value, _)| value != 4).unwrap_or(true) {
+                backups.retain(|item| !item.name.eq_ignore_ascii_case(name));
+                let _ = save_service_backups(base, &backups);
+            }
+            return Err(error);
+        }
+        let mut after = service_config_start(name);
+        if after.map(|(value, _)| value != 4).unwrap_or(true) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            after = service_config_start(name);
+        }
+        match after {
+            Some((value, _)) if value == 4 => Ok(()),
+            Some((value, _)) => Err(format!(
+                "服务禁用后回读校验不一致：注册表 Start={value}（期望 4），已保留恢复记录"
+            )),
+            None => Err("服务禁用后无法回读配置，已保留恢复记录".to_string()),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn set_enabled_windows(
+    base: &std::path::Path,
+    id: &str,
+    enabled: bool,
+) -> Result<StartupScan, String> {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_BINARY};
     use winreg::{RegKey, RegValue};
 
-    let (entries, _) = collect(true);
+    let (entries, _) = collect(true, Some(base));
     let entry = entries
         .into_iter()
         .find(|entry| entry.item.id == id)
@@ -1062,7 +1251,21 @@ fn set_enabled_windows(id: &str, enabled: bool) -> Result<StartupScan, String> {
         }
         toggle_scheduled_task(&entry.task_path, &entry.task_name, enabled)?;
         invalidate_probe_cache();
-        let (entries, advanced_ok) = collect(true);
+        let (entries, advanced_ok) = collect(true, Some(base));
+        verify_startup_state(&entries, id, enabled)?;
+        return Ok(StartupScan {
+            items: entries.into_iter().map(|entry| entry.item).collect(),
+            advanced_ok,
+        });
+    }
+
+    if entry.item.source == "service" {
+        if entry.service_name.trim().is_empty() {
+            return Err("无法定位服务内部名称，请刷新后重试".to_string());
+        }
+        set_service_enabled(base, &entry.service_name, &entry.item.name, enabled)?;
+        invalidate_probe_cache();
+        let (entries, advanced_ok) = collect(true, Some(base));
         verify_startup_state(&entries, id, enabled)?;
         return Ok(StartupScan {
             items: entries.into_iter().map(|entry| entry.item).collect(),
@@ -1071,9 +1274,7 @@ fn set_enabled_windows(id: &str, enabled: bool) -> Result<StartupScan, String> {
     }
 
     if !entry.item.editable {
-        return Err(
-            "这是只读启动项（一次性、组策略或自动服务），请在 Windows 中修改".to_string(),
-        );
+        return Err("这是只读启动项（一次性或组策略项），请在 Windows 中修改".to_string());
     }
     let is_user = entry.item.scope == "user";
     if !is_user && !crate::optimize::is_elevated() {
@@ -1106,7 +1307,7 @@ fn set_enabled_windows(id: &str, enabled: bool) -> Result<StartupScan, String> {
         .map_err(|error| format!("无法禁用启动项：{error}"))?;
     }
 
-    let (entries, advanced_ok) = collect(true);
+    let (entries, advanced_ok) = collect(true, Some(base));
     verify_startup_state(&entries, id, enabled)?;
     Ok(StartupScan {
         items: entries.into_iter().map(|entry| entry.item).collect(),
@@ -1188,5 +1389,42 @@ mod tests {
     fn powershell_literals_escape_single_quotes() {
         assert_eq!(ps_single_quoted(r"\Adobe\Acrobat Update"), r"'\Adobe\Acrobat Update'");
         assert_eq!(ps_single_quoted(r"C:\O'Brien\Task"), r"'C:\O''Brien\Task'");
+    }
+
+    #[test]
+    fn service_probe_deserializes_internal_name_and_start_mode() {
+        let service: ProbeService = serde_json::from_str(
+            r#"{"name":"Adobe Update","serviceName":"AdobeARMservice","startMode":"Auto","command":"C:\\Program Files\\Adobe\\armsvc.exe","description":"Adobe Acrobat Update Service","state":"Running"}"#,
+        )
+        .unwrap();
+        assert_eq!(service.name, "Adobe Update");
+        assert_eq!(service.service_name, "AdobeARMservice");
+        assert_eq!(service.start_mode, "Auto");
+        assert_eq!(service.state, "Running");
+    }
+
+    #[test]
+    fn service_backups_round_trip() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|time| time.as_nanos())
+            .unwrap_or_default();
+        let base = std::env::temp_dir().join(format!(
+            "qidian-service-backup-{}-{nanos}",
+            std::process::id()
+        ));
+        let backups = vec![ServiceBackup {
+            name: "AdobeARMservice".to_string(),
+            display_name: "Adobe Acrobat Update Service".to_string(),
+            delayed: true,
+            at: 123,
+        }];
+        save_service_backups(&base, &backups).unwrap();
+        let loaded = load_service_backups(&base);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "AdobeARMservice");
+        assert!(loaded[0].delayed);
+        assert_eq!(loaded[0].at, 123);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
