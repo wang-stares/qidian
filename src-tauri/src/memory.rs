@@ -37,6 +37,8 @@ static STATS: Mutex<PersistedStats> = Mutex::new(PersistedStats {
     today_min_avail_bytes: 0,
     today_adjust_count: 0,
     days: Vec::new(),
+    last_trim: None,
+    history: Vec::new(),
 });
 static STATS_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// 今日峰值 / 最低可用每分钟最多落盘一次，避免每次刷新都写文件。
@@ -57,7 +59,7 @@ static SCHEDULED_INTERVAL_MS: AtomicU64 = AtomicU64::new(0);
 /// 进程数量通常只有几百，用 Vec 线性查找足够，且可在常量初始化。
 static TRIM_HISTORY: Mutex<Vec<(String, TrimRecord)>> = Mutex::new(Vec::new());
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastAction {
     pub reason: String,
@@ -118,6 +120,11 @@ struct PersistedStats {
     /// 近 7 天按本地日期聚合的历史统计。
     #[serde(default)]
     days: Vec<DailyMemoryRecord>,
+    /// 最近一次释放报告与调节记录，重启后仍可查看。
+    #[serde(default)]
+    last_trim: Option<TrimReport>,
+    #[serde(default)]
+    history: Vec<LastAction>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -143,7 +150,7 @@ pub struct PolicyDecision {
     pub next_interval_sec: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrimItem {
     pub app: String,
@@ -154,10 +161,15 @@ pub struct TrimItem {
     pub priority: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrimReport {
     pub at: u64,
+    /// 释放前后系统实际可用内存，包含自动释放与手动释放。
+    #[serde(default)]
+    pub available_before_bytes: u64,
+    #[serde(default)]
+    pub available_after_bytes: u64,
     /// self（仅启点）/ system（含其它应用）/ app（单应用手动释放）。
     pub scope: String,
     pub source: String,
@@ -416,6 +428,8 @@ fn scheduled_trim_next_sec(settings: &Settings, now: u64) -> u32 {
 /// 记录累计释放量与调节次数，数据写在应用数据目录，不联网。
 pub fn init(base: &Path) {
     let file = base.join("memory-stats.json");
+    let mut loaded_history: Vec<LastAction> = Vec::new();
+    let mut loaded_last_trim: Option<TrimReport> = None;
     if let Ok(text) = fs::read_to_string(&file) {
         if let Ok(mut stats) = serde_json::from_str::<PersistedStats>(&text) {
             let now = now_millis();
@@ -457,6 +471,10 @@ pub fn init(base: &Path) {
                 let drop = stats.days.len() - 7;
                 stats.days.drain(0..drop);
             }
+            loaded_history = stats.history.clone();
+            loaded_history.truncate(HISTORY_LIMIT);
+            loaded_last_trim = stats.last_trim.clone();
+            stats.history = loaded_history.clone();
             if let Ok(mut current) = STATS.lock() {
                 *current = stats;
             }
@@ -468,7 +486,7 @@ pub fn init(base: &Path) {
         *slot = Some(file);
     }
     if let Ok(mut history) = HISTORY.lock() {
-        history.clear();
+        *history = loaded_history;
     }
     if let Ok(mut engine) = ENGINE.lock() {
         engine.ewma_used = 0.0;
@@ -479,7 +497,7 @@ pub fn init(base: &Path) {
         engine.last_switch_at = 0;
     }
     if let Ok(mut last) = LAST_TRIM.lock() {
-        *last = None;
+        *last = loaded_last_trim;
     }
     if let Ok(mut trim) = TRIM_HISTORY.lock() {
         trim.clear();
@@ -1452,12 +1470,18 @@ fn record(reason: &str, released: u64, low: bool, detail: &str) {
         history.insert(0, action);
         history.truncate(HISTORY_LIMIT);
     }
+    let history_snapshot = HISTORY
+        .lock()
+        .ok()
+        .map(|history| history.clone())
+        .unwrap_or_default();
     let stats = if let Ok(mut stats) = STATS.lock() {
         sync_day_entry(&mut stats, now);
         stats.released_bytes = stats.released_bytes.saturating_add(released);
         stats.adjust_count = stats.adjust_count.saturating_add(1);
         stats.today_released_bytes = stats.today_released_bytes.saturating_add(released);
         stats.today_adjust_count = stats.today_adjust_count.saturating_add(1);
+        stats.history = history_snapshot;
         sync_day_entry(&mut stats, now);
         Some(stats.clone())
     } else {
@@ -1467,6 +1491,26 @@ fn record(reason: &str, released: u64, low: bool, detail: &str) {
         LAST_STATS_WRITE.store(now, Ordering::SeqCst);
         write_stats(&stats);
     }
+}
+
+/// 将最近一次释放报告同步写入内存统计文件，重启后仍可在页面查看。
+fn persist_last_trim(report: &TrimReport) {
+    let snapshot = if let Ok(mut stats) = STATS.lock() {
+        stats.last_trim = Some(report.clone());
+        Some(stats.clone())
+    } else {
+        None
+    };
+    if let Some(stats) = snapshot {
+        write_stats(&stats);
+    }
+}
+
+fn store_last_trim(report: TrimReport) {
+    if let Ok(mut slot) = LAST_TRIM.lock() {
+        *slot = Some(report.clone());
+    }
+    persist_last_trim(&report);
 }
 
 /// 统计落盘；数据只写到应用数据目录，不联网。
@@ -1704,6 +1748,7 @@ fn normalized_key(raw: &str) -> String {
 
 fn trim_by_scope(settings: &Settings, source: &str) -> TrimOutcome {
     let started = Instant::now();
+    let available_before = system_memory().avail;
     let self_freed = trim_self();
     let depth = normalize_depth(&settings.memory_trim_depth).to_string();
     let total = system_memory().total;
@@ -1736,6 +1781,8 @@ fn trim_by_scope(settings: &Settings, source: &str) -> TrimOutcome {
         let at = now_millis();
         TrimReport {
             at,
+            available_before_bytes: 0,
+            available_after_bytes: 0,
             scope: "self".to_string(),
             source: source.to_string(),
             depth: depth.clone(),
@@ -1767,14 +1814,14 @@ fn trim_by_scope(settings: &Settings, source: &str) -> TrimOutcome {
         report.self_bytes = report.self_bytes.saturating_add(self_extra);
         report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(self_extra);
     }
+    report.available_before_bytes = available_before;
+    report.available_after_bytes = system_memory().avail;
     let freed = report.reclaimed_bytes;
     if freed > 0 || report.trimmed_apps > 0 {
         note_daily_trim(report.at);
     }
     crate::processes::invalidate_cache();
-    if let Ok(mut slot) = LAST_TRIM.lock() {
-        *slot = Some(report);
-    }
+    store_last_trim(report);
     TrimOutcome { freed }
 }
 
@@ -2046,6 +2093,8 @@ fn execute_system_plan(
 
     TrimReport {
         at,
+        available_before_bytes: 0,
+        available_after_bytes: 0,
         scope: "system".to_string(),
         source: source.to_string(),
         depth: depth.to_string(),
@@ -2076,6 +2125,7 @@ fn execute_system_plan(
 /// 手动操作不受自动冷却限制，但结果会写入历史回收率与冷却状态。
 pub fn trim_app(settings: &Settings, label: &str, pids: &[u32]) -> MemoryStatus {
     let started = Instant::now();
+    let available_before = system_memory().avail;
     let now = now_millis();
     let keys: HashMap<u32, String> = crate::processes::list_processes()
         .unwrap_or_default()
@@ -2096,8 +2146,10 @@ pub fn trim_app(settings: &Settings, label: &str, pids: &[u32]) -> MemoryStatus 
         note_daily_trim(now);
     }
     let depth = normalize_depth(&settings.memory_trim_depth).to_string();
-    let report = TrimReport {
+    let mut report = TrimReport {
         at: now,
+        available_before_bytes: 0,
+        available_after_bytes: 0,
         scope: "app".to_string(),
         source: "单应用释放".to_string(),
         depth,
@@ -2132,9 +2184,9 @@ pub fn trim_app(settings: &Settings, label: &str, pids: &[u32]) -> MemoryStatus 
             Vec::new()
         },
     };
-    if let Ok(mut slot) = LAST_TRIM.lock() {
-        *slot = Some(report);
-    }
+    report.available_before_bytes = available_before;
+    report.available_after_bytes = system_memory().avail;
+    store_last_trim(report);
     let assessment = observe(settings, now);
     let detail = format!(
         "{} · {} 个进程 · 释放 {}",
@@ -2154,6 +2206,7 @@ pub fn trim_app(settings: &Settings, label: &str, pids: &[u32]) -> MemoryStatus 
 /// 手动释放用户勾选的多个应用：只收缩工作集，不结束进程；保护名单内的应用会被跳过。
 pub fn trim_selected(settings: &Settings, keys: &[String]) -> MemoryStatus {
     let started = Instant::now();
+    let available_before = system_memory().avail;
     let now = now_millis();
     let total = system_memory().total;
     let depth = normalize_depth(&settings.memory_trim_depth).to_string();
@@ -2209,8 +2262,10 @@ pub fn trim_selected(settings: &Settings, keys: &[String]) -> MemoryStatus {
     }
     items.sort_by(|left, right| right.priority.cmp(&left.priority));
 
-    let report = TrimReport {
+    let mut report = TrimReport {
         at: now,
+        available_before_bytes: 0,
+        available_after_bytes: 0,
         scope: "selected".to_string(),
         source: "手动选择".to_string(),
         depth,
@@ -2238,9 +2293,9 @@ pub fn trim_selected(settings: &Settings, keys: &[String]) -> MemoryStatus {
         note_daily_trim(now);
     }
     crate::processes::invalidate_cache();
-    if let Ok(mut slot) = LAST_TRIM.lock() {
-        *slot = Some(report);
-    }
+    report.available_before_bytes = available_before;
+    report.available_after_bytes = system_memory().avail;
+    store_last_trim(report);
     let assessment = observe(settings, now);
     let detail = format!(
         "手动选择 {} 个应用 · 收缩 {} 个进程 · 释放 {}",

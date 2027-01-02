@@ -248,6 +248,9 @@ export interface MemoryTrimItem {
 /** 一次工作集释放的完整报告：选了谁、跳过多少、实际释放多少。 */
 export interface MemoryTrimReport {
   at: number;
+  /** 释放前后系统实际可用内存。 */
+  availableBeforeBytes?: number;
+  availableAfterBytes?: number;
   scope: "self" | "system" | "app" | "selected";
   source: string;
   depth: MemoryTrimDepth;

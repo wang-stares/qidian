@@ -1142,9 +1142,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "memory",
     name: "内存管理",
-    version: "3.0.0",
-    description: "综合阈值位置、绝对使用率、可用安全余量、提交内存与时间加权增长趋势计算内存压力指数，按 60 秒预测提前降档；自动模式采用系统通知 + 自适应巡检，前台应用整组进程自动跳过，阈值随内存连续插值并按电池电量分级下调；空闲冷却自适应，支持定时释放、候选优先级与预算内替换、逐次释放报告与系统缓存清理。",
-    features: ["自动识别内存", "智能阈值", "多因子压力指数", "趋势预测", "自适应间隔", "自适应冷却", "工作集释放", "候选优先级评分", "释放力度", "释放预算与冷却", "释放报告", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "定时释放", "近 7 天历史", "候选多选释放", "进程级释放", "保护名单搜索", "提交内存", "提交压力", "采样趋势", "隐藏挂起", "调节记录", "时间加权趋势预测", "置信度加权", "预算内候选替换", "自适应巡检", "前台应用组保护", "时间加权平滑", "连续智能阈值", "电量分级阈值", "空闲冷却自适应"],
+    version: "3.1.0",
+    description: "综合阈值位置、绝对使用率、可用安全余量、提交内存与时间加权增长趋势计算内存压力指数，按 60 秒预测提前降档；自动模式采用系统通知 + 自适应巡检，前台应用整组进程自动跳过，阈值随内存连续插值并按电池电量分级下调；空闲冷却自适应，支持定时释放、候选优先级与预算内替换、逐次释放报告（自动与手动释放均记录前后可用内存并本地持久化）与系统缓存清理。",
+    features: ["自动识别内存", "智能阈值", "多因子压力指数", "趋势预测", "自适应间隔", "自适应冷却", "工作集释放", "候选优先级评分", "释放力度", "释放预算与冷却", "释放报告", "释放报告持久化", "释放前后可用内存核对", "系统缓存清理", "待机列表清理", "深度释放", "空闲释放", "定时释放", "近 7 天历史", "候选多选释放", "进程级释放", "保护名单搜索", "提交内存", "提交压力", "采样趋势", "隐藏挂起", "调节记录", "时间加权趋势预测", "置信度加权", "预算内候选替换", "自适应巡检", "前台应用组保护", "时间加权平滑", "连续智能阈值", "电量分级阈值", "空闲冷却自适应"],
     sizeBytes: 1024,
     dependencies: [],
     permissions: ["常驻后台线程", "需要管理员权限", "修改进程工作集", "调整 WebView2 内存档位", "清理系统缓存"],
@@ -3344,6 +3344,7 @@ export function mockMemoryTrim(): MemoryStatus {
   const settings = mockMemorySettings();
   const now = Date.now();
   const started = performance.now();
+  const availBefore = mockAvailMemory;
   const before = mockWorkingSet;
   const depth: MemoryTrimDepth = ["gentle", "balanced", "deep"].includes(settings.memoryTrimDepth)
     ? settings.memoryTrimDepth
@@ -3397,6 +3398,8 @@ export function mockMemoryTrim(): MemoryStatus {
   }
   mockLastTrim = {
     at: now,
+    availableBeforeBytes: availBefore,
+    availableAfterBytes: mockAvailMemory,
     scope: systemRequested ? "system" : "self",
     source: "手动释放",
     depth,
@@ -3451,6 +3454,7 @@ export function mockMemoryTrimApp(name: string, pids: number[]): MemoryStatus {
   const settings = mockMemorySettings();
   const now = Date.now();
   const started = performance.now();
+  const availBefore = mockAvailMemory;
   const targets = mockProcesses.filter((process) => pids.includes(process.pid));
   const before = targets.reduce((sum, process) => sum + process.memoryBytes, 0);
   const fallbackBefore = pids.length * 90 * MOCK_MB;
@@ -3477,6 +3481,8 @@ export function mockMemoryTrimApp(name: string, pids: number[]): MemoryStatus {
     : "balanced";
   mockLastTrim = {
     at: now,
+    availableBeforeBytes: availBefore,
+    availableAfterBytes: mockAvailMemory,
     scope: "app",
     source: "单应用释放",
     depth,
@@ -3523,6 +3529,7 @@ export function mockMemoryTrimSelected(keys: string[]): MemoryStatus {
   const settings = mockMemorySettings();
   const now = Date.now();
   const started = performance.now();
+  const availBefore = mockAvailMemory;
   const plan = mockBuildPlan(settings);
   const wanted = new Set(keys.map((key) => mockNormalizeKey(key)).filter(Boolean));
   const picked = plan.candidates.filter(
@@ -3569,6 +3576,8 @@ export function mockMemoryTrimSelected(keys: string[]): MemoryStatus {
     : "balanced";
   mockLastTrim = {
     at: now,
+    availableBeforeBytes: availBefore,
+    availableAfterBytes: mockAvailMemory,
     scope: "selected",
     source: "手动选择",
     depth,

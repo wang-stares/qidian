@@ -12797,8 +12797,8 @@ function memoryHistoryCard(): string {
   const history = state.memoryStatus?.history ?? [];
   if (!history.length) {
     return `<div class="settings-card mem-history">
-      <div class="mem-history-head">调节记录<span>本次运行</span></div>
-      <div class="mem-event"><div class="mem-event-copy"><strong>还没有调节记录</strong><small>触发自动调节或手动操作后会记在这里</small></div></div>
+      <div class="mem-history-head">调节记录<span>已保存到本机</span></div>
+      <div class="mem-event"><div class="mem-event-copy"><strong>还没有调节记录</strong><small>触发自动调节或手动操作后会记在这里，并在重启后保留</small></div></div>
     </div>`;
   }
   const rows = history
@@ -12815,7 +12815,7 @@ function memoryHistoryCard(): string {
     )
     .join("");
   return `<div class="settings-card mem-history">
-    <div class="mem-history-head">调节记录<span>本次运行 · 最近 ${Math.min(history.length, 6)} 条</span></div>
+    <div class="mem-history-head">调节记录<span>已保存到本机 · 最近 ${Math.min(history.length, 6)} 条</span></div>
     ${rows}
   </div>`;
 }
@@ -12854,14 +12854,20 @@ function memoryTrimReportCard(): string {
     report.items.length > 8
       ? `<div class="mem-report-more">另有 ${report.items.length - 8} 个应用未展开</div>`
       : "";
+  const availableBefore =
+    report.availableBeforeBytes ?? state.memoryLastAvailability?.before ?? 0;
+  const availableAfter =
+    report.availableAfterBytes ?? state.memoryLastAvailability?.after ?? 0;
   return `<div class="settings-card mem-report">
     <div class="mem-history-head">上次释放报告<span>${escapeHtml(report.source)} · ${scopeLabel} · ${memoryDepthLabel(
       report.depth,
-    )}力度 · ${new Date(report.at).toLocaleTimeString("zh-CN", {
+    )}力度 · ${new Date(report.at).toLocaleString("zh-CN", {
+      month: "2-digit",
+      day: "2-digit",
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
-    })}</span></div>
+    })} · 已保存</span></div>
     ${
       report.limitedReason
         ? `<div class="mem-report-note">${icon("info")}<span>${escapeHtml(report.limitedReason)}</span></div>`
@@ -12878,12 +12884,12 @@ function memoryTrimReportCard(): string {
       <div><span>扫描与跳过</span><strong>${report.scannedApps} 个应用</strong><small>保护 ${report.skippedProtected} · 前台 ${report.skippedForeground} · 冷却 ${report.skippedCooldown} · 过小 ${report.skippedSmall}</small></div>
     </div>
     ${
-      state.memoryLastAvailability
+      availableBefore > 0 && availableAfter > 0
         ? `<div class="mem-verify">${icon("info")}<span>释放前后重新采样：系统可用内存 ${formatBytes(
-            state.memoryLastAvailability.before,
+            availableBefore,
           )} → ${formatBytes(
-            state.memoryLastAvailability.after,
-          )}（可用内存会受系统缓存回收与其它进程活动影响，存在正常波动）</span></div>`
+            availableAfter,
+          )}（可用内存会受系统缓存回收与其它进程活动影响，存在正常波动；自动释放同样记录）</span></div>`
         : ""
     }
     <div class="mem-report-meta">启点自身 ${formatBytes(report.selfBytes)} · 其它应用 ${formatBytes(
