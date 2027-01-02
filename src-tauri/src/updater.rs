@@ -2,10 +2,11 @@
 //! 用户正在使用窗口时绝不主动退出或重启，安装只发生在隐藏到托盘、最小化或退出时。
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
 /// 检查更新时单个端点的超时时间；GitHub 直连不可用时尽快切到镜像。
@@ -58,6 +59,106 @@ struct StagedUpdate {
 
 /// 只保留一份暂存更新；`clear_staged_update` 或成功安装后释放内存。
 static STAGED_UPDATE: Mutex<Option<StagedUpdate>> = Mutex::new(None);
+
+const PARTIAL_BIN: &str = "update-partial.bin";
+const PARTIAL_META: &str = "update-partial.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PartialMeta {
+    version: String,
+    #[serde(default)]
+    total_bytes: Option<u64>,
+    #[serde(default)]
+    saved_at: u64,
+}
+
+fn partial_paths(app: &AppHandle) -> Option<(PathBuf, PathBuf)> {
+    let dir = app.path().app_local_data_dir().ok()?.join("update-cache");
+    Some((dir.join(PARTIAL_BIN), dir.join(PARTIAL_META)))
+}
+
+fn clear_partial_paths(bin: &Path, meta: &Path) {
+    let _ = std::fs::remove_file(bin);
+    let _ = std::fs::remove_file(meta);
+}
+
+fn load_partial_at(bin: &Path, meta: &Path, version: &str) -> (Vec<u8>, Option<u64>) {
+    let parsed = std::fs::read_to_string(meta)
+        .ok()
+        .and_then(|text| serde_json::from_str::<PartialMeta>(&text).ok())
+        .filter(|item| item.version == version);
+    let Some(info) = parsed else {
+        clear_partial_paths(bin, meta);
+        return (Vec::new(), None);
+    };
+    let bytes = std::fs::read(bin).unwrap_or_default();
+    if bytes.is_empty() {
+        clear_partial_paths(bin, meta);
+        return (Vec::new(), None);
+    }
+    (bytes, info.total_bytes)
+}
+
+fn save_partial_at(
+    bin: &Path,
+    meta: &Path,
+    version: &str,
+    bytes: &[u8],
+    total: Option<u64>,
+) {
+    if bytes.is_empty() {
+        clear_partial_paths(bin, meta);
+        return;
+    }
+    if let Some(parent) = bin.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = bin.with_extension("bin.tmp");
+    if std::fs::write(&tmp, bytes).is_err() {
+        return;
+    }
+    if bin.exists() {
+        let _ = std::fs::remove_file(bin);
+    }
+    if std::fs::rename(&tmp, bin).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    let saved_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+    let info = PartialMeta {
+        version: version.to_string(),
+        total_bytes: total,
+        saved_at,
+    };
+    if let Ok(data) = serde_json::to_vec_pretty(&info) {
+        if std::fs::write(meta, data).is_err() {
+            let _ = std::fs::remove_file(bin);
+        }
+    }
+}
+
+fn load_partial_download(app: &AppHandle, version: &str) -> (Vec<u8>, Option<u64>) {
+    match partial_paths(app) {
+        Some((bin, meta)) => load_partial_at(&bin, &meta, version),
+        None => (Vec::new(), None),
+    }
+}
+
+fn save_partial_download(app: &AppHandle, version: &str, bytes: &[u8], total: Option<u64>) {
+    if let Some((bin, meta)) = partial_paths(app) {
+        save_partial_at(&bin, &meta, version, bytes, total);
+    }
+}
+
+fn clear_partial_download(app: &AppHandle) {
+    if let Some((bin, meta)) = partial_paths(app) {
+        clear_partial_paths(&bin, &meta);
+    }
+}
 
 fn build_updater(app: &AppHandle, timeout: Duration) -> Result<Updater, String> {
     app.updater_builder()
@@ -569,9 +670,21 @@ async fn download_with_mirrors(app: &AppHandle, update: Update) -> Result<Staged
     }
 
     let client = build_download_client()?;
-    emit_progress_reset(app);
+    let (resume, partial_total) = load_partial_download(app, &info.version);
+    let mut resume_bytes: Vec<u8> = resume;
+    if resume_bytes.is_empty() {
+        emit_progress_reset(app);
+    } else {
+        emit_progress(
+            app,
+            resume_bytes.len() as u64,
+            partial_total,
+            0,
+            None,
+            None,
+        );
+    }
     let mut excluded: Vec<usize> = Vec::new();
-    let mut resume_bytes: Vec<u8> = Vec::new();
     while excluded.len() < candidates.len() {
         let active: Vec<usize> = (0..candidates.len())
             .filter(|index| !excluded.contains(index))
@@ -586,6 +699,7 @@ async fn download_with_mirrors(app: &AppHandle, update: Update) -> Result<Staged
                 if !resume_bytes.is_empty() {
                     // 续传请求失败时退回从零开始，再给剩余源一次机会。
                     resume_bytes.clear();
+                    clear_partial_download(app);
                     emit_progress_reset(app);
                     continue;
                 }
@@ -601,9 +715,11 @@ async fn download_with_mirrors(app: &AppHandle, update: Update) -> Result<Staged
                     last_error = Some(format!("{url}：校验失败 {error}"));
                     excluded.push(target_index);
                     resume_bytes.clear();
+                    clear_partial_download(app);
                     emit_progress_reset(app);
                     continue;
                 }
+                clear_partial_download(app);
                 // 下载完成后补发 100%，即使服务端未提供 Content-Length 也能收尾。
                 let host = url_host(&url);
                 emit_progress(
@@ -623,14 +739,21 @@ async fn download_with_mirrors(app: &AppHandle, update: Update) -> Result<Staged
             Err((partial, error)) => {
                 last_error = Some(format!("{url}：{error}"));
                 excluded.push(target_index);
-                // 断流时保留已经下载的部分，下一轮剩余源通过 Range 从断点续传。
+                // 断流时保留已经下载的部分，下一轮剩余源通过 Range 从断点续传，
+                // 同时落盘，应用重启或稍后自动重试时仍可继续。
                 if partial.len() > resume_bytes.len() {
                     resume_bytes = partial;
                 }
+                save_partial_download(app, &info.version, &resume_bytes, None);
             }
         }
     }
 
+    if resume_bytes.is_empty() {
+        clear_partial_download(app);
+    } else {
+        save_partial_download(app, &info.version, &resume_bytes, None);
+    }
     Err(download_error(
         last_error.unwrap_or_else(|| "所有下载地址均不可用".to_string()),
     ))
@@ -756,10 +879,11 @@ pub fn install_staged_if_ready(app: &AppHandle, hidden: bool, restart: bool) -> 
 
 /// 丢弃暂存的更新包（例如用户关闭自动更新或下载完成后要求取消时）。
 #[tauri::command]
-pub fn clear_staged_update() {
+pub fn clear_staged_update(app: AppHandle) {
     if let Ok(mut cache) = STAGED_UPDATE.lock() {
         *cache = None;
     }
+    clear_partial_download(&app);
 }
 
 /// 下载并安装更新；通过 `updater://progress` 上报下载进度。
@@ -817,5 +941,30 @@ mod tests {
         assert_eq!(parse_content_range("bytes 0-10/*"), Some((0, None)));
         assert_eq!(parse_content_range("bytes 100-"), None);
         assert_eq!(parse_content_range("items 0-1/2"), None);
+    }
+
+    #[test]
+    fn partial_download_persists_and_checks_version() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "qidian-update-partial-{}-{nanos}",
+            std::process::id()
+        ));
+        let bin = dir.join(PARTIAL_BIN);
+        let meta = dir.join(PARTIAL_META);
+        save_partial_at(&bin, &meta, "4.15.0", b"partial-bytes", Some(100));
+        let (bytes, total) = load_partial_at(&bin, &meta, "4.15.0");
+        assert_eq!(bytes, b"partial-bytes");
+        assert_eq!(total, Some(100));
+        // 版本变化时旧分片会被清掉，不能用于新安装包。
+        let (bytes, total) = load_partial_at(&bin, &meta, "4.16.0");
+        assert!(bytes.is_empty());
+        assert_eq!(total, None);
+        assert!(!bin.exists());
+        assert!(!meta.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
