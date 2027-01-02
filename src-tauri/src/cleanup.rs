@@ -189,6 +189,8 @@ pub struct UninstallRecord {
     pub freed_bytes: u64,
     pub files: u64,
     pub removed_dirs: u64,
+    #[serde(default)]
+    pub removed_shortcuts: u64,
     pub registry_removed: bool,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
@@ -225,7 +227,10 @@ pub struct UninstallReport {
     /// 卸载登记项是否仍存在（已自动清理失效登记，通常为 false）。
     #[serde(default)]
     pub registry_entry_remaining: bool,
-    /// 仍指向已卸载应用的失效快捷方式路径。
+    /// 卸载后已自动清理的失效快捷方式路径。
+    #[serde(default)]
+    pub removed_shortcuts: Vec<String>,
+    /// 仍指向已卸载应用且未能自动清理的失效快捷方式路径。
     #[serde(default)]
     pub remaining_shortcuts: Vec<String>,
     pub errors: Vec<String>,
@@ -466,6 +471,7 @@ fn record_uninstall(base: &Path, report: &UninstallReport) {
         freed_bytes: report.freed_bytes,
         files: report.files,
         removed_dirs: (report.removed_dirs.len() + report.removed_data_dirs.len()) as u64,
+        removed_shortcuts: report.removed_shortcuts.len() as u64,
         registry_removed: report.registry_removed,
         exit_code: report.exit_code,
         timed_out: report.timed_out,
@@ -2375,6 +2381,7 @@ fn uninstall_windows(
         leftover_bytes: 0,
         leftover_files: 0,
         registry_entry_remaining: false,
+        removed_shortcuts: Vec::new(),
         remaining_shortcuts: Vec::new(),
         errors: Vec::new(),
     };
@@ -2516,7 +2523,11 @@ fn uninstall_windows(
         report.leftover_bytes = report.leftover_bytes.saturating_add(bytes);
         report.leftover_files = report.leftover_files.saturating_add(files);
     }
-    report.remaining_shortcuts = leftover_shortcuts_for(&entry, &report.remaining_dirs);
+    let (removed_shortcuts, remaining_shortcuts, shortcut_errors) =
+        cleanup_leftover_shortcuts(&entry, &report.remaining_dirs);
+    report.removed_shortcuts = removed_shortcuts;
+    report.remaining_shortcuts = remaining_shortcuts;
+    report.errors.extend(shortcut_errors);
 
     // 卸载后仍有目录删不掉时，顺带定位占用进程，界面可直接提示用户结束。
     if !report.errors.is_empty() {
@@ -2786,6 +2797,45 @@ fn leftover_shortcuts_for(entry: &UninstallEntry, remaining_dirs: &[String]) -> 
         })
         .map(|item| item.path)
         .collect()
+}
+
+/// 自动清理复检匹配到的失效快捷方式；只删除桌面 / 开始菜单扫描结果中的 .lnk / .url 文件。
+/// 返回（已清理、仍残留、错误原因）。删除失败的文件保留给用户手动处理。
+#[cfg(windows)]
+fn cleanup_leftover_shortcuts(
+    entry: &UninstallEntry,
+    remaining_dirs: &[String],
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut removed = Vec::new();
+    let mut remaining = Vec::new();
+    let mut errors = Vec::new();
+    for raw in leftover_shortcuts_for(entry, remaining_dirs) {
+        let path = PathBuf::from(&raw);
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !matches!(extension.as_str(), "lnk" | "url") {
+            remaining.push(raw);
+            continue;
+        }
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if !metadata.file_type().is_file() {
+            continue;
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => removed.push(raw),
+            Err(error) => {
+                errors.push(format!("{raw}：删除失效快捷方式失败：{error}"));
+                remaining.push(raw);
+            }
+        }
+    }
+    (removed, remaining, errors)
 }
 
 #[cfg(windows)]

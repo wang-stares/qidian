@@ -4946,6 +4946,10 @@ function uninstallDialogHtml(): string {
           )}（${report.leftoverFiles ?? 0} 个文件）`,
         );
       }
+      const removedShortcuts = report.removedShortcuts ?? [];
+      if (removedShortcuts.length > 0) {
+        lines.push(`已自动清理 ${removedShortcuts.length} 个失效快捷方式。`);
+      }
       if (remainingShortcuts.length > 0) {
         lines.push(`复检发现 ${remainingShortcuts.length} 个失效快捷方式仍指向该应用。`);
       }
@@ -10850,8 +10854,10 @@ function cleanupHistorySection(): string {
                           ? ` · 清理 ${record.removedDirs} 个目录`
                           : ""
                       }${record.files > 0 ? ` · ${record.files} 个文件` : ""}${
-                        record.registryRemoved ? " · 已清理注册表项" : ""
-                      }${
+                        (record.removedShortcuts ?? 0) > 0
+                          ? ` · 清理 ${record.removedShortcuts} 个快捷方式`
+                          : ""
+                      }${record.registryRemoved ? " · 已清理注册表项" : ""}${
                         record.exitCode !== null ? ` · 退出码 ${record.exitCode}` : ""
                       }${record.timedOut ? " · 超时" : ""}</div>
                     </div>
@@ -11949,6 +11955,15 @@ async function runUninstallFlow(): Promise<void> {
         state.cleanupAppDetailError = null;
       }
       void loadCleanupHistory();
+      if ((report.removedShortcuts?.length ?? 0) > 0 && state.brokenShortcuts) {
+        const removedShortcutSet = new Set(report.removedShortcuts ?? []);
+        state.brokenShortcuts = state.brokenShortcuts.filter(
+          (item) => !removedShortcutSet.has(item.path),
+        );
+        state.brokenSelected = new Set(
+          [...state.brokenSelected].filter((path) => !removedShortcutSet.has(path)),
+        );
+      }
       const removedCleanupDirs = [...report.removedDirs, ...report.removedDataDirs];
       if (removedCleanupDirs.length > 0 && state.cleanupScan) {
         const removedDirs = new Set(removedCleanupDirs);
@@ -11959,10 +11974,13 @@ async function runUninstallFlow(): Promise<void> {
           ),
         };
       }
-      const cleaned =
+      const removedShortcuts = report.removedShortcuts?.length ?? 0;
+      const cleanedDirs =
         (removeLeftovers || removeData) && removedCleanupDirs.length > 0
           ? `，清理 ${removedCleanupDirs.length} 个残留目录（${formatBytes(report.freedBytes)}）`
           : "";
+      const cleaned =
+        `${cleanedDirs}${removedShortcuts > 0 ? `，清理 ${removedShortcuts} 个失效快捷方式` : ""}`;
       const residualTotal =
         (report.remainingDirs?.length ?? 0) + (report.remainingDataDirs?.length ?? 0);
       const residualNote =

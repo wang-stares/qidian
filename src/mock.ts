@@ -607,6 +607,7 @@ export function mockCleanupUninstall(
     leftoverBytes: 0,
     leftoverFiles: 0,
     registryEntryRemaining: false,
+    removedShortcuts: [],
     remainingShortcuts: [],
   };
   if (removeLeftovers && app.installLocation) {
@@ -628,9 +629,7 @@ export function mockCleanupUninstall(
     report.leftoverBytes = (report.leftoverBytes ?? 0) + dataBytes;
     report.leftoverFiles = (report.leftoverFiles ?? 0) + Math.max(1, Math.round(dataBytes / (4 * 1024 ** 2)));
   }
-  if (!removeLeftovers) {
-    report.remainingShortcuts = [`C:\\Users\\you\\Desktop\\${app.name}.lnk`];
-  }
+  report.removedShortcuts = [`C:\\Users\\you\\Desktop\\${app.name}.lnk`];
   mockCleanupHistoryList = [
     {
       at: Date.now(),
@@ -638,6 +637,7 @@ export function mockCleanupUninstall(
       freedBytes: report.freedBytes,
       files: report.files,
       removedDirs: report.removedDirs.length + report.removedDataDirs.length,
+      removedShortcuts: report.removedShortcuts.length,
       registryRemoved: report.registryRemoved,
       exitCode: report.exitCode,
       timedOut: false,
@@ -1149,9 +1149,9 @@ const MODULE_SEEDS: ModuleSeed[] = [
   {
     id: "cleanup",
     name: "应用管理",
-    version: "4.2.0",
-    description: "管理已安装应用：支持运行中进程检测与筛选、启动台真实图标复用、名称/发布者/路径/版本搜索与多条件筛选；便携版与未登记应用同样可查看详情与实测占用；关联数据目录采用加权评分匹配并可复制路径，导出 CSV 携带实测、数据占用与运行状态；注册表残留支持详细原因、搜索与复制路径；失效快捷方式支持搜索、复制目标与打开所在文件夹；卸载后自动复检残留并支持继续清理剩余残留；记录卸载历史摘要。",
-    features: ["已安装应用列表", "搜索与多条件筛选", "多字段排序", "应用详情与数据目录", "实测占用统计", "导出应用列表", "调用自带卸载程序", "完全清除安装文件夹", "卸载历史记录", "安装目录两级扫描", "应用数据目录扫描", "疑似残留标记", "忽略名单", "引用保护", "确认后删除", "注册表残留扫描", "失效快捷方式", "便携版详情与占用统计", "关联数据占用统计", "目录缺失筛选", "导出实测占用", "加权数据目录匹配", "紧凑名称引用保护", "运行中进程检测", "应用真实图标复用", "注册表残留搜索", "失效快捷方式搜索", "快捷方式快捷操作", "卸载清理关联数据目录", "卸载后残留复检", "自动清理失效登记", "继续清理剩余残留"],
+    version: "4.3.0",
+    description: "管理已安装应用：支持运行中进程检测与筛选、启动台真实图标复用、名称/发布者/路径/版本搜索与多条件筛选；便携版与未登记应用同样可查看详情与实测占用；关联数据目录采用加权评分匹配并可复制路径，导出 CSV 携带实测、数据占用与运行状态；注册表残留支持详细原因、搜索与复制路径；失效快捷方式支持搜索、复制目标与打开所在文件夹；卸载后自动复检并清理残留目录、失效快捷方式与卸载登记项，支持继续清理剩余残留；记录卸载历史摘要。",
+    features: ["已安装应用列表", "搜索与多条件筛选", "多字段排序", "应用详情与数据目录", "实测占用统计", "导出应用列表", "调用自带卸载程序", "完全清除安装文件夹", "卸载历史记录", "安装目录两级扫描", "应用数据目录扫描", "疑似残留标记", "忽略名单", "引用保护", "确认后删除", "注册表残留扫描", "失效快捷方式", "便携版详情与占用统计", "关联数据占用统计", "目录缺失筛选", "导出实测占用", "加权数据目录匹配", "紧凑名称引用保护", "运行中进程检测", "应用真实图标复用", "注册表残留搜索", "失效快捷方式搜索", "快捷方式快捷操作", "卸载清理关联数据目录", "卸载后残留复检", "自动清理失效登记", "自动清理失效快捷方式", "继续清理剩余残留"],
     sizeBytes: 1320,
     dependencies: [],
     permissions: ["调用卸载程序", "删除安装目录", "需要管理员权限"],

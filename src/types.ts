@@ -589,6 +589,8 @@ export interface CleanupUninstallRecord {
   freedBytes: number;
   files: number;
   removedDirs: number;
+  /** 卸载后自动清理的失效快捷方式数量；旧记录缺失按 0 处理。 */
+  removedShortcuts?: number;
   registryRemoved: boolean;
   exitCode: number | null;
   timedOut: boolean;
@@ -614,6 +616,9 @@ export interface UninstallReport {
   leftoverBytes?: number;
   leftoverFiles?: number;
   registryEntryRemaining?: boolean;
+  /** 卸载后已自动清理的失效快捷方式路径。 */
+  removedShortcuts?: string[];
+  /** 仍未能自动清理的失效快捷方式路径。 */
   remainingShortcuts?: string[];
 }
 
