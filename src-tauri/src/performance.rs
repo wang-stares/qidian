@@ -252,6 +252,11 @@ pub struct CleanResult {
     pub remaining_bytes: u64,
     #[serde(default)]
     pub remaining_files: u64,
+    /// 清理前后系统盘实际可用空间，用于核对立即释放的真实效果。
+    #[serde(default)]
+    pub disk_free_before: u64,
+    #[serde(default)]
+    pub disk_free_after: u64,
     pub categories: Vec<CleanCategory>,
 }
 
@@ -2387,6 +2392,16 @@ pub fn clean_temp(base: &Path, categories: Vec<String>, days: u32) -> Result<Cle
         return Err("未选择任何清理项目".to_string());
     }
 
+    let disk_free_before = {
+        #[cfg(windows)]
+        {
+            system_drive_free_bytes()
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    };
     let mut result = CleanResult {
         freed_bytes: 0,
         files: 0,
@@ -2395,6 +2410,8 @@ pub fn clean_temp(base: &Path, categories: Vec<String>, days: u32) -> Result<Cle
         pending_bytes: 0,
         remaining_bytes: 0,
         remaining_files: 0,
+        disk_free_before,
+        disk_free_after: 0,
         categories: Vec::new(),
     };
     for target in &targets {
@@ -2599,6 +2616,16 @@ pub fn clean_temp(base: &Path, categories: Vec<String>, days: u32) -> Result<Cle
             error,
         });
     }
+    result.disk_free_after = {
+        #[cfg(windows)]
+        {
+            system_drive_free_bytes()
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    };
     record_clean(base, result.freed_bytes, result.files);
     Ok(result)
 }

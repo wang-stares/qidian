@@ -12691,6 +12691,36 @@ mark {
   padding: 0;
 }
 
+.perf-clean-verify {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 9px;
+  padding: 8px 10px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 9.5px;
+  line-height: 1.55;
+}
+
+.perf-clean-verify svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 1px;
+  color: var(--accent);
+}
+
+.perf-clean-verify.is-warn {
+  border-color: color-mix(in srgb, var(--warning) 35%, var(--stroke));
+}
+
+.perf-clean-verify.is-warn svg {
+  color: var(--warning);
+}
+
 .perf-clean-report-list {
   display: grid;
   gap: 4px;

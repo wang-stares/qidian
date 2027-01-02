@@ -951,6 +951,9 @@ export interface PerfCleanResult {
   pendingBytes?: number;
   remainingBytes?: number;
   remainingFiles?: number;
+  /** 清理前后系统盘实际可用空间。 */
+  diskFreeBefore?: number;
+  diskFreeAfter?: number;
   categories: PerfCleanCategory[];
 }
 

@@ -8312,6 +8312,9 @@ function performanceCleanReport(): string {
   const pendingBytes = result.pendingBytes ?? 0;
   const remainingBytes = result.remainingBytes ?? 0;
   const remainingFiles = result.remainingFiles ?? 0;
+  const diskBefore = result.diskFreeBefore ?? 0;
+  const diskAfter = result.diskFreeAfter ?? 0;
+  const actualDelta = diskAfter - diskBefore;
   const rows = result.categories
     .filter(
       (category) =>
@@ -8353,6 +8356,19 @@ function performanceCleanReport(): string {
         result.failed > 0 ? ` · ${result.failed} 项失败` : ""
       }</span>
     </div>
+    ${
+      diskBefore > 0 && diskAfter > 0
+        ? `<div class="perf-clean-verify${actualDelta < 0 ? " is-warn" : ""}">${icon(
+            "hard-drive",
+          )}<span>系统盘可用空间 ${formatBytes(diskBefore)} → ${formatBytes(diskAfter)}（${
+            actualDelta > 0
+              ? `实际增加 ${formatBytes(actualDelta)}`
+              : actualDelta < 0
+                ? `实际减少 ${formatBytes(-actualDelta)}`
+                : "基本持平"
+          }）；实际可用空间会受其它程序写入、系统缓存与待重启删除影响，与「立即释放」统计可能存在差异。</span></div>`
+        : ""
+    }
     ${rows ? `<div class="perf-clean-report-list">${rows}</div>` : ""}
   </div>`;
 }
@@ -9083,6 +9099,11 @@ async function runPerformanceClean(mode: "safe" | "selected"): Promise<void> {
     if (result.failed > 0) message += `，${result.failed} 项未清理`;
     if ((result.remainingBytes ?? 0) > 0) {
       message += `，复扫剩余 ${formatBytes(result.remainingBytes ?? 0)}`;
+    }
+    if ((result.diskFreeBefore ?? 0) > 0 && (result.diskFreeAfter ?? 0) > 0) {
+      message += ` · 系统盘可用 ${formatBytes(result.diskFreeBefore ?? 0)} → ${formatBytes(
+        result.diskFreeAfter ?? 0,
+      )}`;
     }
     if (mode === "safe") {
       try {
